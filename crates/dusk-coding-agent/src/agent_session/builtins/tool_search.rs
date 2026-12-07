@@ -45,9 +45,9 @@ impl AgentTool for ToolSearchTool {
         ToolExposure::ModelOnly
     }
 
-    /// A query can match any tool that is not declared yet.
+    /// Discovery is demand-driven inside execute, after scoring the available candidates.
     fn reaches_tools(&self, _input: &Value) -> Option<ToolReach> {
-        Some(ToolReach::All)
+        Some(ToolReach::Words(Vec::new()))
     }
 
     fn prompt_snippet(&self) -> Option<&str> {
@@ -62,7 +62,7 @@ impl AgentTool for ToolSearchTool {
         &self,
         _tool_call_id: &str,
         args: Value,
-        _cancel: CancellationToken,
+        cancel: CancellationToken,
         _on_update: ToolUpdateCallback,
     ) -> anyhow::Result<AgentToolResult> {
         let query = args.get("query").and_then(Value::as_str).unwrap_or_default();
@@ -70,18 +70,29 @@ impl AgentTool for ToolSearchTool {
         let Some(session) = self.session.upgrade() else {
             return Ok(AgentToolResult::text(format_tool_search_result(&[])).with_details(json!({ "loaded": [] })));
         };
-        let (tools, mut active) = session.with_tool_registry(|registry| {
-            let tools: Vec<(CodemodeToolInfo, ToolExposure)> = registry
-                .tools()
-                .iter()
-                .map(|tool| (CodemodeToolInfo::from_tool(tool.as_ref()), tool.exposure()))
-                .collect();
-            (tools, registry.active_names())
-        });
         let context = session.deferred_context();
-        let found = search_deferred(&tools, &active, &context, query, limit);
+        let search = || {
+            session.with_tool_registry(|registry| {
+                let tools: Vec<(CodemodeToolInfo, ToolExposure)> = registry
+                    .tools()
+                    .iter()
+                    .map(|tool| (CodemodeToolInfo::from_tool(tool.as_ref()), tool.exposure()))
+                    .collect();
+                search_deferred(&tools, &registry.active_names(), &context, query, limit)
+            })
+        };
+        let mut found = search();
+        let mut partial = false;
+        if (query.contains("mcp__") || (found.tools.is_empty() && found.context.is_empty()))
+            && let Some(manager) = session.mcp_manager()
+        {
+            partial = !manager.wait_for_tool_search(query, &cancel).await;
+            found = search();
+        }
+        anyhow::ensure!(!cancel.is_cancelled(), "Tool search cancelled");
         let loaded: Vec<String> = found.tools.iter().map(|tool| tool.name.clone()).collect();
         if !loaded.is_empty() {
+            let mut active = session.active_tool_names();
             active.extend(loaded.iter().cloned());
             session.set_active_tools_by_name(&active);
         }
@@ -91,7 +102,12 @@ impl AgentTool for ToolSearchTool {
                 found.context.iter().map(|entry| json!({ "kind": entry.kind, "name": entry.name })).collect();
             details["context"] = json!(entries);
         }
-        Ok(AgentToolResult::text(format_deferred_search_result(&found)).with_details(details))
+        let mut text = format_deferred_search_result(&found);
+        if partial {
+            text.push_str("\nMCP discovery is still connecting. These results are partial.");
+            details["partial"] = json!(true);
+        }
+        Ok(AgentToolResult::text(text).with_details(details))
     }
 }
 

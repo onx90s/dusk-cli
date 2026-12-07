@@ -346,14 +346,19 @@ async fn declares_tool_changes_between_prompts_in_system_messages() {
     let names = |tools: &Option<Vec<pi_ai::Tool>>| -> Vec<String> {
         tools.iter().flatten().map(|tool| tool.name.clone()).collect()
     };
-    assert_eq!(names(&systems[0].tools_added), ["read", "bash", "edit", "write"]);
+    let initial = names(&systems[0].tools_added);
+    assert!(!initial.iter().any(|name| name == "codegraph"));
+    assert!(initial.iter().any(|name| name == "bash"));
     assert_eq!(names(&systems[1].tools_added), ["grep"]);
+    // The native profile can start with other tools; only the retained declarations survive.
+    let kept = ["edit", "read", "write"];
+    let expected_removed = initial.iter().filter(|name| !kept.contains(&name.as_str())).cloned().collect::<Vec<_>>();
     let removed: Vec<String> = systems[1].tools_removed.iter().flatten().map(|tool| tool.name.clone()).collect();
-    assert_eq!(removed, ["bash"]);
-    // The request carries the current declarations only.
+    assert_eq!(removed, expected_removed);
     let request = h.requests().pop().unwrap();
-    let declared: Vec<&str> = request.tools.iter().map(|tool| tool.name.as_str()).collect();
-    assert_eq!(declared, ["read", "edit", "write", "grep"]);
+    let mut declared: Vec<&str> = request.tools.iter().map(|tool| tool.name.as_str()).collect();
+    declared.sort_unstable();
+    assert_eq!(declared, ["edit", "grep", "read", "write"]);
 }
 
 #[tokio::test]

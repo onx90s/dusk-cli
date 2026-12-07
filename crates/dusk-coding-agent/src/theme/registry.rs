@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, RwLock};
 
-use pi_tui::colors::{ColorValue, TerminalColorMode};
+use pi_tui::colors::{ColorValue, TerminalColorMode, color_to_hex, color_to_oklch, oklch_color, parse_color};
 use pi_tui::terminal_colors::TerminalColors;
 use pi_tui::terminal_image::{get_capabilities, get_terminal_color_mode};
 
@@ -13,22 +13,30 @@ use super::schema::{ThemeJson, invalid_theme_name_error, parse_theme_json_conten
 use super::system::{SYSTEM_THEME_NAME, SystemThemeInput, generate_system_theme_colors};
 use super::terminal::{get_terminal_theme, terminal_colors, terminal_colors_pending};
 use super::theme::{Theme, ThemeOptions};
-use super::tokens::TokenMap;
+use super::tokens::{ThemeToken, TokenMap};
 use super::watcher::{ThemeWatcher, start_theme_watcher};
 
 /// Names of the themes shipped as JSON (the `system` theme is generated).
-pub const BUILTIN_THEME_NAMES: [&str; 6] = ["dark", "light", "ghostty", "darcula-islands", "nord", "catppuccin"];
+pub const BUILTIN_THEME_NAMES: [&str; 6 + cfg!(feature = "onx-native") as usize] = [
+    "dark",
+    "light",
+    "ghostty",
+    "darcula-islands",
+    "nord",
+    "catppuccin",
+    #[cfg(feature = "onx-native")]
+    "mono",
+];
 
 static BUILTIN_THEMES: LazyLock<HashMap<&'static str, ThemeJson>> = LazyLock::new(|| {
-    let parse = |text: &str| theme_json_from_value(&serde_json::from_str(text).unwrap_or_default());
-    HashMap::from([
-        ("dark", parse(include_str!("builtin/dark.json"))),
-        ("light", parse(include_str!("builtin/light.json"))),
-        ("ghostty", parse(include_str!("builtin/ghostty.json"))),
-        ("darcula-islands", parse(include_str!("builtin/darcula-islands.json"))),
-        ("nord", parse(include_str!("builtin/nord.json"))),
-        ("catppuccin", parse(include_str!("builtin/catppuccin.json"))),
-    ])
+    BUILTIN_THEME_NAMES
+        .into_iter()
+        .filter_map(|name| {
+            let source = builtin_theme_source(name)?;
+            let value = serde_json::from_str(source).expect("valid built-in theme JSON");
+            Some((name, theme_json_from_value(&value)))
+        })
+        .collect()
 });
 
 /// The source text of a built-in theme file.
@@ -40,6 +48,8 @@ pub fn builtin_theme_source(name: &str) -> Option<&'static str> {
         "darcula-islands" => Some(include_str!("builtin/darcula-islands.json")),
         "nord" => Some(include_str!("builtin/nord.json")),
         "catppuccin" => Some(include_str!("builtin/catppuccin.json")),
+        #[cfg(feature = "onx-native")]
+        "mono" => Some(include_str!("builtin/mono.json")),
         _ => None,
     }
 }
@@ -154,16 +164,40 @@ fn system_input(colors: &TerminalColors) -> SystemThemeInput {
     }
 }
 
+/// The hue Dusk gives the selection, the user's message box, borders, and links. Upstream takes them
+/// from the terminal palette's blue, which is the only blue left in a transcript.
+const DUSK_UI_HUE: f64 = 158.68;
+
+/// Tokens whose hue Dusk turns green. Only the hue moves: the solved lightness and chroma stay, so
+/// every contrast rule of the recipe still holds on the same surfaces.
+const DUSK_GREEN_TOKENS: [ThemeToken; 4] =
+    [ThemeToken::UserMessageBg, ThemeToken::SelectedBg, ThemeToken::Border, ThemeToken::MdLink];
+
+/// Turn `DUSK_GREEN_TOKENS` green in place. Indexed palette values and the terminal default stay as
+/// they are: neither carries a hue Dusk can rotate.
+pub(crate) fn apply_dusk_green(colors: &mut TokenMap<ColorValue>) {
+    for token in DUSK_GREEN_TOKENS {
+        let ColorValue::Text(text) = colors.get(token).clone() else { continue };
+        let Ok(color) = parse_color(&text) else { continue };
+        let channels = color_to_oklch(&color);
+        if let Ok(green) = oklch_color(channels.l, channels.c, DUSK_UI_HUE) {
+            colors.set(token, ColorValue::Text(color_to_hex(&green)));
+        }
+    }
+}
+
 /// Generate the system theme from the terminal's reported colors (grayscale while they are pending).
 pub fn create_system_theme(mode: Option<TerminalColorMode>) -> Theme {
     let generated = generate_system_theme_colors(&system_input(&terminal_colors()));
+    let mut colors = generated.colors;
+    apply_dusk_green(&mut colors);
     let options = ThemeOptions {
         name: Some(SYSTEM_THEME_NAME.to_string()),
         appearance: generated.appearance,
         dim: generated.dim,
         ..ThemeOptions::default()
     };
-    let values = TokenMap(generated.colors.0.into_iter().map(Some).collect());
+    let values = TokenMap(colors.0.into_iter().map(Some).collect());
     let mode = mode.unwrap_or_else(default_color_mode);
     Theme::new(values, mode, options.clone()).unwrap_or_else(|_| {
         let defaults = TokenMap::from_fn(|_| Some(ColorValue::Text(String::new())));

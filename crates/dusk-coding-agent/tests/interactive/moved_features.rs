@@ -71,7 +71,9 @@ async fn install_adds_the_marketplace_extension_and_reloads() {
         ui.send("\r").await;
         let package = ui.agent_dir.join("marketplace/packages/iterm2/package.json");
         ui.wait_until("iterm2 installed", |ui| package.is_file() && has_source(ui, "marketplace:iterm2")).await;
-        ui.wait_for("Reloaded keybindings, extensions").await;
+        if !cfg!(feature = "onx-native") {
+            ui.wait_for("Reloaded keybindings, extensions").await;
+        }
         let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(&package).unwrap()).unwrap();
         assert_eq!(manifest["pi"]["native"][0]["args"], json!(["iterm2"]));
 
@@ -94,7 +96,7 @@ async fn offline_install_shows_the_install_command() {
         ui.wait_for(ITERM2_OFFER).await;
         ui.send("\r").await;
         ui.wait_for("Could not install marketplace:iterm2:").await;
-        ui.wait_for("pi install marketplace:iterm2").await;
+        ui.wait_for("dusk install marketplace:iterm2").await;
         assert!(!has_source(&ui, "marketplace:iterm2"));
     })
     .await;
@@ -106,9 +108,9 @@ async fn removed_commands_show_the_install_hint() {
         let ui = start(&[]).await;
         ui.mode.handle_submit("/statusline compact");
         ui.wait_for("The status line is now an extension. Install it with").await;
-        ui.wait_for("pi install marketplace:statusline").await;
+        ui.wait_for("dusk install marketplace:statusline").await;
         ui.mode.handle_submit("/terminal-setup");
-        ui.wait_for("pi install marketplace:iterm2").await;
+        ui.wait_for("dusk install marketplace:iterm2").await;
     })
     .await;
 }

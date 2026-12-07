@@ -50,7 +50,10 @@ fn renders_header_hints_and_rows() {
     assert!(header.starts_with("Resume Session (Current Folder)"), "{header}");
     assert!(header.ends_with("◉ Current Folder | ○ All  Name: All  Sort: Threaded"), "{header}");
     assert!(screen.contains("tab scope · re:<pattern> regex · \"phrase\" exact"), "{screen}");
-    assert!(screen.contains("ctrl+s sort · ctrl+n named · ctrl+d delete · ctrl+p path (off)"), "{screen}");
+    assert!(
+        screen.contains("ctrl+s sort · ctrl+n named · ctrl+backspace/ctrl+d delete · ctrl+p path (off)"),
+        "{screen}"
+    );
     assert!(!screen.contains("rename"));
     assert!(selected_row(&harness).starts_with("› first message"), "{screen}");
     assert!(harness.viewport()[1].starts_with("────"));
@@ -145,7 +148,7 @@ fn delete_confirmation_can_be_cancelled() {
     assert!(harness.screen().contains("Delete session?"));
     harness.send(keys::ESCAPE);
     let screen = harness.screen();
-    assert!(!screen.contains("Delete session?") && screen.contains("ctrl+d delete"), "{screen}");
+    assert!(!screen.contains("Delete session?") && screen.contains("ctrl+backspace/ctrl+d delete"), "{screen}");
     assert!(selected_row(&harness).starts_with("› hello"));
 }
 
@@ -194,6 +197,8 @@ fn rename_escape_and_failure() {
     let options = SessionSelectorOptions {
         rename_session: Some(Box::new(|_: PathBuf, _: String| Err(anyhow::anyhow!("nope")))),
         show_rename_hint: None,
+        live_status: None,
+        live_spinner: None,
     };
     let harness =
         Harness::new_shared(120, 40, |tui| mount(tui, ready(vec![make_session("a")]), ready(vec![]), options));
@@ -250,6 +255,8 @@ fn file_harness(root: &Path, rename: bool) -> Selector {
         rename_session: rename
             .then(|| Box::new(|path: PathBuf, name: String| rename_session(&path, &name)) as RenameSessionFn),
         show_rename_hint: None,
+        live_status: None,
+        live_spinner: None,
     };
     Harness::new_shared(120, 40, |tui| mount(tui, current, all, options))
 }

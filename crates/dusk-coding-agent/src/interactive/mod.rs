@@ -4,14 +4,19 @@
 mod acp_actions;
 mod acp_session;
 mod acp_view;
+mod activity;
+#[cfg(feature = "onx-native")]
+mod agents;
 mod auth;
 mod autocomplete;
 mod aws_mfa;
 mod background;
 pub mod bridge;
+#[cfg(not(feature = "onx-native"))]
 mod bug;
 mod chat;
 mod commands;
+mod compact_header;
 pub mod components;
 mod context_usage;
 mod dialogs;
@@ -24,6 +29,7 @@ mod extension_view;
 mod extensions_view;
 pub mod footer_data;
 mod git_diff;
+mod goal;
 mod hotkeys;
 mod info;
 mod init;
@@ -37,6 +43,7 @@ mod model_refresh;
 mod moved_features;
 mod navigation;
 mod notify;
+mod placeholders;
 pub mod prompt_history;
 mod prompts;
 pub mod renderers;
@@ -47,13 +54,20 @@ pub mod selector;
 mod settings;
 mod share;
 mod shutdown;
+mod speed;
 mod startup;
 pub mod startup_ui;
 mod status;
+#[cfg(feature = "onx-native")]
+mod swarm;
+#[cfg(feature = "onx-native")]
+mod swarm_board;
 mod tmux;
 mod undo;
 mod usage;
 pub mod util;
+#[cfg(all(feature = "voice", any(target_os = "linux", windows)))]
+mod voice;
 mod widget_stack;
 mod widgets;
 

@@ -106,7 +106,7 @@ fn print_error(error: &str) {
     }
 }
 
-/// Upstream `runExperimentalCommand` for the arguments after `pi experimental`; returns the exit code.
+/// Upstream `runExperimentalCommand` for the arguments after `dusk experimental`; returns the exit code.
 pub async fn run_experimental_command(args: &[String]) -> i32 {
     let result = match parse(args) {
         Ok(ExperimentalCommand::Server(command)) => run_server_command(command).await,

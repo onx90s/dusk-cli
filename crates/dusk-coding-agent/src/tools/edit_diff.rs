@@ -3,6 +3,8 @@
 use anyhow::{anyhow, bail};
 use unicode_normalization::UnicodeNormalization;
 
+use super::edit_context::{MAX_CANDIDATES, nearby_lines, recovery_context};
+
 pub use pi_durable::diff::{
     DEFAULT_CONTEXT_LINES, EditDiff, generate_diff_string, generate_edit_diff, generate_unified_patch,
 };
@@ -63,12 +65,22 @@ fn fuzzy_find(content: &str, old: &str) -> Option<(usize, usize, bool)> {
     normalize_for_fuzzy_match(content).find(&fuzzy_old).map(|i| (i, fuzzy_old.len(), true))
 }
 
-fn count_occurrences(content: &str, old: &str) -> usize {
+fn occurrences(content: &str, old: &str) -> (usize, Vec<usize>) {
     let fuzzy_old = normalize_for_fuzzy_match(old);
     if fuzzy_old.is_empty() {
-        return 0;
+        return (0, Vec::new());
     }
-    normalize_for_fuzzy_match(content).matches(&fuzzy_old).count()
+    let normalized = normalize_for_fuzzy_match(content);
+    let mut matches = normalized.match_indices(&fuzzy_old);
+    let Some((first, _)) = matches.next() else { return (0, Vec::new()) };
+    let Some((second, _)) = matches.next() else { return (1, Vec::new()) };
+    let lines: Vec<_> = [first, second]
+        .into_iter()
+        .chain(matches.by_ref().take(MAX_CANDIDATES - 2).map(|(offset, _)| offset))
+        .map(|offset| normalized[..offset].bytes().filter(|&byte| byte == b'\n').count())
+        .collect();
+    let count = lines.len() + matches.count();
+    (count, lines)
 }
 
 fn apply_replacements(content: &str, replacements: &[Replacement], offset: usize) -> String {
@@ -176,20 +188,24 @@ pub fn apply_edits_to_normalized_content(
     let mut matched = Vec::with_capacity(total);
     for (i, edit) in edits.iter().enumerate() {
         let Some((start, len, _)) = fuzzy_find(&base, &edit.old_text) else {
+            let hint = recovery_context(content, &nearby_lines(content, &edit.old_text));
             if total == 1 {
                 bail!(
-                    "Could not find the exact text in {path}. The old text must match exactly including all whitespace and newlines."
+                    "Could not find the exact text in {path}. The old text must match exactly including all whitespace and newlines.{hint}"
                 );
             }
             bail!(
-                "Could not find edits[{i}] in {path}. The oldText must match exactly including all whitespace and newlines."
+                "Could not find edits[{i}] in {path}. The oldText must match exactly including all whitespace and newlines.{hint}"
             );
         };
-        let occurrences = count_occurrences(&base, &edit.old_text);
+        let (occurrences, candidates) = occurrences(&base, &edit.old_text);
         if occurrences > 1 {
             let what = edit_ref(path, i, total, "the text", "");
             let rule = if total == 1 { "The text must be unique" } else { "Each oldText must be unique" };
-            bail!("Found {occurrences} occurrences of {what}. {rule}. Please provide more context to make it unique.");
+            let hint = recovery_context(content, &candidates);
+            bail!(
+                "Found {occurrences} occurrences of {what}. {rule}. Please provide more context to make it unique.{hint}"
+            );
         }
         matched.push(Replacement { edit_index: i, start, len, new_text: edit.new_text.clone() });
     }

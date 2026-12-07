@@ -1,5 +1,6 @@
 //! Dialogs opened from slash commands replace the editor until chosen or dismissed.
 
+use pi_ai::providers::faux::FauxResponse;
 use serde_json::json;
 
 use crate::interactive::harness::{Options, local, start};
@@ -9,7 +10,8 @@ async fn model_selector_switches_the_model_and_saves_it_as_the_default() {
     local(async {
         let ui = start(Options::default()).await;
         ui.submit("/model").await;
-        ui.wait_for("Only showing models from configured providers").await;
+        ui.wait_for("other [local]").await;
+        assert!(!ui.screen().contains("Only showing models from configured providers"));
         ui.send("other").await;
         ui.send("\r").await;
         ui.wait_for("Default model: local/other").await;
@@ -24,7 +26,7 @@ async fn model_selector_pick_keeps_the_default_when_remember_last_model_is_off()
     local(async {
         let ui = start(Options { settings: json!({"rememberLastModel": false}), ..Options::default() }).await;
         ui.submit("/model").await;
-        ui.wait_for("Only showing models from configured providers").await;
+        ui.wait_for("other [local]").await;
         ui.send("other").await;
         ui.send("\r").await;
         ui.wait_for("Model: other").await;
@@ -83,6 +85,25 @@ async fn settings_open_and_escape_restores_the_editor() {
     .await;
 }
 
+#[cfg(all(feature = "voice", any(target_os = "linux", windows)))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn voice_setting_starts_off_and_missing_models_do_not_enable_it() {
+    local(async {
+        let agent_dir = tempfile::tempdir().unwrap();
+        let ui = start(Options { agent_dir: Some(agent_dir.path().to_path_buf()), ..Options::default() }).await;
+        ui.submit("/settings").await;
+        ui.wait_for("Auto-compact").await;
+        ui.send("voice dictation").await;
+        ui.wait_for("Voice dictation").await;
+        ui.send("\r").await;
+        ui.wait_for("missing model file").await;
+        assert!(!ui.screen().contains("Mic: listening"));
+        assert!(ui.provider.requests().is_empty());
+        assert!(!ui.session().settings().global_settings().extra.contains_key("voice"));
+    })
+    .await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn settings_change_the_hide_thinking_setting() {
     local(async {
@@ -94,6 +115,126 @@ async fn settings_change_the_hide_thinking_setting() {
         ui.send("\r").await;
         ui.wait_until("setting saved", |ui| ui.session().settings().hide_thinking_block()).await;
         ui.send("\x1b").await;
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn settings_clarify_project_requests_adds_chat_guidance_and_keeps_the_persona() {
+    local(async {
+        let agent_dir = tempfile::tempdir().unwrap();
+        let persona = "Use the workspace owner's preferred tone.";
+        let persona_path = agent_dir.path().join("APPEND_SYSTEM.md");
+        std::fs::write(&persona_path, persona).unwrap();
+        let responses = vec![
+            FauxResponse::text("Onde devo salvar o guia, e ele deve cobrir apenas o caminho local?"),
+            FauxResponse::tool_call("confirmed-write", "write", json!({"path":"guide.md","content":"Local setup"})),
+            FauxResponse::text("O guia foi criado."),
+            FauxResponse::text("Consigo explicar o fluxo."),
+        ];
+        let ui =
+            start(Options { responses, agent_dir: Some(agent_dir.path().to_path_buf()), ..Options::default() }).await;
+
+        assert!(!ui.session().settings().clarify_project_requests());
+        ui.submit("/settings").await;
+        ui.send("clarify project requests").await;
+        ui.wait_for("Clarify project requests").await;
+        ui.send("\r").await;
+        assert_eq!(ui.session().settings().global_settings().clarify_project_requests, Some(true));
+        assert!(!ui.session().settings().confirm_each_action());
+        ui.send("\x1b").await;
+
+        ui.submit("Crie um guia para configurar o projeto.").await;
+        ui.wait_for("Onde devo salvar o guia, e ele deve cobrir apenas o caminho local?").await;
+        ui.wait_until("the agent is waiting for an answer", |ui| ui.session().is_idle()).await;
+        assert!(!ui.cwd().join("guide.md").exists());
+        let requests = ui.provider.requests();
+        assert_eq!(requests.len(), 1);
+        let prompt = request_system_prompt(&requests[0]);
+        assert!(prompt.contains("<project_clarification>"));
+        assert!(prompt.contains("Proceed on clear requests and approved work."));
+        assert!(prompt.contains("before making dependent changes"));
+        assert!(prompt.contains(persona));
+
+        ui.submit("Sim, confirmei. Salve em guide.md e cubra apenas o ambiente local.").await;
+        ui.wait_for("O guia foi criado.").await;
+        assert_eq!(std::fs::read_to_string(ui.cwd().join("guide.md")).unwrap(), "Local setup");
+        ui.wait_until("the confirmed task finished", |ui| ui.session().is_idle()).await;
+
+        ui.submit("/settings").await;
+        ui.send("clarify project requests").await;
+        ui.wait_for("Clarify project requests").await;
+        ui.send("\r").await;
+        assert!(!ui.session().settings().clarify_project_requests());
+        ui.send("\x1b").await;
+        ui.submit("Como funciona este fluxo?").await;
+        ui.wait_for("Consigo explicar o fluxo.").await;
+        let requests = ui.provider.requests();
+        assert_eq!(requests.len(), 4);
+        let prompt = request_system_prompt(requests.last().unwrap());
+        assert!(!prompt.contains("<project_clarification>"));
+        assert!(prompt.contains(persona));
+        assert_eq!(std::fs::read_to_string(&persona_path).unwrap(), persona);
+    })
+    .await;
+}
+
+fn request_system_prompt(request: &pi_ai::Context) -> String {
+    pi_ai::transcript::current_system_message(&request.messages)
+        .as_ref()
+        .map(pi_ai::transcript::system_message_text)
+        .unwrap_or_else(|| request.system_prompt.clone().unwrap_or_default())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn settings_confirm_each_action_controls_each_tool_in_a_batch() {
+    local(async {
+        let args = |path| json!({"path": path, "content": "fixture"});
+        let responses = vec![
+            FauxResponse::tool_calls(&[
+                ("allow", "write", args("allowed.txt")),
+                ("skip", "write", args("skipped.txt")),
+            ]),
+            FauxResponse::text("Finished reviewing the requested writes."),
+            FauxResponse::tool_call("plain", "write", args("unprompted.txt")),
+            FauxResponse::text("Finished the unprompted write."),
+        ];
+        let ui = start(Options { responses, ..Options::default() }).await;
+        assert!(!ui.session().settings().confirm_each_action());
+        ui.submit("/settings").await;
+        ui.send("confirm each action").await;
+        ui.wait_for("Confirm each action").await;
+        ui.send("\r").await;
+        assert_eq!(ui.session().settings().global_settings().confirm_each_action, Some(true));
+        ui.send("\x1b").await;
+        ui.wait_until("settings closed", |ui| !ui.screen().contains("Confirm each action")).await;
+
+        ui.submit("Write allowed.txt and skipped.txt").await;
+        ui.wait_until("confirmation for the first write", |ui| ui.screen().contains("Run write?")).await;
+        assert!(!ui.cwd().join("allowed.txt").exists());
+        assert!(!ui.cwd().join("skipped.txt").exists());
+        ui.send("j").await;
+        ui.send("\r").await;
+        ui.wait_until("confirmation for the second write", |ui| {
+            ui.screen().lines().any(|line| line.contains("path=\"skipped.txt\""))
+        })
+        .await;
+        assert!(!ui.cwd().join("skipped.txt").exists());
+        ui.send("\r").await;
+        ui.wait_for("Finished reviewing the requested writes.").await;
+        assert_eq!(std::fs::read_to_string(ui.cwd().join("allowed.txt")).unwrap(), "fixture");
+        assert!(!ui.cwd().join("skipped.txt").exists());
+
+        ui.submit("/settings").await;
+        ui.send("confirm each action").await;
+        ui.wait_for("Confirm each action").await;
+        ui.send("\r").await;
+        assert_eq!(ui.session().settings().global_settings().confirm_each_action, Some(false));
+        ui.send("\x1b").await;
+        ui.wait_until("settings closed again", |ui| !ui.screen().contains("Confirm each action")).await;
+        ui.submit("Write unprompted.txt").await;
+        ui.wait_for("Finished the unprompted write.").await;
+        assert!(ui.cwd().join("unprompted.txt").exists());
     })
     .await;
 }
@@ -196,12 +337,12 @@ impl pi_coding_agent::agent_session::ProviderAuth for OutsideAuth {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn login_explains_providers_configured_outside_pi() {
+async fn login_explains_providers_configured_externally() {
     local(async {
         let ui = start(Options::default()).await;
         ui.session().model_runtime().register_provider_auth("outside-cloud", Some(std::sync::Arc::new(OutsideAuth)));
         ui.submit("/login outside-cloud").await;
-        ui.wait_for("Authentication is configured outside pi.").await;
+        ui.wait_for("Authentication is configured outside").await;
         assert!(ui.screen().contains("outside-cloud setup"), "{}", ui.screen());
         ui.send("\x1b").await;
         ui.wait_until("dialog closed", |ui| !ui.screen().contains("is configured outside")).await;

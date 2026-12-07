@@ -44,7 +44,8 @@ async fn start(dir: &std::path::Path, catalog_url: &str) -> Arc<ModelRuntime> {
 #[tokio::test]
 async fn startup_restores_the_offline_cache_and_refreshes_from_the_catalog() {
     let dir = tempfile::tempdir().unwrap();
-    let cached = json!({"openai": {"models": [model_json("openai", "gpt-cached")], "checkedAt": 1, "lastModified": 1}});
+    let offline_provider = if cfg!(feature = "onx-native") { "xai" } else { "openai" };
+    let cached = json!({offline_provider: {"models": [model_json(offline_provider, "gpt-cached")], "checkedAt": 1, "lastModified": 1}});
     std::fs::write(dir.path().join("models-store.json"), cached.to_string()).unwrap();
     let server = Server::start(|request| match request.path() {
         "/api/models/providers/anthropic" => Reply::json(&json!([model_json("anthropic", "claude-remote")])),
@@ -56,23 +57,27 @@ async fn startup_restores_the_offline_cache_and_refreshes_from_the_catalog() {
 
     let runtime = start(dir.path(), &server.url).await;
     assert!(runtime.has_dynamic_catalogs());
-    assert!(runtime.get_model("openai", "gpt-cached").is_some(), "the offline cache is restored");
+    assert!(runtime.get_model(offline_provider, "gpt-cached").is_some(), "the offline cache is restored");
     assert!(server.requests().is_empty(), "startup does not go online");
     assert!(runtime.get_model("anthropic", "claude-remote").is_none());
 
-    let result = runtime.refresh_catalogs(true, Some(vec!["anthropic".into(), "openai".into()]), false).await;
+    let result = runtime.refresh_catalogs(true, Some(vec!["anthropic".into(), offline_provider.into()]), false).await;
     assert!(result.errors.is_empty(), "{result:?}");
     let model = runtime.get_model("anthropic", "claude-remote").unwrap();
     assert!(runtime.available_models().contains(&model), "the provider has a key");
     assert_eq!(server.count("/api/models/providers/anthropic"), 1);
-    assert_eq!(server.count("/api/models/providers/openai"), 0, "providers without credentials stay offline");
+    assert_eq!(
+        server.count(&format!("/api/models/providers/{offline_provider}")),
+        0,
+        "providers without credentials stay offline"
+    );
     let stored: Value =
         serde_json::from_str(&std::fs::read_to_string(dir.path().join("models-store.json")).unwrap()).unwrap();
     let ids: Vec<&str> =
         stored["anthropic"]["models"].as_array().unwrap().iter().filter_map(|m| m["id"].as_str()).collect();
     assert_eq!(ids, ["claude-opus-4-8", "claude-remote"], "the key's model list applies");
     assert!(!stored.to_string().contains("sk-test"), "the key is never saved");
-    assert_eq!(stored["openai"]["models"][0]["id"], "gpt-cached");
+    assert_eq!(stored[offline_provider]["models"][0]["id"], "gpt-cached");
 
     // A new runtime starts from the refreshed cache without network access.
     let next = start(dir.path(), &server.url).await;

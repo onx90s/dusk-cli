@@ -7,8 +7,7 @@ use pi_tui::{Component, Container, get_keybindings};
 
 use super::common::{border, spacer, text};
 use super::{key_hint, raw_key_hint};
-use crate::interactive::components::pi_logo::pi_logo_large_lines;
-use crate::resources::brand::{APP_NAME, CONFIG_DIR_NAME};
+use crate::resources::brand::{APP_NAME, CONFIG_DIR_NAME, app_title};
 use crate::settings::SettingsManager;
 use crate::theme::{SYSTEM_THEME_NAME, ThemeColor, theme};
 
@@ -24,7 +23,7 @@ const THEME_OPTIONS: [(&str, &str); 3] =
 
 const ANALYTICS_OPTIONS: [(bool, &str); 2] = [(true, "Share anonymous usage data"), (false, "Don't share")];
 
-const ANALYTICS_DESCRIPTION: &str = "Opting in stores a tracking identifier in settings.json and enables anonymous\nusage analytics. This helps us to better debug, reproduce, and resolve issues\nand bugs within Pi. You can observe what is shared using /privacy and make\nchanges anytime in settings.json.";
+const ANALYTICS_DESCRIPTION: &str = "Opting in stores a tracking identifier in settings.json and enables anonymous\nusage analytics. This helps us to better debug, reproduce, and resolve issues\nand bugs in Dusk CLI. You can observe what is shared using /privacy and make\nchanges anytime in settings.json.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
@@ -70,9 +69,7 @@ impl FirstTimeSetupComponent {
         container.clear();
         container.add_child(border());
         container.add_child(spacer(1));
-        container.add_child(text(&pi_logo_large_lines().join("\n"), 1, 0));
-        container.add_child(spacer(1));
-        let welcome = format!("Welcome to {APP_NAME}, the minimal coding agent.");
+        let welcome = format!("Welcome to {}, the minimal coding agent.", app_title());
         container.add_child(text(&theme.fg(ThemeColor::Accent, &theme.bold(&welcome)), 1, 0));
         container.add_child(spacer(1));
 
@@ -193,11 +190,11 @@ pub const DISTRIBUTION: DistributionMetadata<'static> =
 
 fn is_official_distribution(distribution: &DistributionMetadata<'_>) -> bool {
     distribution.package_name == OFFICIAL_PACKAGE_NAME
-        && distribution.app_name == "pi"
+        && distribution.app_name == crate::resources::brand::BINARY_NAME
         && distribution.config_dir_name == ".pi"
 }
 
-/// Whether to run first-time setup: the official distribution, `PI_EXPERIMENTAL=1`, no custom agent
+/// Whether to run first-time setup: the default distribution, `PI_EXPERIMENTAL=1`, no custom agent
 /// directory, and no `settings.json` yet.
 pub fn should_run_first_time_setup(settings_path: &Path) -> bool {
     should_run_first_time_setup_with(&DISTRIBUTION, |name| std::env::var(name).ok(), settings_path)

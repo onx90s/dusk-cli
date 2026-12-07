@@ -3,6 +3,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use pi_tui::{Spacer, TruncatedText, component};
@@ -61,6 +62,8 @@ impl InteractiveMode {
         bind("app.message.followUp", |mode| mode.handle_follow_up());
         bind("app.message.dequeue", |mode| mode.handle_dequeue());
         bind("app.message.sendNow", |mode| mode.handle_send_now());
+        #[cfg(feature = "onx-native")]
+        bind("app.swarm.board", |mode| mode.open_swarm_board());
         bind("app.session.new", |mode| mode.handle_new_session());
         bind("app.session.tree", |mode| mode.show_tree_selector(None));
         bind("app.session.fork", |mode| mode.show_user_message_selector());
@@ -253,7 +256,8 @@ impl InteractiveMode {
     /// Queued follow-ups become steering, so they go in after the current turn's tool calls.
     fn handle_send_now(&self) {
         let mut moved = self.session().send_follow_ups_now();
-        for queued in &mut self.state.borrow_mut().compaction_queue {
+        let id = self.session().session_id();
+        for queued in self.state.borrow_mut().compaction_queue.entry(id).or_default() {
             moved += usize::from(std::mem::take(&mut queued.follow_up));
         }
         self.update_pending_messages_display();
@@ -290,10 +294,11 @@ impl InteractiveMode {
         self.update_pending_messages_display();
         self.show_status("Interrupting to send now");
         self.spawn(move |mode| async move {
-            if let Err(error) = tokio::spawn(async move { session.abort().await }).await {
+            let abort_session = session.clone();
+            if let Err(error) = tokio::spawn(async move { abort_session.abort().await }).await {
                 mode.show_error(&format!("Failed to interrupt: {error}"));
             }
-            mode.send_prompt(combined);
+            mode.queue_prompt_for(session, combined, Vec::new());
         });
     }
 
@@ -301,7 +306,8 @@ impl InteractiveMode {
     fn queued_messages(&self) -> (Vec<String>, Vec<String>) {
         let session = self.session();
         let (mut steering, mut follow_up) = (session.steering_messages(), session.follow_up_messages());
-        for queued in &self.state.borrow().compaction_queue {
+        let id = self.session().session_id();
+        for queued in self.state.borrow().compaction_queue.get(&id).into_iter().flatten() {
             if queued.follow_up { &mut follow_up } else { &mut steering }.push(queued.text.clone());
         }
         (steering, follow_up)
@@ -309,7 +315,8 @@ impl InteractiveMode {
 
     fn clear_all_queues(&self) -> Vec<String> {
         let (mut steering, mut follow_up) = self.session().clear_queue();
-        for queued in std::mem::take(&mut self.state.borrow_mut().compaction_queue) {
+        let id = self.session().session_id();
+        for queued in self.state.borrow_mut().compaction_queue.remove(&id).unwrap_or_default() {
             if queued.follow_up { &mut follow_up } else { &mut steering }.push(queued.text);
         }
         steering.extend(follow_up);
@@ -361,27 +368,36 @@ impl InteractiveMode {
 
     fn queue_compaction_message(&self, text: String, follow_up: bool) {
         self.editor.set_text("");
-        self.state.borrow_mut().compaction_queue.push(CompactionQueued { text, follow_up });
+        let id = self.session().session_id();
+        self.state.borrow_mut().compaction_queue.entry(id).or_default().push(CompactionQueued { text, follow_up });
         self.update_pending_messages_display();
         self.show_status("Queued message for after compaction");
     }
 
-    /// Send messages typed during compaction: the first as a prompt, the rest queued behind it.
     pub(super) fn flush_compaction_queue(&self, will_retry: bool) {
-        let queued = std::mem::take(&mut self.state.borrow_mut().compaction_queue);
+        self.flush_compaction_queue_for(self.session(), will_retry);
+    }
+
+    /// Send messages typed during compaction for the session that actually finished compacting.
+    pub(super) fn flush_compaction_queue_for(
+        &self,
+        session: Arc<crate::agent_session::AgentSession>,
+        will_retry: bool,
+    ) {
+        let id = session.session_id();
+        let queued = self.state.borrow_mut().compaction_queue.remove(&id).unwrap_or_default();
         if queued.is_empty() {
             return;
         }
         self.update_pending_messages_display();
-        let session = self.session();
         let mut rest = queued.iter();
         if !will_retry && !session.is_streaming() {
             if let Some(first) = rest.next() {
-                self.queue_prompt(first.text.clone(), Vec::new());
+                self.queue_prompt_for(session.clone(), first.text.clone(), Vec::new());
             }
             if session.is_idle() {
                 for message in rest.by_ref() {
-                    self.queue_prompt(message.text.clone(), Vec::new());
+                    self.queue_prompt_for(session.clone(), message.text.clone(), Vec::new());
                 }
             }
         }
@@ -428,7 +444,8 @@ impl InteractiveMode {
             return;
         }
         self.editor.record_prompt(&text);
-        if self.run_slash_command(&text) {
+        self.advance_placeholder();
+        if self.run_slash_command(&text) || self.reject_unknown_slash_command(&text) {
             return;
         }
         if let Some(rest) = text.strip_prefix('!') {
@@ -453,6 +470,13 @@ impl InteractiveMode {
 
     /// Send an already-recorded input, expanding commands before reaching this point.
     pub(super) fn send_prompt(&self, text: String) {
+        // While a swarm runs, the conversation *is* the coordinator: a plain prompt goes to it and
+        // `@member …` goes to that member only.
+        #[cfg(feature = "onx-native")]
+        if !text.trim_start().starts_with('/') && self.deliver_to_swarm(&text) {
+            self.editor.set_text("");
+            return;
+        }
         let session = self.session();
         if session.is_compacting() {
             self.queue_compaction_message(text, false);

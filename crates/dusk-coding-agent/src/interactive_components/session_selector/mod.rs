@@ -9,12 +9,13 @@ mod loading;
 pub mod search;
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 
 use futures::future::LocalBoxFuture;
 use pi_tui::components::Input;
-use pi_tui::{Component, ComponentRef, Container, component, get_keybindings};
+use pi_tui::{Component, ComponentRef, Container, Loader, component, get_keybindings};
 use tokio_util::sync::CancellationToken;
 
 pub use self::header::{SessionSelectorHeader, StatusKind, StatusMessage};
@@ -47,12 +48,18 @@ pub type SessionsLoader = Box<dyn FnMut(SessionListProgress, CancellationToken) 
 pub type RenameSessionFn = Box<dyn FnMut(PathBuf, String) -> anyhow::Result<()>>;
 /// Shared render request callback.
 pub type RequestRender = Rc<dyn Fn()>;
+/// Snapshot of sessions with live activity, keyed by their file path.
+pub type LiveStatus = Rc<dyn Fn() -> HashMap<PathBuf, String>>;
 
 /// Optional selector features (upstream constructor `options`).
 #[derive(Default)]
 pub struct SessionSelectorOptions {
     /// Enables `app.session.rename`.
     pub rename_session: Option<RenameSessionFn>,
+    /// Shows live activity for a retained session at the matching path.
+    pub live_status: Option<LiveStatus>,
+    /// Creates the animated indicator only when the list reports live activity.
+    pub live_spinner: Option<Rc<dyn Fn() -> Loader>>,
     /// Shows the rename hint; defaults to whether renaming is enabled.
     pub show_rename_hint: Option<bool>,
 }
@@ -153,6 +160,8 @@ impl SessionSelector {
         list.on_delete_session = Some(emit_with(&events, ListEvent::DeleteSession));
         list.on_rename_session = Some(emit_with(&events, ListEvent::RenameSession));
         list.on_error = Some(emit_with(&events, ListEvent::Error));
+        list.live_status = options.live_status;
+        list.live_spinner_factory = options.live_spinner;
 
         let rename_submitted: Rc<RefCell<Option<String>>> = Rc::default();
         let mut rename_input = Input::default();

@@ -324,6 +324,27 @@ pub fn resolve_project_trust(
     })
 }
 
+/// Resolve stored or explicit trust for commands that do not run extension hooks or prompt.
+pub fn stored_project_trust(
+    cwd: &Path,
+    agent_dir: &Path,
+    trust_override: Option<bool>,
+    default_project_trust: &str,
+) -> bool {
+    let request = ProjectTrustRequest {
+        cwd,
+        home: &crate::config::home_dir(),
+        trust_override,
+        default_project_trust: DefaultProjectTrust::parse(default_project_trust),
+        extension_decision: None,
+        has_ui: false,
+    };
+    matches!(
+        resolve_project_trust(&ProjectTrustStore::new(agent_dir), &request),
+        Ok(ProjectTrustResolution::Decided(true))
+    )
+}
+
 /// Save a prompt choice and return whether the project is trusted. Cancelling is untrusted.
 pub fn apply_project_trust_choice(
     store: &ProjectTrustStore,

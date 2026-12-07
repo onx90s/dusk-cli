@@ -42,6 +42,7 @@ impl InteractiveMode {
         if std::mem::replace(&mut self.state.borrow_mut().shutting_down, true) {
             return;
         }
+        self.persist_current_model();
         self.spawn(|mode| async move {
             mode.dispose_runtime_bounded().await;
             if let Some(controller) = mode.theme_controller() {

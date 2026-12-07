@@ -168,6 +168,15 @@ pub fn find_initial_model(
         let level = per_model(&model).or(options.default_thinking_level).unwrap_or(DEFAULT_THINKING_LEVEL);
         return Ok(InitialModelResult { model: Some(model), thinking_level: level });
     }
+    if crate::onx_defaults::ENABLED
+        && let Some(model) = crate::onx_defaults::startup_model(catalog)
+    {
+        let level = per_model(&model)
+            .or(options.default_thinking_level)
+            .or_else(|| crate::onx_defaults::startup_thinking_level(Some(&model)))
+            .unwrap_or(DEFAULT_THINKING_LEVEL);
+        return Ok(InitialModelResult { model: Some(model), thinking_level: level });
+    }
     let model = pick_default_model(&catalog.available_chat_models());
     Ok(InitialModelResult { model, thinking_level: DEFAULT_THINKING_LEVEL })
 }

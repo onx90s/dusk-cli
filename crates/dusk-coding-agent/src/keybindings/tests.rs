@@ -28,6 +28,7 @@ fn platform_defaults_apply_consistently() {
         assert_eq!(keys(&definitions, "app.message.dequeue"), pick("alt+q", "alt+up"));
         assert_eq!(keys(&definitions, "app.message.sendNow"), pick("alt+s", "alt+down"));
         assert_eq!(keys(&definitions, "app.message.interrupt"), ["ctrl+enter"]);
+        assert_eq!(keys(&definitions, "app.thinking.cycle"), ["shift+tab"]);
         let interrupt = definitions.get("app.message.interrupt").unwrap();
         assert_eq!(interrupt.description.as_deref(), Some("Interrupt and send now"));
         let undo = if platform == "win32" { vec!["ctrl+z".to_string()] } else { pick("alt+z", "ctrl+-") };
@@ -45,7 +46,8 @@ fn app_ids_follow_the_tui_ids() {
     let definitions = keybindings_for("linux", false);
     let ids: Vec<&str> = definitions.ids().collect();
     let first_app = ids.iter().position(|id| id.starts_with("app.")).unwrap();
-    assert_eq!(ids[first_app], "app.interrupt");
+    let expected_first = if cfg!(feature = "onx-native") { "app.editor.selectAll" } else { "app.interrupt" };
+    assert_eq!(ids[first_app], expected_first);
     assert!(ids[first_app..].iter().all(|id| id.starts_with("app.")));
     assert_eq!(ids.last(), Some(&"app.tree.filter.cycleBackward"));
 }

@@ -1,4 +1,4 @@
-//! `pi stats`: sessions, prompts, assistant turns, tokens, and cost over saved sessions, by
+//! `dusk stats`: sessions, prompts, assistant turns, tokens, and cost over saved sessions, by
 //! model, by provider, and by day.
 
 use std::collections::{BTreeMap, HashSet};

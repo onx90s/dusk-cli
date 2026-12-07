@@ -1,12 +1,14 @@
-//! Built-in extensions ported natively (upstream `src/extensions/*`): `builtin:codemode`,
-//! `builtin:tool-search`, and `builtin:mcp`. Each loads unless `-builtin:<name>` in the
-//! `extensions` setting, `--no-extensions`, or (for MCP) `--no-mcp` turns it off.
+//! Built-in extensions (upstream `src/extensions/*` and opt-in native ports). Each loads unless
+//! `-builtin:<name>` in the `extensions` setting, `--no-extensions`, or an extension-specific
+//! switch such as `--no-mcp` turns it off.
 
 mod codemode;
 mod codemode_host;
 pub mod mcp;
 mod mcp_api;
 mod mcp_elicitation;
+#[cfg(feature = "onx-native")]
+pub(super) mod subagents;
 mod tool_search;
 
 use std::sync::Arc;
@@ -27,7 +29,14 @@ use crate::resources::source_info::BUILTIN_PATH_PREFIX;
 
 /// Names of the built-in extensions, listed as `builtin:<name>` extension resources.
 /// `llama.cpp` is toggled here too; its provider is wired elsewhere.
-pub const BUILTIN_EXTENSIONS: [&str; 4] = ["llama.cpp", "codemode", "tool-search", "mcp"];
+pub const BUILTIN_EXTENSIONS: [&str; 4 + cfg!(feature = "onx-native") as usize] = [
+    "llama.cpp",
+    "codemode",
+    "tool-search",
+    "mcp",
+    #[cfg(feature = "onx-native")]
+    subagents::EXTENSION_NAME,
+];
 
 /// Shows a message to the user (upstream `ctx.ui.notify`).
 pub type NotifyFn = Arc<dyn Fn(&str, NotifyLevel) + Send + Sync>;
@@ -37,9 +46,13 @@ const MAX_QUEUED_NOTICES: usize = 32;
 
 #[derive(Default)]
 pub(crate) struct BuiltinState {
-    /// The built-in `codemode` and `tool_search` tools, told apart from other tools of those names.
+    /// Native tool instances, told apart from other tools of the same names.
     pub codemode: Option<SharedTool>,
     pub tool_search: Option<SharedTool>,
+    #[cfg(feature = "onx-native")]
+    pub subagents: Option<SharedTool>,
+    #[cfg(feature = "onx-native")]
+    pub subagent_controls: [Option<SharedTool>; 5],
     pub mcp: Option<McpManager>,
     pub mcp_options: McpSessionOptions,
     /// MCP tools as last registered with the session.
@@ -47,6 +60,18 @@ pub(crate) struct BuiltinState {
     pub sign_in_prompt: Option<Arc<dyn McpSignInPrompt>>,
     pub notify: Option<NotifyFn>,
     pub notices: Vec<(String, NotifyLevel)>,
+}
+
+#[cfg(feature = "onx-native")]
+fn subagent_control_binding(
+    old: &mut Option<SharedTool>,
+    enabled: bool,
+    action: subagents::Control,
+    session: &std::sync::Weak<AgentSession>,
+) -> (Option<SharedTool>, Option<SharedTool>, &'static str) {
+    let next = enabled
+        .then(|| old.clone().unwrap_or_else(|| Arc::new(subagents::ControlTool { session: session.clone(), action })));
+    (std::mem::replace(old, next.clone()), next, subagents::EXTENSION_NAME)
 }
 
 /// Whether two handles name the same tool instance.
@@ -116,8 +141,8 @@ impl AgentSession {
         }
     }
 
-    /// Register or remove the built-in `codemode` and `tool_search` tools as their toggles say.
-    /// Both register inactive; the registry is refreshed by the caller.
+    /// Register or remove the opt-in built-in tools as their extension toggles say.
+    /// They register inactive; the registry is refreshed by the caller.
     pub(crate) fn install_builtin_tools(&self) {
         let (codemode, tool_search) = {
             let builtins = lock(&self.builtins);
@@ -139,17 +164,69 @@ impl AgentSession {
             (true, Some(existing)) => Some(existing),
             (true, None) => Some(Arc::new(ToolSearchTool::new(self.weak.clone())) as SharedTool),
         };
-        let (old_codemode, old_search) = {
+        #[cfg(feature = "onx-native")]
+        let subagents_enabled = self.builtin_extension_enabled(subagents::EXTENSION_NAME);
+        let bindings = {
             let mut builtins = lock(&self.builtins);
-            let old = (builtins.codemode.take(), builtins.tool_search.take());
-            builtins.codemode = codemode.clone();
-            builtins.tool_search = tool_search.clone();
-            old
+            #[cfg(feature = "onx-native")]
+            let subagents = subagents_enabled.then(|| {
+                builtins
+                    .subagents
+                    .clone()
+                    .unwrap_or_else(|| Arc::new(subagents::SubagentTool::new(self.weak.clone())) as SharedTool)
+            });
+            #[cfg(feature = "onx-native")]
+            let controls = [
+                subagents::Control::Get,
+                subagents::Control::List,
+                subagents::Control::Stop,
+                subagents::Control::Steer,
+                subagents::Control::Workflow,
+            ];
+            [
+                (std::mem::replace(&mut builtins.codemode, codemode.clone()), codemode, "codemode"),
+                (std::mem::replace(&mut builtins.tool_search, tool_search.clone()), tool_search, "tool-search"),
+                #[cfg(feature = "onx-native")]
+                (std::mem::replace(&mut builtins.subagents, subagents.clone()), subagents, subagents::EXTENSION_NAME),
+                #[cfg(feature = "onx-native")]
+                subagent_control_binding(
+                    &mut builtins.subagent_controls[0],
+                    subagents_enabled,
+                    controls[0],
+                    &self.weak,
+                ),
+                #[cfg(feature = "onx-native")]
+                subagent_control_binding(
+                    &mut builtins.subagent_controls[1],
+                    subagents_enabled,
+                    controls[1],
+                    &self.weak,
+                ),
+                #[cfg(feature = "onx-native")]
+                subagent_control_binding(
+                    &mut builtins.subagent_controls[2],
+                    subagents_enabled,
+                    controls[2],
+                    &self.weak,
+                ),
+                #[cfg(feature = "onx-native")]
+                subagent_control_binding(
+                    &mut builtins.subagent_controls[3],
+                    subagents_enabled,
+                    controls[3],
+                    &self.weak,
+                ),
+                #[cfg(feature = "onx-native")]
+                subagent_control_binding(
+                    &mut builtins.subagent_controls[4],
+                    subagents_enabled,
+                    controls[4],
+                    &self.weak,
+                ),
+            ]
         };
         let mut tools = lock(&self.tools);
-        for (old, current, extension) in
-            [(old_codemode, codemode, "codemode"), (old_search, tool_search, "tool-search")]
-        {
+        for (old, current, extension) in bindings {
             match (old, current) {
                 (Some(old), None) => {
                     if tools.registered_tool(old.name()).is_some_and(|registered| same_tool(registered, &old)) {

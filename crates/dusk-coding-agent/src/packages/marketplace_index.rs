@@ -158,13 +158,16 @@ struct SchemaProbe {
 pub(crate) fn parse_index(body: &[u8], url: &str, expected_tag: Option<&str>) -> anyhow::Result<MarketplaceIndex> {
     let probe: SchemaProbe = serde_json::from_slice(body).context("Marketplace index is not valid JSON")?;
     if probe.schema_version != SUPPORTED_SCHEMA_VERSION {
-        bail!("Marketplace index schema {} is not supported. Update pi to use this marketplace.", probe.schema_version);
+        bail!(
+            "Marketplace index schema {} is not supported. Update Dusk CLI to use this marketplace.",
+            probe.schema_version
+        );
     }
     let mut index: MarketplaceIndex = serde_json::from_slice(body).context("Marketplace index is not valid")?;
     index.url = url.to_string();
     if index.protocol_version != SUPPORTED_PROTOCOL_VERSION {
         bail!(
-            "Marketplace extensions use protocol {}. This pi supports protocol {SUPPORTED_PROTOCOL_VERSION}. Update pi.",
+            "Marketplace extensions use protocol {}. This Dusk supports protocol {SUPPORTED_PROTOCOL_VERSION}. Update Dusk.",
             index.protocol_version
         );
     }
@@ -172,7 +175,7 @@ pub(crate) fn parse_index(body: &[u8], url: &str, expected_tag: Option<&str>) ->
         .with_context(|| format!("Marketplace minPiVersion \"{}\" is not valid", index.min_pi_version))?;
     let current = semver::Version::parse(crate::platform::VERSION)?;
     if current < minimum {
-        bail!("Marketplace release {} needs pi {minimum} or later. This pi is {current}.", index.tag);
+        bail!("Marketplace release {} needs Dusk CLI {minimum} or later. This build is {current}.", index.tag);
     }
     validate_tag(&index.tag)?;
     if let Some(expected) = expected_tag.filter(|expected| *expected != index.tag) {

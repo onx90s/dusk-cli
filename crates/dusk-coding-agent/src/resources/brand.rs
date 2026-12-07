@@ -3,10 +3,20 @@
 
 use std::path::{Path, PathBuf};
 
-/// The CLI name, `pi` unless the build sets `PI_CONFIG_NAME`.
+/// Default executable name used by Cargo and packaged releases.
+pub const BINARY_NAME: &str = "dusk";
+
+/// The CLI name unless the build sets `PI_CONFIG_NAME`.
 pub const APP_NAME: &str = match option_env!("PI_CONFIG_NAME") {
     Some(name) => name,
-    None => "pi",
+    None => BINARY_NAME,
+};
+
+/// The branded CLI version, with a build identifier for the native profile.
+pub const CLI_VERSION: &str = if cfg!(feature = "onx-native") {
+    concat!(env!("CARGO_PKG_VERSION"), "+dusk.native")
+} else {
+    env!("CARGO_PKG_VERSION")
 };
 
 /// The project and home configuration directory name, `.pi` unless the build sets `PI_CONFIG_DIR`.
@@ -15,19 +25,24 @@ pub const CONFIG_DIR_NAME: &str = match option_env!("PI_CONFIG_DIR") {
     None => ".pi",
 };
 
-/// The banner title: the custom name for a rebranded build, otherwise `π`.
+/// The banner title, or the name supplied by a custom build.
 pub fn app_title() -> &'static str {
-    if option_env!("PI_CONFIG_NAME").is_some() { APP_NAME } else { "π" }
+    option_env!("PI_CONFIG_NAME").unwrap_or("Dusk CLI")
 }
 
-/// `PI_CODING_AGENT_DIR`, or `<NAME>_CODING_AGENT_DIR` for a rebranded build.
+fn config_env_prefix() -> String {
+    // Keep existing scripts and shared agent directories working after the rename.
+    option_env!("PI_CONFIG_NAME").unwrap_or("pi").to_uppercase()
+}
+
+/// `PI_CODING_AGENT_DIR`, or `<NAME>_CODING_AGENT_DIR` for a custom build.
 pub fn agent_dir_env_var() -> String {
-    format!("{}_CODING_AGENT_DIR", APP_NAME.to_uppercase())
+    format!("{}_CODING_AGENT_DIR", config_env_prefix())
 }
 
-/// `PI_CODING_AGENT_SESSION_DIR`, or `<NAME>_CODING_AGENT_SESSION_DIR` for a rebranded build.
+/// `PI_CODING_AGENT_SESSION_DIR`, or `<NAME>_CODING_AGENT_SESSION_DIR` for a custom build.
 pub fn session_dir_env_var() -> String {
-    format!("{}_CODING_AGENT_SESSION_DIR", APP_NAME.to_uppercase())
+    format!("{}_CODING_AGENT_SESSION_DIR", config_env_prefix())
 }
 
 /// `<home>/<configDir>/agent`, the agent directory when the environment does not override it.
@@ -63,10 +78,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_brand_matches_upstream() {
+    fn default_brand_preserves_upstream_configuration() {
         if option_env!("PI_CONFIG_NAME").is_none() {
-            assert_eq!(APP_NAME, "pi");
-            assert_eq!(app_title(), "π");
+            assert_eq!(APP_NAME, "dusk");
+            assert_eq!(app_title(), "Dusk CLI");
             assert_eq!(agent_dir_env_var(), "PI_CODING_AGENT_DIR");
             assert_eq!(session_dir_env_var(), "PI_CODING_AGENT_SESSION_DIR");
         }

@@ -2,7 +2,7 @@
 
 Created: 2026-10-30. Last updated: 2026-11-04.
 
-pi can run an external [Agent Client Protocol](https://agentclientprotocol.com) (ACP) agent, such as Kiro CLI or Amp, and show its work in the pi transcript. This page has the acceptance criteria, the design decision, the research with sources, and the user guide. For pi as an ACP server (`pi --mode acp`), see [acp.md](acp.md).
+dusk can run an external [Agent Client Protocol](https://agentclientprotocol.com) (ACP) agent, such as Kiro CLI or Amp, and show its work in the pi transcript. This page has the acceptance criteria, the design decision, the research with sources, and the user guide. For pi as an ACP server (`dusk --mode acp`), see [acp.md](acp.md).
 
 ## Acceptance criteria
 
@@ -37,7 +37,7 @@ pi can run an external [Agent Client Protocol](https://agentclientprotocol.com) 
 
 ## Decision: a pi-ai provider
 
-pi runs an ACP agent as a pi-ai provider with the API `acp` (`crates/dusk-ai/src/providers/acp/`). pi does not add a second session backend.
+dusk runs an ACP agent as a pi-ai provider with the API `acp` (`crates/dusk-ai/src/providers/acp/`). pi does not add a second session backend.
 
 Reasons:
 
@@ -111,7 +111,7 @@ Sources: [amp-acp](https://github.com/tao12345666333/amp-acp) `src/server.ts`, t
 4. Select the model `<provider>/default` with `/model`, or choose **Set as default**. pi opens that provider's session, and `/model` then lists its advertised models without a prompt. A selected ACP provider also opens at startup. Other providers are not started just to populate the list.
 5. Run `/acp mode` to change an advertised permission mode or another agent setting. Run `/thinking` to choose a supported thinking level. These controls open the session when needed. A failed change leaves the local selection unchanged.
 
-The agent edits files and runs commands with its own tools. pi shows its permission requests as dialogs. In print mode (`pi -p`), pi rejects the requests.
+The agent edits files and runs commands with its own tools. Dusk shows its permission requests as dialogs. In print mode (`dusk -p`), pi rejects the requests.
 
 ## Add a custom agent
 
@@ -175,7 +175,7 @@ On the **Installed** tab of `/acp`, select **Add custom agent** or press Ctrl+N.
 
 The `acpRegistryUrl` setting replaces the registry URL, for example with a mirror. `PI_ACP_REGISTRY_URL` replaces both.
 
-pi keeps these files in `~/.pi/agent/acp/`:
+dusk keeps these files in `~/.pi/agent/acp/`:
 
 - `agents/<id>/<version>/`: unpacked binary distributions.
 - `state.json`: the ACP session ID of each pi session (for `session/load`), and per agent the models, slash commands, context windows, and image support it advertised.

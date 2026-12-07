@@ -12,7 +12,7 @@ pub const BASH_TOOL_CONFIG: ShellToolConfig = ShellToolConfig {
     shell_name: "bash",
     prompt: "$",
     prompt_snippet: "Execute bash commands (ls, grep, find, etc.)",
-    prompt_guidelines: &["You can inspect PI_* environment variables for current model and session details."],
+    prompt_guidelines: &[],
     temp_file_prefix: "pi-bash",
 };
 

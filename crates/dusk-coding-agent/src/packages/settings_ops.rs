@@ -1,5 +1,5 @@
 //! The `packages` settings list: adding and removing sources, package identity, installed
-//! paths, and `pi list` data.
+//! paths, and `dusk list` data.
 
 use std::path::{Component, Path, PathBuf};
 
@@ -131,7 +131,7 @@ impl PackageManager {
         path.exists().then_some(path)
     }
 
-    /// User packages, then project packages, as `pi list` shows them.
+    /// User packages, then project packages, as `dusk list` shows them.
     pub async fn list_configured_packages(&self) -> Vec<ConfiguredPackage> {
         let mut out = Vec::new();
         for scope in [SourceScope::User, SourceScope::Project] {

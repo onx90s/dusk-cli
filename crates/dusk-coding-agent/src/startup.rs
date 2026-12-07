@@ -1,5 +1,5 @@
 //! Process startup shared by every mode (upstream `main.ts`): the crash log hook, cleanup of
-//! executables an update moved aside, `pi update --models` and `--self`, the startup changelog
+//! executables an update moved aside, `dusk update --models` and `--self`, the startup changelog
 //! with install telemetry, and the startup version check.
 
 use std::io::Write;
@@ -39,13 +39,15 @@ pub fn prepare_process(agent_dir: &Path) -> CrashContext {
     context
 }
 
-/// Wire `pi update --models` and `pi update --self` into the package commands.
+/// Wire `dusk update --models` and `dusk update --self` into the package commands.
 pub fn install_update_commands(options: &mut PackageCommandOptions) {
     options.models_update = Some(models_update_fn());
-    options.self_update = Some(self_update_fn());
+    if !cfg!(feature = "onx-native") {
+        options.self_update = Some(self_update_fn());
+    }
 }
 
-/// `pi update --models`: force-refresh every catalog into `models-store.json`, from
+/// `dusk update --models`: force-refresh every catalog into `models-store.json`, from
 /// `PI_CATALOG_URL` when set.
 pub fn models_update_fn() -> ModelsUpdateFn {
     Arc::new(|agent_dir| {
@@ -57,7 +59,7 @@ pub fn models_update_fn() -> ModelsUpdateFn {
     })
 }
 
-/// `pi update --self`: replace the running binary with the latest GitHub release.
+/// `dusk update --self`: replace the running binary with the latest GitHub release.
 pub fn self_update_fn() -> SelfUpdateFn {
     Arc::new(|request: SelfUpdateRequest| {
         async move {
@@ -87,7 +89,7 @@ pub async fn self_update_command(
             0
         }
         Err(UpdateError::Unsupported(message)) => {
-            let _ = writeln!(err, "error: pi cannot self-update this installation.");
+            let _ = writeln!(err, "error: dusk cannot self-update this installation.");
             let _ = writeln!(err, "{message}");
             let _ = writeln!(err, "Installed at: {}", options.executable.display());
             1

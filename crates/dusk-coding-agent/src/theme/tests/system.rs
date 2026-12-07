@@ -185,3 +185,26 @@ fn renders_faint_tokens_with_sgr_2_and_closes_it() {
     let style = ThemeStyle { fg: Some(StyleFg::Token(ThemeColor::Muted)), ..ThemeStyle::default() };
     assert_eq!(theme.style("x", &style), "\x1b[39m\x1b[2mx\x1b[22m\x1b[39m");
 }
+
+#[test]
+fn dusk_paints_the_selection_message_box_border_and_links_green() {
+    let _state = global_state();
+    let input = dracula();
+    set_terminal_colors(TerminalColors {
+        foreground: input.foreground,
+        background: input.background,
+        palette: input.palette,
+    });
+    let theme = get_theme_by_name("system").expect("system theme");
+    let tokens = [ThemeToken::UserMessageBg, ThemeToken::SelectedBg, ThemeToken::Border, ThemeToken::MdLink];
+    for token in tokens {
+        let hex = pi_tui::colors::color_to_hex(&theme.color(token));
+        let color = parse_color(&hex).expect("hex color");
+        let hue = color_to_oklch(&color).h;
+        assert!((hue - 158.68).abs() < 12.0, "{} hue {hue}", token.name());
+    }
+    // Code keywords keep the terminal palette's blue.
+    let hex = pi_tui::colors::color_to_hex(&theme.color(ThemeToken::SyntaxKeyword));
+    let keyword = parse_color(&hex).expect("hex color");
+    assert!((color_to_oklch(&keyword).h - 158.68).abs() > 12.0);
+}

@@ -80,7 +80,7 @@ async fn packages_tilde_and_option_limits() {
     assert_eq!(data["packageOptions"], Value::Null, "a child session shares the loader's packages");
     let home = root.join("home");
     assert_eq!(data["tilde"], json!({"cwd": home.join("proj"), "agentDir": home.join("agent")}));
-    let member = |name: &str| json!(format!("{name} is not supported in pi-rust"));
+    let member = |name: &str| json!(format!("{name} is not supported in Dusk CLI"));
     let blocked = json!([
         member("DefaultResourceLoader.extensionFactories builtin entries"),
         member("DefaultResourceLoader.additionalExtensionPaths package sources"),

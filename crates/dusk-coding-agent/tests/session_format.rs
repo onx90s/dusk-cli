@@ -97,6 +97,7 @@ fn v1_files_migrate_to_v3_on_open() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("v1.jsonl");
     std::fs::write(&path, V1_SESSION.join("\n") + "\n").unwrap();
+    std::fs::write(dir.path().join(".v1.jsonl.tmp"), "interrupted rewrite").unwrap();
     let session = SessionManager::open(&path).unwrap();
     let rewritten: Vec<Value> =
         std::fs::read_to_string(&path).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
@@ -121,6 +122,21 @@ fn v1_files_migrate_to_v3_on_open() {
         ["Earlier work", "second", "answer two", "third"]
     );
     assert_eq!(context.thinking_level, Some(pi_ai::ThinkingLevel::Medium));
+}
+
+#[test]
+fn current_versions_written_as_decimals_or_strings_do_not_rewrite_sessions() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("current.jsonl");
+    let original = ALL_ENTRY_TYPES.join("\n") + "\n";
+    for version in ["3.0", "\"3\""] {
+        let content = original.replacen("\"version\":3", &format!("\"version\":{version}"), 1);
+        std::fs::write(&path, &content).unwrap();
+        let session = SessionManager::open(&path).unwrap();
+        assert_eq!(session.header().version, Some(3));
+        assert_eq!(session.entries()[1].parent_id(), Some("a0b1c2d3"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), content);
+    }
 }
 
 #[test]

@@ -43,16 +43,28 @@ fn render(options: &BuildSystemPromptOptions) -> String {
 
 #[test]
 fn renders_structure_tools_and_rules() {
+    let env_section = format!("<environment>\n{}\n</environment>", crate::system_prompt::current_environment_text());
     let empty = render(&options(&[]));
-    assert!(empty.starts_with("You are an expert coding assistant operating inside pi"));
+    assert!(empty.starts_with("You are Dusk, a coding assistant."));
+    assert!(!empty.contains("Reply in the user"));
+    assert!(empty.contains("Keep responses concise and direct"));
     assert!(empty.contains("<tools>\n(none)\n"));
-    assert!(empty.contains("Show file paths clearly"));
-    assert!(empty.ends_with("<cwd>\n/tmp\n</cwd>"));
+    assert!(empty.contains("Do not claim file contents, symbol behavior, or command output"));
+    assert!(empty.contains("locate the relevant implementation, callers, and tests"));
+    assert!(empty.contains("Ask for explicit confirmation before running destructive"));
+    assert!(empty.contains("Never modify the user's profile AGENTS.md"));
+    assert!(empty.contains("verify it with the relevant project checks"));
+    let reasoning = crate::system_prompt::REASONING_LANGUAGE;
+    assert!(empty.contains(reasoning));
+    assert!(empty.contains("<cwd>\n/tmp\n</cwd>"));
+    assert!(empty.contains(&format!("OS: {}", std::env::consts::OS)));
+    assert!(empty.contains("\nDate: "));
+    assert!(empty.ends_with(&env_section));
 
     let custom = BuildSystemPromptOptions { custom_prompt: Some("You are Exact.".into()), ..options(&[]) };
-    assert!(render(&custom).starts_with("You are Exact.\n\n<cwd>"));
+    assert!(render(&custom).starts_with(&format!("You are Exact.\n\n{reasoning}\n\n<cwd>")));
     let forced = BuildSystemPromptOptions { force_system_prompt: Some("exact".into()), ..options(&[]) };
-    assert_eq!(render(&forced), "exact");
+    assert_eq!(render(&forced), format!("exact\n\n{reasoning}"));
     assert_eq!(build_system_message(&forced, 5).unwrap().sections, None);
 
     let full = BuildSystemPromptOptions {
@@ -175,7 +187,7 @@ fn deferred_skills_and_entries_leave_the_prompt_while_tool_search_is_declared() 
     })
     .unwrap();
     let names: Vec<&str> = sections.iter().map(|(name, _)| name.as_str()).collect();
-    assert_eq!(names.iter().rev().take(2).collect::<Vec<_>>(), [&"cwd", &"deferred_context"]);
+    assert_eq!(names.iter().rev().take(3).collect::<Vec<_>>(), [&"environment", &"cwd", &"deferred_context"]);
 
     // Without a declared tool_search nothing is deferred, so nothing becomes unreachable.
     for tools in [&["read"][..], &["read", "tool_search"][..]] {
@@ -224,11 +236,16 @@ fn skill_exposure_frontmatter() {
 #[test]
 fn custom_sections_validate_and_replace_in_place() {
     let mut options = options(&[]);
-    options.sections = vec![("mcp_servers".into(), "- docs".into()), ("cwd".into(), "/elsewhere".into())];
+    options.sections = vec![
+        ("mcp_servers".into(), "- docs".into()),
+        ("cwd".into(), "/elsewhere".into()),
+        ("environment".into(), "OS: custom\nDate: 2026-01-01".into()),
+    ];
     let sections = build_system_prompt_sections(&options).unwrap();
     let names: Vec<&str> = sections.iter().map(|(name, _)| name.as_str()).collect();
-    assert_eq!(names, ["preamble", "tools", "rules", "docs", "cwd", "mcp_servers"]);
+    assert_eq!(names, ["preamble", "tools", "rules", "docs", "cwd", "environment", "mcp_servers"]);
     assert_eq!(sections[4].1, "<cwd>\n/elsewhere\n</cwd>");
+    assert_eq!(sections[5].1, "<environment>\nOS: custom\nDate: 2026-01-01\n</environment>");
     for bad in ["preamble", "Bad", "1x", ""] {
         options.sections = vec![(bad.into(), "x".into())];
         assert!(build_system_prompt_sections(&options).is_err(), "{bad}");
@@ -242,7 +259,7 @@ fn builds_system_messages_and_diffs_sections() {
     assert_eq!(message.timestamp, 7);
     assert_eq!(message.content.text(), "");
     let sections = message.sections.clone().unwrap();
-    assert_eq!(sections.keys().collect::<Vec<_>>(), ["preamble", "tools", "rules", "docs", "cwd"]);
+    assert_eq!(sections.keys().collect::<Vec<_>>(), ["preamble", "tools", "rules", "docs", "cwd", "environment"]);
     assert_eq!(pi_ai::transcript::system_message_text(&message), render(&first));
 
     let current = build_system_prompt_sections(&first).unwrap();
@@ -251,9 +268,35 @@ fn builds_system_messages_and_diffs_sections() {
     let mut previous = sections_to_json(&current);
     previous.insert("stale".into(), "<stale>\nx\n</stale>".into());
     let patch = diff_system_prompt_sections(&previous, &build_system_prompt_sections(&next).unwrap()).unwrap();
-    assert_eq!(patch.keys().collect::<Vec<_>>(), ["addendum", "cwd", "stale"]);
+    assert_eq!(patch.keys().collect::<Vec<_>>(), ["preamble", "cwd", "docs", "stale"]);
     assert_eq!(patch["stale"], serde_json::Value::Null);
+    assert_eq!(patch["docs"], serde_json::Value::Null);
     assert_eq!(patch["cwd"], "<cwd>\n/w\n</cwd>");
+    assert_eq!(patch["preamble"], "More.");
+}
+
+#[test]
+fn append_prompt_leads_preamble_while_keeping_tools_and_rules() {
+    let mut opts = options(&["read"]);
+    opts.append_system_prompt = "Custom persona contract.".into();
+    opts.context_files =
+        vec![ContextFile { path: PathBuf::from("/home/u/.dusk/agent/AGENTS.md"), content: "Style.".into() }];
+    opts.sections = vec![
+        ("native_memory".into(), "Memory note.".into()),
+        ("project_clarification".into(), "Clarify note.".into()),
+        ("mcp_servers".into(), "- docs".into()),
+    ];
+    let sections = build_system_prompt_sections(&opts).unwrap();
+    let names: Vec<&str> = sections.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(sections[0], ("preamble".into(), "Custom persona contract.".into()));
+    assert!(!sections[0].1.contains("You are Dusk"));
+    assert!(!names.contains(&"addendum"));
+    assert!(names.contains(&"tools"));
+    assert!(names.contains(&"rules"));
+    assert!(names.contains(&"project_context"));
+
+    let plain = build_system_prompt_sections(&options(&["read"])).unwrap();
+    assert!(plain[0].1.starts_with("You are Dusk, a coding assistant."));
 }
 
 #[test]
@@ -266,13 +309,18 @@ fn legacy_options_keep_builtin_tool_snippets() {
         append_prompt: Some("Extra."),
         ..SystemPromptOptions::new(Path::new("/repo"))
     });
-    assert!(prompt.contains("<tools>\n- read: "));
+    let env_section = format!("<environment>\n{}\n</environment>", crate::system_prompt::current_environment_text());
+    assert!(prompt.starts_with("Extra.\n\n<tools>\n- read: "));
+    assert!(!prompt.contains("You are Dusk, a coding assistant."));
+    assert!(!prompt.contains("<addendum>"));
     assert!(prompt.contains("- Use bash for file operations like ls, rg, find"));
-    assert!(prompt.contains("<addendum>\nExtra.\n</addendum>"));
     assert!(prompt.contains("<project_instructions path=\"/repo/AGENTS.md\">\nUse tabs.\n</project_instructions>"));
-    assert!(prompt.ends_with("<cwd>\n/repo\n</cwd>"));
+    assert!(prompt.ends_with(&format!("<cwd>\n/repo\n</cwd>\n\n{env_section}")));
     let custom = SystemPromptOptions { custom_prompt: Some("Custom."), ..SystemPromptOptions::new(Path::new("/w")) };
-    assert_eq!(build_system_prompt(&custom), "Custom.\n\n<cwd>\n/w\n</cwd>");
+    assert_eq!(
+        build_system_prompt(&custom),
+        format!("Custom.\n\n{}\n\n<cwd>\n/w\n</cwd>\n\n{env_section}", crate::system_prompt::REASONING_LANGUAGE)
+    );
 }
 
 fn prompt_from_loader(cwd: &Path, agent: &Path, home: &Path, trusted: bool) -> String {
@@ -300,16 +348,34 @@ fn snapshots_with_system_and_append_system_files() {
         "<skills>\nThe following skills provide specialized instructions for specific tasks.\nUse the read tool to load a skill's file when the task matches its description.\nWhen a skill file references a relative path, resolve it against the skill directory (parent of SKILL.md / dirname of the path) and use that absolute path in tool commands.\n\n<available_skills>\n  <skill>\n    <name>lint</name>\n    <description>Lint &amp; fix.</description>\n    <location>{skill_path}</location>\n  </skill>\n</available_skills>\n</skills>"
     );
     let default_prompt = prompt_from_loader(&cwd, &agent, &home, true);
-    let head = "You are an expert coding assistant operating inside pi, a coding agent harness. You help users by reading files, executing commands, editing code, and writing new files.\n\n<tools>\n- read: Read file contents\n\nIn addition to the tools above, you may have access to other custom tools depending on the project.\n</tools>\n\n<rules>\n- Be concise in your responses\n- Show file paths clearly when working with files\n</rules>\n\n<docs>\n";
+    let reasoning = crate::system_prompt::REASONING_LANGUAGE;
+    let env_section = format!("<environment>\n{}\n</environment>", crate::system_prompt::current_environment_text());
+    let head = concat!(
+        "Global addendum.\n\n",
+        "<tools>\n- read: Read file contents\n\nIn addition to the tools above, you may have access to other custom tools depending on the project. When a tool's schema and this list disagree, the schema wins.\n</tools>\n\n",
+        "<rules>\n",
+        "- Batch independent read-only tool calls in parallel instead of issuing them sequentially, and read only the lines needed to minimize turns and latency.\n",
+        "- Do not claim file contents, symbol behavior, or command output without inspecting or running them first; distinguish verified facts from assumptions.\n",
+        "- Debug from root causes using direct code and command evidence before patching; avoid speculative retries when a check fails.\n",
+        "- For code changes, locate the relevant implementation, callers, and tests. Follow the project's conventions and keep the change scoped to the task.\n",
+        "- Follow scoped project instructions returned by file tools. Check the target directory's project instructions before making edits through the shell.\n",
+        "- Ask for explicit confirmation before running destructive, irreversible, or externally visible actions (such as git reset --hard, git push --force, rm -rf, dropping data, publishing, or exposing/committing secrets).\n",
+        "- Never modify the user's profile AGENTS.md (global agent instructions file) without explicit user permission. If you want to add, update, or remove profile instructions, ask the user first and state the proposed change.\n",
+        "- When asked to implement a change, make it in the workspace and verify it with the relevant project checks. Inspect the diff and report which checks ran, their results, and any remaining gaps. Check whether a later edit requires rerunning a reported check.\n",
+        "</rules>\n\n",
+    );
     assert!(default_prompt.starts_with(head), "{default_prompt}");
-    let tail = format!("</docs>\n\n<addendum>\nGlobal addendum.\n</addendum>\n\n{skills}\n\n<cwd>\n{cwd_text}\n</cwd>");
+    assert!(!default_prompt.contains("<docs>"), "{default_prompt}");
+    let tail = format!("</rules>\n\n{skills}\n\n<cwd>\n{cwd_text}\n</cwd>\n\n{env_section}");
     assert!(default_prompt.ends_with(&tail), "{default_prompt}");
 
     write(&agent.join("SYSTEM.md"), "Global system.");
     write(&cwd.join(".pi/SYSTEM.md"), "Project system.");
     write(&cwd.join(".pi/APPEND_SYSTEM.md"), "Project addendum.");
     let expected = |system: &str, addendum: &str| {
-        format!("{system}\n\n<addendum>\n{addendum}\n</addendum>\n\n{skills}\n\n<cwd>\n{cwd_text}\n</cwd>")
+        format!(
+            "{system}\n\n{reasoning}\n\n{skills}\n\n<cwd>\n{cwd_text}\n</cwd>\n\n{env_section}\n\n<addendum>\n{addendum}\n</addendum>"
+        )
     };
     assert_eq!(prompt_from_loader(&cwd, &agent, &home, true), expected("Project system.", "Project addendum."));
     assert_eq!(prompt_from_loader(&cwd, &agent, &home, false), expected("Global system.", "Global addendum."));

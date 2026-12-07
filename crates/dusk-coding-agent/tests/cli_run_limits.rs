@@ -18,7 +18,7 @@ async fn print_mode_exits_3_with_a_message_and_the_session_continues() {
     let output = pi_async(root.path(), &["--model", "mock/mock-model", "--max-turns", "2", "-p", "Loop"]).await;
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(3), "stderr: {stderr}");
-    assert!(stderr.contains("pi: stopped after 2 turns (--max-turns)"), "stderr: {stderr}");
+    assert!(stderr.contains("dusk: stopped after 2 turns (--max-turns)"), "stderr: {stderr}");
     assert!(output.stdout.is_empty());
     assert_eq!(requests.lock().unwrap().len(), 2);
 

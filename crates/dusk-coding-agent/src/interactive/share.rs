@@ -11,8 +11,9 @@ use tokio_util::sync::CancellationToken;
 
 use super::components::bordered_loader::BorderedLoader;
 use super::mode::InteractiveMode;
+use crate::export::SessionSnapshot;
 use crate::export::share::{
-    DEFAULT_RADIUS_GATEWAY, ShareOutcome, SystemCommandRunner, check_gh_auth, create_gist, export_session_for_share,
+    DEFAULT_RADIUS_GATEWAY, ShareOutcome, SystemCommandRunner, check_gh_auth, create_gist, shared_session_jsonl,
     upload_radius_artifact,
 };
 use crate::settings::schema::SessionShareDestination;
@@ -31,21 +32,22 @@ impl InteractiveMode {
     /// GitHub gist of the HTML export.
     pub(super) fn handle_share_command(&self) {
         let session = self.session();
-        let dir = ShareDir(std::env::temp_dir().join(format!("pi-share-{}", crate::session::ids::uuid_v4())));
-        let jsonl = dir.0.join("session.jsonl");
-        let created = crate::agent_session::output_file::create_private_dir(&dir.0);
-        let exported = created.map_err(anyhow::Error::from).and_then(|()| {
-            let file = session.session_file().ok_or_else(|| anyhow::anyhow!("Cannot export in-memory session"))?;
-            export_session_for_share(&file, &jsonl, &session.system_prompt(), &session.export_tools())
-        });
-        if let Err(error) = exported {
-            return self.show_error(&format!("Failed to export session: {error}"));
-        }
+        let mut snapshot = {
+            let manager = session.session_manager();
+            let Some(file) = manager.session_file() else {
+                return self.show_error("Failed to export session: Cannot export in-memory session");
+            };
+            if !file.exists() {
+                return self.show_error("Failed to export session: Nothing to export yet - start a conversation first");
+            }
+            SessionSnapshot::from_manager(&manager)
+        };
         let destination = self.settings().session_share_destination();
         self.spawn(move |mode| async move {
             if destination != SessionShareDestination::Gist {
                 if let Some(token) = mode.radius_share_token().await {
-                    return mode.share_via_radius(&jsonl, token).await;
+                    let body = shared_session_jsonl(&snapshot, &session.system_prompt(), &session.export_tools());
+                    return mode.share_via_radius(body.into_bytes(), token).await;
                 }
                 if destination == SessionShareDestination::Radius {
                     return mode.show_error("Radius authentication is not configured. Run '/login radius' first.");
@@ -54,10 +56,15 @@ impl InteractiveMode {
             if let Err(error) = check_gh_auth(&SystemCommandRunner).await {
                 return mode.show_error(&error.to_string());
             }
+            let dir = ShareDir(std::env::temp_dir().join(format!("dusk-share-{}", crate::session::ids::uuid_v4())));
+            if let Err(error) = crate::agent_session::output_file::create_private_dir(&dir.0) {
+                return mode.show_error(&format!("Failed to export session: {error}"));
+            }
             let html = dir.0.join("session.html");
             let theme_name = crate::theme::current_theme_name();
+            snapshot.entries = snapshot.branch().into_iter().cloned().collect();
             if let Err(error) =
-                mode.session().export_to_html_themed(Some(&html.to_string_lossy()), theme_name.as_deref())
+                session.export_snapshot_to_html(snapshot, Some(&html.to_string_lossy()), theme_name.as_deref())
             {
                 return mode.show_error(&format!("Failed to export session: {error}"));
             }
@@ -92,24 +99,18 @@ impl InteractiveMode {
         (loader, cancel)
     }
 
-    async fn share_via_radius(&self, jsonl: &std::path::Path, token: String) {
+    async fn share_via_radius(&self, body: Vec<u8>, token: String) {
         let (loader, cancel) = self.show_share_loader("Uploading to Radius...");
-        let body = std::fs::read(jsonl).unwrap_or_default();
-        let upload = async move {
-            let client = pi_ai::http::shared_client();
-            upload_radius_artifact(&client, DEFAULT_RADIUS_GATEWAY, &token, body).await
-        };
-        let task = tokio::spawn(upload);
+        let client = pi_ai::http::shared_client();
         let result = tokio::select! {
-            result = task => result,
+            result = upload_radius_artifact(&client, DEFAULT_RADIUS_GATEWAY, &token, body) => result,
             () = cancel.cancelled() => return,
         };
         loader.borrow_mut().dispose();
         self.selector.restore_editor();
         match result {
-            Ok(Ok(url)) => self.show_status(&format!("Share URL: {}", hyperlink(&url, &url))),
-            Ok(Err(error)) => self.show_error(&error.to_string()),
-            Err(error) => self.show_error(&format!("Failed to upload Radius artifact: {error}")),
+            Ok(url) => self.show_status(&format!("Share URL: {}", hyperlink(&url, &url))),
+            Err(error) => self.show_error(&error.to_string()),
         }
     }
 

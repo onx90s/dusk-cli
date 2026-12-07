@@ -1,5 +1,5 @@
 //! Dynamic model catalogs: the pi.dev overlay of bundled providers, account model lists, Radius
-//! gateway catalogs, llama.cpp, the `models-store.json` offline cache, and `pi update --models`.
+//! gateway catalogs, llama.cpp, the `models-store.json` offline cache, and `dusk update --models`.
 
 pub mod personalized;
 pub mod radius;
@@ -11,7 +11,7 @@ pub mod update;
 #[cfg(test)]
 pub(crate) mod tests;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -36,12 +36,14 @@ pub use update::{
 pub fn compose_catalog(builtin: &[Model], catalogs: &[Arc<dyn DynamicCatalog>]) -> Vec<Model> {
     let mut composed = Vec::with_capacity(builtin.len());
     let mut done: HashSet<&str> = HashSet::new();
+    let catalog_by_provider: HashMap<&str, &Arc<dyn DynamicCatalog>> =
+        catalogs.iter().map(|catalog| (catalog.provider_id(), catalog)).collect();
     for model in builtin {
         let provider = model.provider.as_str();
         if done.contains(provider) {
             continue;
         }
-        match catalogs.iter().find(|catalog| catalog.provider_id() == provider) {
+        match catalog_by_provider.get(provider) {
             Some(catalog) => {
                 let own: Vec<Model> = builtin.iter().filter(|model| model.provider == provider).cloned().collect();
                 composed.extend(catalog.compose(own));
@@ -55,6 +57,7 @@ pub fn compose_catalog(builtin: &[Model], catalogs: &[Arc<dyn DynamicCatalog>]) 
             composed.extend(catalog.compose(Vec::new()));
         }
     }
+    composed.shrink_to_fit();
     composed
 }
 
@@ -65,11 +68,8 @@ pub fn build_registry(
     catalogs: &[Arc<dyn DynamicCatalog>],
     models_json: Option<&Path>,
 ) -> (ModelRegistry, Option<ModelsFileError>) {
-    let mut registry = ModelRegistry::default();
-    for model in compose_catalog(builtin, catalogs) {
-        registry.upsert(model);
-    }
-    let Some(path) = models_json else { return (registry, None) };
+    let registry = ModelRegistry::from_models(compose_catalog(builtin, catalogs));
+    let Some(path) = models_json.filter(|path| path.exists()) else { return (registry, None) };
     let mut applied = registry.clone();
     match applied.apply_models_file(path) {
         Ok(()) => (applied, None),

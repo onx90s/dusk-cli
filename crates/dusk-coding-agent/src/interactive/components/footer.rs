@@ -2,6 +2,7 @@
 //! with its thinking level (upstream `components/footer.ts`).
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -14,11 +15,13 @@ use pi_tui::{Component, visible_width};
 use crate::agent_session::AgentSession;
 use crate::compaction::ContextUsage;
 use crate::config::home_dir;
+use crate::interactive::bridge::EventBridge;
 use crate::interactive::footer_data::FooterData;
+use crate::interactive::speed::{Rate, SpeedHandle};
 use crate::interactive::util::{format_tokens, resolve_lexically};
 use crate::session::EntryData;
 use crate::session::usage::UsageTotals;
-use crate::theme::{ThemeColor, theme};
+use crate::theme::{StyleFg, Theme, ThemeColor, ThemeStyle, theme};
 
 /// Newlines, tabs, and repeated spaces collapse to single spaces.
 fn sanitize_status_text(text: &str) -> String {
@@ -47,7 +50,7 @@ pub struct FooterModel {
 
 /// What the footer knows about the session, rebuilt on every render.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct FooterSnapshot {
+pub(crate) struct FooterSnapshot {
     pub cwd: PathBuf,
     pub home: Option<PathBuf>,
     pub branch: Option<String>,
@@ -61,7 +64,6 @@ pub struct FooterSnapshot {
     pub thinking: ThinkingLevel,
     /// Fast mode is on and the model supports it.
     pub fast: bool,
-    pub routed: Option<(String, Option<ThinkingLevel>)>,
     pub subscription: bool,
 }
 
@@ -94,6 +96,11 @@ struct SessionStats {
 /// whole context while it holds the session lock that the agent loop also needs.
 const CONTEXT_USAGE_INTERVAL: Duration = Duration::from_millis(500);
 
+pub(in crate::interactive) fn effort_text(theme: &Theme, text: &str) -> String {
+    let gray = pi_tui::colors::Color::Rgb { r: 168.0, g: 168.0, b: 168.0 };
+    theme.style(text, &ThemeStyle { fg: Some(StyleFg::Color(gray)), ..ThemeStyle::default() })
+}
+
 /// Whether the context use computed at `computed` is out of date for `key`.
 fn context_usage_due(computed: Option<&(StatsKey, Instant)>, key: &StatsKey, run_active: bool, now: Instant) -> bool {
     match computed {
@@ -103,25 +110,41 @@ fn context_usage_due(computed: Option<&(StatsKey, Instant)>, key: &StatsKey, run
     }
 }
 
-/// The physical model and level a virtual model routed the latest request to.
-fn routed_model(session: &AgentSession) -> Option<(String, Option<ThinkingLevel>)> {
-    session.routed_model().map(|routed| (routed.model.id, routed.thinking_level))
-}
-
 pub struct FooterComponent {
     session: Arc<AgentSession>,
     data: Rc<RefCell<FooterData>>,
     auto_compact_enabled: bool,
     stats: Option<SessionStats>,
+    speed: Option<SpeedHandle>,
 }
 
 impl FooterComponent {
     pub fn new(session: Arc<AgentSession>, data: Rc<RefCell<FooterData>>) -> Self {
-        Self { session, data, auto_compact_enabled: true, stats: None }
+        Self { session, data, auto_compact_enabled: true, stats: None, speed: None }
     }
 
     pub fn set_session(&mut self, session: Arc<AgentSession>) {
+        if !Arc::ptr_eq(&self.session, &session) {
+            self.speed = None;
+        }
         self.session = session;
+    }
+
+    pub(in crate::interactive) fn set_speed_enabled(&mut self, enabled: bool, bridge: &Arc<EventBridge>) {
+        if !enabled {
+            self.speed = None;
+        } else if self.speed.is_none() {
+            let bridge = Arc::downgrade(bridge);
+            self.speed = Some(SpeedHandle::attach(self.session.clone(), move || {
+                if let Some(bridge) = bridge.upgrade() {
+                    bridge.call(|mode| mode.request_render());
+                }
+            }));
+        }
+    }
+
+    pub(in crate::interactive) fn speed_enabled(&self) -> bool {
+        self.speed.is_some()
     }
 
     pub fn set_auto_compact_enabled(&mut self, enabled: bool) {
@@ -173,6 +196,9 @@ impl FooterComponent {
         {
             let manager = session.session_manager();
             for entry in manager.entries() {
+                if entry.is_unbilled_tool_result() {
+                    continue;
+                }
                 match entry.data() {
                     EntryData::Usage(usage) => totals.add(&usage.usage),
                     EntryData::Message(Message::Assistant(assistant)) => {
@@ -236,13 +262,78 @@ impl FooterComponent {
             }),
             thinking: session.thinking_level(),
             fast: session.fast_mode() && session.fast_mode_available(),
-            routed: routed_model(&session),
             subscription,
         }
     }
 
+    /// The native speed footer doesn't project context or look up billing data.
+    fn speed_snapshot(&self) -> FooterSnapshot {
+        FooterSnapshot {
+            cwd: self.session.cwd().to_path_buf(),
+            home: Some(home_dir()),
+            branch: self.data.borrow_mut().git_branch(),
+            session_name: self.session.session_name(),
+            model: self.session.model().map(|model| FooterModel {
+                provider: model.provider,
+                id: model.id,
+                reasoning: model.reasoning,
+            }),
+            thinking: self.session.thinking_level(),
+            ..FooterSnapshot::default()
+        }
+    }
+
+    fn speed_lines(
+        snapshot: &FooterSnapshot,
+        rate: Option<Rate>,
+        statuses: &BTreeMap<String, String>,
+        width: usize,
+    ) -> Vec<String> {
+        let theme = theme();
+        let clip = |line: &str| truncate_to_width_with(line, width, &theme.fg(ThemeColor::Dim, "..."), false);
+        let single_line = |text: &str| sanitize_status_text(text.trim());
+        let mut pwd = format_cwd_for_footer(&snapshot.cwd, snapshot.home.as_deref());
+        if let Some(branch) = &snapshot.branch {
+            pwd.push_str(&format!(" ({branch})"));
+        }
+        if let Some(name) = snapshot.session_name.as_deref().filter(|name| !name.is_empty()) {
+            pwd.push_str(&format!(" • {name}"));
+        }
+        let model = snapshot.model.as_ref();
+        let delimiter = theme.fg(ThemeColor::Dim, " • ");
+        let mut parts = Vec::new();
+        if let Some(model) = model {
+            parts.push(theme.fg(ThemeColor::Muted, &single_line(&model.id)));
+        }
+        if model.is_some_and(|model| model.reasoning) {
+            let level = match snapshot.thinking {
+                ThinkingLevel::Off => "thinking off",
+                level => level.as_str(),
+            };
+            parts.push(effort_text(&theme, level));
+        }
+        if let Some(rate) = rate {
+            parts.push(theme.fg(ThemeColor::Muted, &rate.to_string()));
+        }
+        if snapshot.fast {
+            parts.push("⚡ fast".to_string());
+        }
+        let mut lines = vec![clip(&theme.fg(ThemeColor::Dim, &single_line(&pwd)))];
+        if !parts.is_empty() {
+            let info = parts.join(&delimiter);
+            let info = truncate_to_width_with(&info, width, &theme.fg(ThemeColor::Dim, "..."), false);
+            let padding = " ".repeat(width.saturating_sub(visible_width(&info)));
+            lines.push(format!("{padding}{info}"));
+        }
+        if !statuses.is_empty() {
+            let line = statuses.values().map(|text| single_line(text)).collect::<Vec<_>>().join(" ");
+            lines.push(clip(&theme.fg(ThemeColor::Dim, &line)));
+        }
+        lines
+    }
+
     /// The built-in path and stats lines (upstream `footer.ts`).
-    fn default_lines(snapshot: &FooterSnapshot, provider_count: usize, width: usize) -> Vec<String> {
+    fn default_lines(snapshot: &FooterSnapshot, width: usize) -> Vec<String> {
         let theme = theme();
         let totals = snapshot.totals;
         let percent = snapshot.context_percent();
@@ -269,22 +360,19 @@ impl FooterComponent {
         if totals.cache_write > 0 {
             parts.push(format!("W{}", format_tokens(totals.cache_write)));
         }
-        if (totals.cache_read > 0 || totals.cache_write > 0)
-            && let Some(rate) = snapshot.cache_hit_rate
-        {
-            parts.push(format!("CH{rate:.1}%"));
+        if totals.cache_read > 0 || totals.cache_write > 0 {
+            if let Some(rate) = snapshot.cache_hit_rate {
+                parts.push(format!("CH{rate:.1}%"));
+            }
         }
-        if totals.cost != 0.0 || snapshot.subscription {
-            parts.push(format!("${:.3}{}", totals.cost, if snapshot.subscription { " (sub)" } else { "" }));
-        }
+        // Context use, as the tokens in the window and the share they take, then the session's cost,
+        // so both sit next to the model on the right.
         let auto = if snapshot.auto_compact { " (auto)" } else { "" };
-        let window = match snapshot.context_window.unwrap_or(0) {
-            0 => "?".to_string(),
-            window => format_tokens(window),
-        };
-        let display = match percent {
-            Some(percent) => format!("{percent:.1}%/{window}{auto}"),
-            None => format!("?/{window}{auto}"),
+        let used = snapshot.context.as_ref().and_then(|usage| usage.tokens);
+        let display = match (used, percent) {
+            (Some(tokens), Some(percent)) => format!("{} ({percent:.0}%){auto}", format_tokens(tokens)),
+            (None, Some(percent)) => format!("{percent:.0}%{auto}"),
+            _ => format!("?{auto}"),
         };
         parts.push(if percent_value > 90.0 {
             theme.fg(ThemeColor::Error, &display)
@@ -293,6 +381,9 @@ impl FooterComponent {
         } else {
             display
         });
+        if totals.cost != 0.0 || snapshot.subscription {
+            parts.push(format!("${:.3}{}", totals.cost, if snapshot.subscription { " (sub)" } else { "" }));
+        }
         if crate::config::experimental_features_enabled() {
             parts.push(format!(
                 "{} {}",
@@ -308,52 +399,49 @@ impl FooterComponent {
             stats_left_width = visible_width(&stats_left);
         }
         let model = snapshot.model.as_ref();
-        let model_name = model.map_or("no-model".to_string(), |model| model.id.clone());
-        let mut right = model_name.clone();
+        let mut right =
+            model.map_or_else(String::new, |model| theme.fg(ThemeColor::Muted, &sanitize_status_text(&model.id)));
         if model.is_some_and(|model| model.reasoning) {
-            right = match snapshot.thinking {
-                ThinkingLevel::Off => format!("{model_name} • thinking off"),
-                level => format!("{model_name} • {}", level.as_str()),
+            let level = match snapshot.thinking {
+                ThinkingLevel::Off => "thinking off",
+                level => level.as_str(),
             };
+            right.push_str(&theme.fg(ThemeColor::Dim, " • "));
+            right.push_str(&effort_text(&theme, level));
         }
         if snapshot.fast {
-            right.push_str(" • ⚡ fast");
-        }
-        if let Some((routed, level)) = &snapshot.routed {
-            let level = level.map(|level| format!(" • {}", level.as_str())).unwrap_or_default();
-            right.push_str(&format!(" → {routed}{level}"));
+            if !right.is_empty() {
+                right.push_str(&theme.fg(ThemeColor::Dim, " • "));
+            }
+            right.push_str("⚡ fast");
         }
         let min_padding = 2;
-        if provider_count > 1
-            && let Some(model) = model
-        {
-            let with_provider = format!("({}) {right}", model.provider);
-            if stats_left_width + min_padding + visible_width(&with_provider) <= width {
-                right = with_provider;
-            }
-        }
         let right_width = visible_width(&right);
-        let stats_line = if stats_left_width + min_padding + right_width <= width {
-            format!("{stats_left}{}{right}", " ".repeat(width - stats_left_width - right_width))
-        } else if width > stats_left_width + min_padding {
-            let right = truncate_to_width_with(&right, width - stats_left_width - min_padding, "", false);
-            let padding = width.saturating_sub(stats_left_width + visible_width(&right));
-            format!("{stats_left}{}{right}", " ".repeat(padding))
-        } else {
-            stats_left.clone()
-        };
-        let remainder = &stats_line[stats_left.len()..];
         let pwd_line =
             truncate_to_width_with(&theme.fg(ThemeColor::Dim, &pwd), width, &theme.fg(ThemeColor::Dim, "..."), false);
-        vec![pwd_line, format!("{}{}", theme.fg(ThemeColor::Dim, &stats_left), theme.fg(ThemeColor::Dim, remainder))]
+        if stats_left_width + min_padding + right_width <= width {
+            let padding = " ".repeat(width - stats_left_width - right_width);
+            return vec![pwd_line, format!("{}{}{}", theme.fg(ThemeColor::Dim, &stats_left), padding, right)];
+        }
+        if width > stats_left_width + min_padding {
+            let right = truncate_to_width_with(&right, width - stats_left_width - min_padding, "", false);
+            let padding = " ".repeat(width.saturating_sub(stats_left_width + visible_width(&right)));
+            return vec![pwd_line, format!("{}{}{}", theme.fg(ThemeColor::Dim, &stats_left), padding, right)];
+        }
+        vec![pwd_line, theme.fg(ThemeColor::Dim, &stats_left)]
     }
 }
 
 impl Component for FooterComponent {
     fn render(&mut self, width: usize) -> Vec<String> {
+        if let Some(speed) = &self.speed {
+            let rate = speed.rate();
+            let snapshot = self.speed_snapshot();
+            return Self::speed_lines(&snapshot, rate, self.data.borrow().extension_statuses(), width);
+        }
         let snapshot = self.snapshot();
         let data = self.data.borrow();
-        let mut lines = Self::default_lines(&snapshot, data.available_provider_count(), width);
+        let mut lines = Self::default_lines(&snapshot, width);
         if !data.extension_statuses().is_empty() {
             let theme = theme();
             let line =
@@ -381,6 +469,73 @@ mod tests {
     #[test]
     fn sanitizes_status_text() {
         assert_eq!(sanitize_status_text(" a\n\tb  c\r"), "a b c");
+    }
+
+    #[test]
+    fn speed_footer_shows_contextual_labels_and_clips_each_line() {
+        let snapshot = FooterSnapshot {
+            cwd: PathBuf::from("/home/pi/bench"),
+            home: Some(PathBuf::from("/home/pi")),
+            branch: Some("feature".into()),
+            session_name: Some("one\n\tdemo".into()),
+            model: Some(FooterModel { provider: "hidden".into(), id: "model".into(), reasoning: true }),
+            ..FooterSnapshot::default()
+        };
+        let statuses = BTreeMap::from([("z".into(), "last".into()), ("a".into(), "first \t status".into())]);
+        let lines = FooterComponent::speed_lines(&snapshot, Some(Rate::default()), &statuses, 80);
+        assert_eq!(lines.len(), 3);
+        assert!(lines[0].contains("bench (feature) • one demo"));
+        assert!(
+            lines[1].contains("model") && lines[1].contains("thinking off") && lines[1].contains("0 tok/s"),
+            "{:?}",
+            lines[1]
+        );
+        let plain = pi_tui::utils::strip_terminal_sequences(&lines[1]);
+        assert!(plain.ends_with("model • thinking off • 0 tok/s"), "{plain}");
+        assert!(lines[1].starts_with(' '), "{:?}", lines[1]);
+        assert!(lines[2].contains("first status last"));
+        let narrow = FooterComponent::speed_lines(&snapshot, Some(Rate::default()), &statuses, 8);
+        assert!(narrow.iter().all(|line| visible_width(line) <= 8));
+        let no_model = FooterComponent::speed_lines(&FooterSnapshot::default(), None, &BTreeMap::new(), 80);
+        assert_eq!(no_model.len(), 1);
+        assert!(!no_model[0].contains("no-model"));
+    }
+
+    #[test]
+    fn all_efforts_share_one_gray_in_both_footers() {
+        for thinking in ThinkingLevel::ALL {
+            let label = if thinking == ThinkingLevel::Off { "thinking off" } else { thinking.as_str() };
+            let expected = effort_text(&theme(), label);
+            let snapshot = FooterSnapshot {
+                model: Some(FooterModel { provider: "p".into(), id: "model".into(), reasoning: true }),
+                thinking,
+                ..FooterSnapshot::default()
+            };
+            for lines in [
+                FooterComponent::speed_lines(&snapshot, None, &BTreeMap::new(), 120),
+                FooterComponent::default_lines(&snapshot, 120),
+            ] {
+                assert!(lines[1].contains(&expected));
+                assert!(pi_tui::strip_terminal_sequences(&lines[1]).ends_with(&format!("model • {label}")));
+            }
+        }
+    }
+
+    #[test]
+    fn shows_context_tokens_with_their_share_and_the_session_cost_before_the_model() {
+        let snapshot = FooterSnapshot {
+            context: Some(crate::compaction::ContextUsage {
+                tokens: Some(120_000),
+                context_window: 566_000,
+                percent: Some(21.2),
+            }),
+            totals: UsageTotals { cost: 1.234, ..UsageTotals::default() },
+            model: Some(FooterModel { provider: "p".into(), id: "model".into(), reasoning: false }),
+            ..FooterSnapshot::default()
+        };
+        let plain = pi_tui::strip_terminal_sequences(&FooterComponent::default_lines(&snapshot, 120)[1]);
+        let words: Vec<&str> = plain.split_whitespace().collect();
+        assert_eq!(words, ["120k", "(21%)", "$1.234", "model"], "{plain}");
     }
 
     #[test]

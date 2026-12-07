@@ -199,6 +199,9 @@ impl ModelRuntime {
         self.apply_extension_providers(&mut registry);
         self.resolver().set_provider_configs(registry.auth_configs());
         self.add_virtual_models(&mut registry);
+        self.filter_disabled_providers(&mut registry);
+        self.filter_allowed_provider(&mut registry);
+        registry.set_configured_providers(self.configured_providers());
         *self.registry_mut() = registry;
     }
 
@@ -214,11 +217,21 @@ impl ModelRuntime {
         self.refresh_catalogs_with(options).await
     }
 
+    fn active_catalogs(&self, allow_network: bool) -> (Option<Arc<CatalogRefresher>>, Vec<Arc<dyn DynamicCatalog>>) {
+        let state = read(&self.catalogs);
+        let catalogs = state
+            .all()
+            .into_iter()
+            .filter(|catalog| {
+                let provider = catalog.provider_id();
+                self.provider_allowed(provider) && (!allow_network || !self.is_provider_disabled(provider))
+            })
+            .collect();
+        (state.refresher.clone(), catalogs)
+    }
+
     pub async fn refresh_catalogs_with(&self, options: RefreshOptions) -> RefreshResult {
-        let (refresher, catalogs) = {
-            let state = read(&self.catalogs);
-            (state.refresher.clone(), state.all())
-        };
+        let (refresher, catalogs) = self.active_catalogs(options.allow_network);
         let mut result = match refresher {
             Some(refresher) => refresher.refresh(&catalogs, &options).await,
             None => RefreshResult::default(),
@@ -292,10 +305,7 @@ impl ModelRuntime {
         if crate::config::offline() {
             return None;
         }
-        let (refresher, catalogs) = {
-            let state = read(&self.catalogs);
-            (state.refresher.clone(), state.all())
-        };
+        let (refresher, catalogs) = self.active_catalogs(true);
         if refresher.is_none() && !self.has_extension_refresh() {
             return None;
         }

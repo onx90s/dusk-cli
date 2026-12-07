@@ -15,7 +15,7 @@ async fn runs_in_cwd_and_combines_streams() {
     let result = run("bash", dir.path(), json!({ "command": "ls; echo err >&2; sleep 0.05; echo out" })).await.unwrap();
     assert!(!result.is_error);
     assert_eq!(text(&result), "marker.txt\nerr\nout\n");
-    assert!(result.details.is_none());
+    assert_eq!(result.details, Some(json!({ "exitCode": 0 })));
 }
 
 #[tokio::test]
@@ -30,6 +30,7 @@ async fn nonzero_exit_is_error_result_with_output() {
     let dir = tempfile::tempdir().unwrap();
     let result = run("bash", dir.path(), json!({ "command": "echo failing; exit 3" })).await.unwrap();
     assert!(result.is_error);
+    assert_eq!(result.details, Some(json!({ "exitCode": 3 })));
     assert_eq!(text(&result), "failing\n\n\nCommand exited with code 3");
 }
 

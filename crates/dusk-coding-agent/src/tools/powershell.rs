@@ -19,7 +19,7 @@ pub const POWERSHELL_TOOL_CONFIG: ShellToolConfig = ShellToolConfig {
     shell_name: "PowerShell",
     prompt: "PS>",
     prompt_snippet: "Execute PowerShell commands",
-    prompt_guidelines: &["You can inspect PI_* environment variables for current model and session details."],
+    prompt_guidelines: &[],
     temp_file_prefix: "pi-powershell",
 };
 

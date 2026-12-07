@@ -39,7 +39,7 @@ async fn install_writes_native_manifest_and_shares_the_binary() {
     let path = marketplace.install("todo", None).await.unwrap();
     assert_eq!(path, marketplace.package_path("todo").unwrap());
     let manifest = read_json(&path.join("package.json"));
-    assert_eq!(manifest["name"], "@pi-rust-extensions/todo");
+    assert_eq!(manifest["name"], "@dusk-cli-extensions/todo");
     assert_eq!(manifest["pi"]["native"][0]["args"], json!(["todo"]));
     assert_eq!(manifest["piMarketplace"]["pinned"], false);
     let command = std::path::PathBuf::from(manifest["pi"]["native"][0]["command"].as_str().unwrap());
@@ -106,7 +106,7 @@ async fn install_rejects_schema_protocol_version_and_tag_mismatches() {
     let cases = [
         ("schemaVersion", json!(2), "schema 2"),
         ("protocolVersion", json!(2), "protocol 2"),
-        ("minPiVersion", json!("999.0.0"), "needs pi 999.0.0"),
+        ("minPiVersion", json!("999.0.0"), "needs Dusk CLI 999.0.0"),
     ];
     for (field, value, needle) in cases {
         let mut index = mock.release("v1.0.0", &["todo"], "binary");
@@ -219,7 +219,7 @@ fn index_urls_follow_release_and_mirror_layouts() {
     let dir = std::path::Path::new("agent");
     let default = Marketplace::new(dir.into(), client(), false);
     if std::env::var_os("PI_MARKETPLACE_URL").is_none() {
-        let base = "https://github.com/yannelli/pi-rust-extensions/releases";
+        let base = "https://github.com/yannelli/dusk-cli-extensions/releases";
         assert_eq!(default.index_url(None), format!("{base}/latest/download/index.json"));
         assert_eq!(default.index_url(Some("v1.0.0")), format!("{base}/download/v1.0.0/index.json"));
     }

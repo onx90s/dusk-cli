@@ -1,10 +1,12 @@
-//! End-to-end runs of the `pi` binary against a local OpenAI-compatible server.
+//! End-to-end runs of the `dusk` binary against a local OpenAI-compatible server.
 
 use crate::cli_support;
 
 use serde_json::{Value, json};
 
-use cli_support::{events, mock_server, pi, pi_async, setup, sse, text_body, tool_call_body, write_settings};
+use cli_support::{
+    dusk_with_input, events, mock_server, pi, pi_async, setup, sse, text_body, tool_call_body, write_settings,
+};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn print_mode_runs_tools_and_saves_the_session() {
@@ -61,10 +63,10 @@ async fn json_mode_streams_events_and_reads_stdin_and_files() {
     let output = tokio::task::spawn_blocking({
         let root = root.path().to_path_buf();
         move || {
-            pi(
+            dusk_with_input(
                 &root,
                 &["--model", "mock-model", "--mode", "json", "--no-session", "-nt", "@context.txt", "-p", "Summarize"],
-                Some("piped text"),
+                Some(b"piped text: caf\xe9"),
             )
         }
     })
@@ -85,7 +87,7 @@ async fn json_mode_streams_events_and_reads_stdin_and_files() {
     assert!(
         text.contains("context.txt")
             && text.contains("file contents")
-            && text.contains("piped text")
+            && text.contains("piped text: caf\u{fffd}")
             && text.contains("Summarize")
     );
     assert!(!root.path().join("agent/sessions").exists());
@@ -153,12 +155,13 @@ fn metadata_commands_run_migrations_and_keep_stdout_free_outside_plain_mode() {
     let output = pi(root.path(), &["--help"], None);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("Migrated Global commands/ → prompts/"), "{stdout}");
-    assert!(stdout.contains(" - AI coding assistant"), "{stdout}");
+    assert!(stdout.contains("Dusk CLI — AI coding assistant"), "{stdout}");
+    assert!(stdout.contains("  dusk [options]"), "{stdout}");
     assert!(root.path().join("agent/prompts").is_dir());
 
     let output = pi(root.path(), &["-p", "--help"], None);
     assert!(output.stdout.is_empty(), "{}", String::from_utf8_lossy(&output.stdout));
-    assert!(String::from_utf8_lossy(&output.stderr).contains(" - AI coding assistant"));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("Dusk CLI — AI coding assistant"));
 
     let output = pi(root.path(), &["--mode", "json", "--list-models", "mock"], None);
     assert!(output.stdout.is_empty(), "{}", String::from_utf8_lossy(&output.stdout));
@@ -356,7 +359,7 @@ async fn print_mode_exits_143_on_sigterm_and_kills_detached_children() {
     let (url, _) = mock_server(vec![tool_call_body("call_1", "bash", command), text_body("unused")]).await;
     setup(root.path(), &url);
     std::fs::write(root.path().join("agent/oauth.json"), r#"{"legacy": {"access": "a"}}"#).unwrap();
-    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_pi"));
+    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_dusk"));
     cli_support::isolate(command.as_std_mut(), root.path());
     let mut child = command
         .args(["--model", "mock/mock-model", "-p", "Run it"])
@@ -400,10 +403,10 @@ async fn print_mode_exits_143_on_sigterm_and_kills_detached_children() {
 const ISOLATION_PROBE: &str = "PI_TEST_ISOLATION_PROBE";
 const FAKE_OPENAI_KEY: &str = "sk-test-fake-key-for-isolation";
 
-/// `pi auth check --json` for `provider`: through [`cli_support::isolate`], or with only the
+/// `dusk auth check --json` for `provider`: through [`cli_support::isolate`], or with only the
 /// home and agent directories set, so inherited variables still reach `pi`.
 fn auth_check(root: &std::path::Path, provider: &str, isolated: bool) -> Value {
-    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_pi"));
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_dusk"));
     if isolated {
         cli_support::isolate(&mut command, root);
     } else {

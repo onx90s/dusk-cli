@@ -29,7 +29,7 @@ async fn run(options: &SelfUpdateOptions) -> (i32, String, String) {
 #[tokio::test]
 async fn self_update_reports_up_to_date_installs_and_refuses_cargo_installs() {
     let server = TestServer::start(|request| match request.path() {
-        "/repos/yannelli/pi-rust/releases/latest" => {
+        "/repos/yannelli/dusk-cli/releases/latest" => {
             TestReply::json(&json!({"tag_name": "v1.0.0", "prerelease": false, "assets": []}))
         }
         _ => TestReply::status(404, "{}"),
@@ -37,7 +37,7 @@ async fn self_update_reports_up_to_date_installs_and_refuses_cargo_installs() {
     .await;
     let dir = tempfile::tempdir().unwrap();
     let release = options(&server, dir.path(), &dir.path().join("cargo"));
-    assert_eq!(run(&release).await, (0, "pi is already up to date (v1.0.0)\n".into(), String::new()));
+    assert_eq!(run(&release).await, (0, "dusk is already up to date (v1.0.0)\n".into(), String::new()));
 
     let cargo_home = dir.path().join("cargo");
     std::fs::create_dir_all(cargo_home.join("bin")).unwrap();
@@ -45,10 +45,10 @@ async fn self_update_reports_up_to_date_installs_and_refuses_cargo_installs() {
     let (code, out, err) = run(&cargo).await;
     assert_eq!((code, out.as_str()), (1, ""));
     let lines: Vec<&str> = err.lines().collect();
-    assert_eq!(lines[0], "error: pi cannot self-update this installation.");
+    assert_eq!(lines[0], "error: dusk cannot self-update this installation.");
     assert_eq!(
         lines[1],
-        format!("pi was installed with cargo. Update it with: {}", crate::update::CARGO_UPDATE_COMMAND)
+        format!("dusk was installed with cargo. Update it with: {}", crate::update::CARGO_UPDATE_COMMAND)
     );
     assert!(lines[2].starts_with("Installed at: "));
     assert_eq!(server.requests().len(), 1, "cargo installs never ask GitHub");
@@ -60,7 +60,7 @@ async fn self_update_reports_unreachable_release_servers() {
     let dir = tempfile::tempdir().unwrap();
     let (code, _, err) = run(&options(&server, dir.path(), &dir.path().join("cargo"))).await;
     assert_eq!(code, 1);
-    assert!(err.starts_with("Error: Could not determine latest pi version"), "{err}");
+    assert!(err.starts_with("Error: Could not determine latest dusk version"), "{err}");
 }
 
 #[test]

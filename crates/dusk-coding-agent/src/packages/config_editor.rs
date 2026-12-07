@@ -1,4 +1,4 @@
-//! Toggle rules of `pi config`. Global mode flips user-scope items with `+path` and
+//! Toggle rules of `dusk config`. Global mode flips user-scope items with `+path` and
 //! `-path` entries; project mode cycles inherit, load, and unload overrides in
 //! `.pi/settings.json`, using `autoload: false` package entries as deltas.
 
@@ -76,7 +76,7 @@ fn state_from_entries(entries: &[String], patterns: &[String], empty_is_unload: 
     state
 }
 
-/// The settings side of `pi config`: which items may toggle and what each toggle writes.
+/// The settings side of `dusk config`: which items may toggle and what each toggle writes.
 pub struct ConfigEditor {
     settings: Arc<SettingsManager>,
     cwd: PathBuf,
@@ -176,9 +176,9 @@ impl ConfigEditor {
             .collect();
         let [(g, s, i, item)] = matches.as_slice() else {
             return Err(if matches.is_empty() {
-                format!("Extension not found: {reference}. Use pi extensions list or install it first.")
+                format!("Extension not found: {reference}. Use dusk extensions list or install it first.")
             } else {
-                format!("Ambiguous extension: {reference}. Use the full path from pi extensions list.")
+                format!("Ambiguous extension: {reference}. Use the full path from dusk extensions list.")
             });
         };
         if !self.can_toggle(item) {

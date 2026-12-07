@@ -1,4 +1,4 @@
-//! Marketplace extensions from signed `yannelli/pi-rust-extensions` releases, installed as
+//! Marketplace extensions from signed `yannelli/dusk-cli-extensions` releases, installed as
 //! generated `pi.native` packages that share binaries under `<agentDir>/marketplace/bin`.
 
 use std::path::{Path, PathBuf};
@@ -18,9 +18,9 @@ use super::marketplace_index::{
 
 /// Base64 of the raw Ed25519 public key that signs `index.json`.
 pub const MARKETPLACE_PUBLIC_KEY: &str = "G33uzqR2bwGJyZD3qnY4BNThlZzwyntF+DWRTMQYBBo=";
-pub const DEFAULT_MARKETPLACE_URL: &str = "https://github.com/yannelli/pi-rust-extensions/releases";
+pub const DEFAULT_MARKETPLACE_URL: &str = "https://github.com/yannelli/dusk-cli-extensions/releases";
 pub const MARKETPLACE_URL_ENV: &str = "PI_MARKETPLACE_URL";
-pub const MARKETPLACE_PACKAGE_SCOPE: &str = "@pi-rust-extensions";
+pub const MARKETPLACE_PACKAGE_SCOPE: &str = "@dusk-cli-extensions";
 
 /// Install state kept in the generated `package.json` under `piMarketplace`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -2,7 +2,7 @@
 
 ## Protocols and logins
 
-pi-rust has all the wire protocols of upstream pi:
+Dusk CLI has all the wire protocols of upstream pi:
 
 - `anthropic-messages`
 - `openai-responses`
@@ -15,13 +15,13 @@ pi-rust has all the wire protocols of upstream pi:
 - `mistral-conversations`
 - `pi-messages`
 
-The bundled model catalog is the catalog of upstream pi. `pi update --models` updates it.
+The bundled model catalog is the catalog of upstream pi. `dusk update --models` updates it.
 
-pi-rust also has `cursor-agent` and `antigravity-acp` for the subscription providers in the next section.
+Dusk CLI also has `cursor-agent` and `antigravity-acp` for the subscription providers in the next section.
 
 `/login` supports OAuth for Anthropic, OpenAI Codex, GitHub Copilot, OpenRouter, xAI, Kimi, Meta, Radius, Cursor, and Google Antigravity. pi also accepts API keys and the default AWS and Google credentials of your system. llama.cpp servers and virtual models work as in upstream pi.
 
-## Cursor and Google Antigravity (pi-rust extension)
+## Cursor and Google Antigravity (Dusk CLI extension)
 
 These providers use your subscription. Log in with `/login cursor` or `/login google-antigravity`.
 
@@ -41,11 +41,11 @@ To log in to Google Antigravity:
 
 [Subscription providers](../../../docs/providers/subscription-providers.md) has the protocol details.
 
-## ACP agents (pi-rust extension)
+## ACP agents (Dusk CLI extension)
 
 Kiro CLI, Amp, and the agents of the ACP registry run as providers with the API `acp`. Install and manage them with `/acp`. See [ACP agents](acp-providers.md).
 
-## Fast mode (pi-rust extension)
+## Fast mode (Dusk CLI extension)
 
 Some models have a fast mode. The provider runs the model faster and charges more. Upstream pi does not have fast mode.
 
@@ -79,7 +79,7 @@ To mark a model in `models.json`, set `compat.fastMode`. `true` gives the model 
 }
 ```
 
-## Remember the last model (pi-rust extension)
+## Remember the last model (Dusk CLI extension)
 
 When the global setting `rememberLastModel` is `true` (the default), each model you switch to becomes the default model. pi saves it as `defaultProvider` and `defaultModel` in the global `settings.json`. These switches save it:
 
@@ -89,7 +89,7 @@ When the global setting `rememberLastModel` is `true` (the default), each model 
 
 When `--models` or `enabledModels` limits the cycle, a saved model outside it joins the cycle, and pi adds it to `enabledModels` when that setting is set. The selector's set-as-default key does the same.
 
-To keep the default model fixed, set `rememberLastModel` to `false` in `settings.json`, or turn off **Remember last model** in `/settings`. Then only the selector's set-as-default key and model cycling save it. This matches upstream pi except for model cycling: upstream pi does not save the model on Ctrl+P, and pi-rust saves it with either setting.
+To keep the default model fixed, set `rememberLastModel` to `false` in `settings.json`, or turn off **Remember last model** in `/settings`. Then only the selector's set-as-default key and model cycling save it. This matches upstream pi except for model cycling: upstream pi does not save the model on Ctrl+P, and Dusk CLI saves it with either setting.
 
 RPC `set_model` and `cycle_model` change only the model of the session and never save it, as in upstream pi. RPC clients such as Paseo set the model of each session they run, so saving it would change the default model of every other session.
 
@@ -136,14 +136,14 @@ To log in, use `/login openrouter` or set `OPENROUTER_API_KEY`.
 
 With a key, pi lists only the OpenRouter chat models that the key can use. For each model, it shows the context size, the maximum output, and the prices for that key. This data comes from the OpenRouter `/models/user` endpoint. Thus it includes the guardrails and provider limits that you set in OpenRouter. pi does not filter image and classifier models.
 
-pi updates the list in the background at these times:
+dusk updates the list in the background at these times:
 
 - When it starts in interactive, RPC, or ACP mode.
 - When `/model` opens.
 - After `/login`.
-- When you run `pi update --models`.
+- When you run `dusk update --models`.
 
-pi saves the last list in `models-store.json`. It uses this list offline, in `pi -p`, and until an update finishes. If you change keys outside `/login`, pi keeps the list of the old key until the next update.
+dusk saves the last list in `models-store.json`. It uses this list offline, in `dusk -p`, and until an update finishes. If you change keys outside `/login`, pi keeps the list of the old key until the next update.
 
 Regional endpoints show only the models of their region. To use a regional endpoint, set the base URL in `models.json`:
 
@@ -159,7 +159,7 @@ If the base URL rejects the key at `/models/user`, or does not have that endpoin
 
 ## Account model lists
 
-Upstream pi limits only OpenRouter to the models of your key. pi-rust does the same for other providers. With a credential, pi gets the model list of the provider a maximum of 1 time in 4 hours. pi also gets the list immediately after `/login` and when you run `pi update --models`.
+Upstream pi limits only OpenRouter to the models of your key. Dusk CLI does the same for other providers. With a credential, pi gets the model list of the provider a maximum of 1 time in 4 hours. pi also gets the list immediately after `/login` and when you run `dusk update --models`.
 
 When pi gets the list, it does these steps:
 
@@ -179,7 +179,7 @@ If the list does not name the default model of the provider, pi removes no model
 
 To get the full catalog, set the `baseUrl` of the provider in `models.json` to an endpoint that has no model list, such as a proxy.
 
-pi also shows all catalog models in these cases:
+dusk also shows all catalog models in these cases:
 
 - The model list answers 401, 403, or 404.
 - pi cannot read the body of the model list.
@@ -191,7 +191,7 @@ After other failures, including redirects, pi keeps the last saved list.
 
 With a ChatGPT login, pi reads the models of the account from the Codex backend at `<base URL>/codex/models`. This is the list that Codex shows. pi skips hidden models. The endpoint is not a public API, so pi accepts some changes in its format. For example, pi uses `id` when `slug` is missing.
 
-pi sends `client_version=0.166.0`, the Codex CLI release of 2026-10-29. The backend leaves out models that need a newer client. pi copies the `service_tiers[].id` values of each model into `compat.serviceTiers`. A model with `priority` in this list has a [fast mode](#fast-mode-pi-rust-extension).
+dusk sends `client_version=0.166.0`, the Codex CLI release of 2026-10-29. The backend leaves out models that need a newer client. pi copies the `service_tiers[].id` values of each model into `compat.serviceTiers`. A model with `priority` in this list has a [fast mode](#fast-mode-dusk-cli-extension).
 
 ### Anthropic
 

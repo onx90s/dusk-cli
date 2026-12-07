@@ -1,8 +1,10 @@
 //! Tool selection lists for `defaultTools`, `--tools`, and `--exclude-tools`
 //! (upstream `settings-manager.ts` helpers): plain names, `*` patterns, and `+name`/`-name` deltas.
 
-/// Tools enabled at startup when `defaultTools` does not change them.
-pub const DEFAULT_TOOL_NAMES: &[&str] = &["read", "bash", "edit", "write"];
+/// Tools enabled at startup when `defaultTools` does not change them. Native search/list and
+/// web tools ship enabled by default.
+pub const DEFAULT_TOOL_NAMES: &[&str] =
+    &["read", "bash", "edit", "write", "grep", "find", "ls", "web_search", "open_page"];
 
 /// Whether an entry is a `+name` or `-name` modifier.
 pub fn is_tool_modifier(entry: &str) -> bool {
@@ -138,7 +140,10 @@ mod tests {
 
     #[test]
     fn modifiers_and_merging_follow_upstream() {
-        assert_eq!(resolve_default_tools(&list(&["+grep", "-bash"])), ["read", "edit", "write", "grep"]);
+        assert_eq!(
+            resolve_default_tools(&list(&["+custom", "-bash"])),
+            ["read", "edit", "write", "grep", "find", "ls", "web_search", "open_page", "custom"]
+        );
         assert_eq!(resolve_default_tools(&list(&["read", "+ls"])), ["read", "ls"]);
         assert!(resolve_default_tools(&[]).is_empty());
         let merged = merge_default_tools(Some(&list(&["read", "bash"])), Some(&list(&["+ls", "-bash"]))).unwrap();
@@ -153,11 +158,14 @@ mod tests {
     #[test]
     fn selection_applies_patterns_exclusions_and_no_tools() {
         let defaults = list(DEFAULT_TOOL_NAMES);
-        let available = ["read", "bash", "edit", "write", "grep", "find", "ls"];
-        assert_eq!(select_tools(&defaults, None, &list(&["b*"]), false, &available), ["read", "edit", "write"]);
+        let available = ["read", "bash", "edit", "write", "grep", "find", "ls", "web_search", "open_page"];
+        assert_eq!(
+            select_tools(&defaults, None, &list(&["b*"]), false, &available),
+            ["read", "edit", "write", "grep", "find", "ls", "web_search", "open_page"]
+        );
         assert_eq!(
             select_tools(&defaults, Some(&list(&["*e*"])), &[], false, &available),
-            ["read", "edit", "write", "grep"]
+            ["read", "edit", "write", "grep", "web_search", "open_page"]
         );
         assert_eq!(select_tools(&defaults, Some(&list(&["+ls"])), &[], true, &available), ["ls"]);
         assert!(select_tools(&defaults, None, &[], true, &available).is_empty());

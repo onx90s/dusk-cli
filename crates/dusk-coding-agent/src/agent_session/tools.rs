@@ -311,10 +311,26 @@ pub(crate) fn builtin_tools(
     if options.edit.operations.is_none() {
         options.edit.recorder.get_or_insert(recorder);
     }
-    let environment = session_environment_fn(session);
+    let environment = session_environment_fn(session.clone());
     options.bash.session_environment.get_or_insert_with(|| environment.clone());
     options.powershell.session_environment.get_or_insert(environment);
-    tools::create_tools_with_options(ALL_TOOLS, cwd, &options).unwrap_or_default()
+    let launcher = super::background_commands::launcher(session.clone());
+    let mut result: Vec<SharedTool> = ALL_TOOLS
+        .iter()
+        .filter_map(|name| {
+            let mut shell = match *name {
+                "bash" => tools::ShellTool::bash(cwd.to_path_buf(), options.bash.clone()),
+                "powershell" => tools::ShellTool::powershell(cwd.to_path_buf(), options.powershell.clone()),
+                name => return tools::create_tool_with_options(name, cwd, &options),
+            };
+            shell.background_launcher = Some(launcher.clone());
+            Some(Arc::new(shell) as SharedTool)
+        })
+        .collect();
+    if dusk_memory::cli_enabled() {
+        result.push(Arc::new(super::memory::MemoryTool(session)));
+    }
+    result
 }
 
 /// The `PI_*` variables of the session, read when each command starts (upstream reads them

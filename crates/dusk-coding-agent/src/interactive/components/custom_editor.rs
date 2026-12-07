@@ -5,13 +5,14 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use pi_tui::components::editor::{BorderContext, EditorCursor};
+use pi_tui::components::editor::{BorderContext, BorderRenderer, EditorCursor, PlainEditorOptions};
 use pi_tui::components::{EditorOptions, EditorTheme, StyleFn};
 use pi_tui::utils::visible_width;
 use pi_tui::{AutocompleteProvider, Component, Editor, MouseResponse, Tui, TuiMouseEvent, get_keybindings};
 
 use super::status_indicator::{SharedIndicator, StatusIndicator};
 use crate::interactive::prompt_history::PromptHistoryFile;
+use crate::theme::{ThemeColor, theme};
 
 /// A handler for an app action. Handlers run while the editor component is borrowed, so they
 /// must not render the TUI synchronously.
@@ -59,6 +60,10 @@ impl EditorHandle {
         self.editor.set_text(text);
     }
 
+    pub fn set_placeholder(&self, text: &str) {
+        self.editor.set_plain_placeholder(text.to_string());
+    }
+
     pub fn get_cursor(&self) -> EditorCursor {
         self.editor.get_cursor()
     }
@@ -104,7 +109,28 @@ impl EditorHandle {
     }
 
     pub fn embed_working_status(&self) -> bool {
-        self.embed_working_status
+        self.embed_working_status || self.editor.is_plain_editor()
+    }
+
+    /// Uses the native plain prompt: thin rules, embedded status, and Ctrl+A select-all.
+    pub fn set_plain_editor(&self, enabled: bool) {
+        if self.editor.is_plain_editor() == enabled {
+            return;
+        }
+        self.editor.set_top_border_renderer(
+            (enabled || self.embed_working_status).then(|| working_border(self.working.clone(), enabled)),
+        );
+        let bottom: Option<BorderRenderer> = enabled.then(|| {
+            let renderer: BorderRenderer = Box::new(|context| render_plain_rule(context.width, None));
+            renderer
+        });
+        self.editor.set_bottom_border_renderer(bottom);
+        self.editor.set_plain_editor(enabled.then(|| PlainEditorOptions {
+            select_all_action: "app.editor.selectAll",
+            dim: Rc::new(|text| theme().fg(ThemeColor::Dim, text)),
+            muted: Rc::new(|text| theme().fg(ThemeColor::Muted, text)),
+            placeholder: String::new(),
+        }));
     }
 
     /// Register a handler for an `app.*` keybinding id.
@@ -189,6 +215,9 @@ impl EditorHandle {
             self.editor.handle_input(data);
             return;
         }
+        if self.editor.preprocess_plain_input(data) {
+            return;
+        }
         let shortcut = self.handlers.borrow().on_extension_shortcut.clone();
         if shortcut.is_some_and(|shortcut| shortcut(data)) {
             return;
@@ -255,14 +284,7 @@ impl CustomEditor {
         let editor = Editor::new(tui, theme, options);
         let working: Rc<RefCell<Option<SharedIndicator>>> = Rc::default();
         if embed_working_status {
-            let slot = working.clone();
-            editor.set_top_border_renderer(Some(Box::new(move |context: &BorderContext<'_>| {
-                let indicator = slot.borrow().clone();
-                match indicator.as_ref().map(|indicator| indicator.try_borrow_mut()) {
-                    Some(Ok(mut indicator)) => render_status_border(&mut indicator, context),
-                    _ => context.default_border(),
-                }
-            })));
+            editor.set_top_border_renderer(Some(working_border(working.clone(), false)));
         }
         let handle = EditorHandle {
             editor,
@@ -278,6 +300,51 @@ impl CustomEditor {
     pub fn handle(&self) -> EditorHandle {
         self.handle.clone()
     }
+}
+
+fn working_border(slot: Rc<RefCell<Option<SharedIndicator>>>, plain: bool) -> BorderRenderer {
+    Box::new(move |context| {
+        let shared = slot.borrow().clone();
+        let mut indicator = shared.as_ref().and_then(|indicator| indicator.try_borrow_mut().ok());
+        if plain {
+            render_plain_rule(context.width, indicator.as_deref_mut())
+        } else if let Some(indicator) = indicator.as_deref_mut() {
+            render_status_border(indicator, context)
+        } else {
+            context.default_border()
+        }
+    })
+}
+
+/// One-column margins, with three dashes before a working status on the upper rule.
+fn render_plain_rule(width: usize, indicator: Option<&mut StatusIndicator>) -> String {
+    if width == 0 {
+        return String::new();
+    }
+    let inset = usize::from(width > 2);
+    let inner = width - inset * 2;
+    let margin = " ".repeat(inset);
+    let theme = theme();
+    let rule = |count: usize| theme.fg(ThemeColor::Dim, &"─".repeat(count));
+    if let Some(indicator) = indicator.filter(|_| inner >= 7) {
+        let spinner = indicator.render_spinner_in_border(inner - 6);
+        let max_status = inner.saturating_sub(8);
+        let message_width = visible_width(&indicator.message());
+        let spinner_width = visible_width(&spinner);
+        // The loader wraps before truncating, so check the full label before rendering it.
+        let status_width = message_width + spinner_width + usize::from(message_width > 0 && spinner_width > 0);
+        let status = if status_width > 0 && status_width <= max_status {
+            let rendered = indicator.render_in_border(max_status);
+            if visible_width(&rendered) > 0 { rendered } else { spinner }
+        } else {
+            spinner
+        };
+        let status_width = visible_width(&status);
+        if status_width > 0 && status_width + 6 <= inner {
+            return format!("{margin}{} {status} {}{margin}", rule(3), rule(inner - status_width - 5));
+        }
+    }
+    format!("{margin}{}{margin}", rule(inner))
 }
 
 /// Upstream `renderTopBorder` with an embedded status: `── <status> ────` and, when lines are

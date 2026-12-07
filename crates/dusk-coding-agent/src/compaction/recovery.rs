@@ -2,7 +2,11 @@
 //! overflow or early `length` recovery with `context_edit` omissions. Port of upstream
 //! `AgentSession._checkCompaction` and `_omitRecoveryAttempt`; the app runs the compaction.
 
+use std::sync::LazyLock;
+
+use pi_ai::retry::is_account_quota_error;
 use pi_ai::{AssistantMessage, Message, Model, StopReason, is_context_overflow, is_recoverable_length};
+use regex::{Regex, RegexBuilder};
 
 use super::{
     CompactionSettings, calculate_context_tokens, estimate_context_tokens, estimate_projected_context_tokens,
@@ -27,6 +31,10 @@ pub enum CompactionCheck {
     Nothing,
     /// Context crossed the threshold: compact, then continue only for queued messages.
     Threshold,
+    /// The request failed with an error the overflow rules do not recognize while the context
+    /// was over the threshold (Dusk CLI): omit the failed response, compact, and retry the turn
+    /// once, as for [`Self::Overflow`] with `will_retry`.
+    ThresholdRetry,
     /// Overflow or recoverable truncation. With `will_retry`, first omit the response (and
     /// its tool results) with [`omit_recovery_attempt`], compact, then retry the turn once.
     Overflow {
@@ -126,11 +134,31 @@ pub fn check_compaction(session: &SessionManager, input: CompactionCheckInput) -
     } else {
         direct
     };
-    if should_compact(tokens, context_window, input.settings) {
-        CompactionCheck::Threshold
-    } else {
-        CompactionCheck::Nothing
+    if !should_compact(tokens, context_window, input.settings) {
+        return CompactionCheck::Nothing;
     }
+    if assistant.stop_reason == StopReason::Error && !input.recovery_attempted && retries_after_compaction(assistant) {
+        CompactionCheck::ThresholdRetry
+    } else {
+        CompactionCheck::Threshold
+    }
+}
+
+/// Errors a smaller context cannot fix: quota, billing, and credentials.
+static NOT_CONTEXT_ERROR: LazyLock<Regex> = LazyLock::new(|| {
+    RegexBuilder::new(
+        r"(?:^|[^0-9])(?:401|403)(?:[^0-9]|$)|unauthori[sz]ed|forbidden|invalid.?api.?key|authentication|billing|permission",
+    )
+    .case_insensitive(true)
+    .build()
+    .expect("valid pattern")
+});
+
+/// Whether a failed response over the threshold is worth a compact-and-retry: providers word
+/// context errors in ways the overflow rules miss, but not as quota or credential errors.
+fn retries_after_compaction(assistant: &AssistantMessage) -> bool {
+    let error = assistant.error_message.as_deref().unwrap_or_default();
+    !is_account_quota_error(error) && !NOT_CONTEXT_ERROR.is_match(error)
 }
 
 /// The id of the newest entry on the branch that stores `message`.

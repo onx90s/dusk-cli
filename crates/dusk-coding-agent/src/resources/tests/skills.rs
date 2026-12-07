@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 
 use super::{skill_fixtures, skill_md, write};
 use crate::resources::skills::{
-    LoadSkillsOptions, SkillFileReader, expand_skill_command, format_skills_for_prompt, load_skills,
-    load_skills_from_dir, parse_skill_block,
+    LoadSkillsOptions, SkillFileReader, expand_skill_command, expand_skill_mentions, format_skills_for_prompt,
+    load_skills, load_skills_from_dir, parse_skill_block, split_skill_blocks,
 };
 use crate::resources::source_info::{SourceScope, create_synthetic_source_info};
 use crate::resources::{DiagnosticKind, ResourceDiagnostic, Skill};
@@ -228,4 +228,62 @@ fn expands_skill_commands_and_parses_blocks() {
 
     std::fs::remove_file(&file).unwrap();
     assert!(expand_skill_command("/skill:pdf", &skills).is_err());
+}
+
+#[test]
+fn expands_skill_mentions_anywhere_in_a_prompt() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("pdf");
+    let file = dir.join("SKILL.md");
+    write(&file, "---\nname: pdf\ndescription: PDFs.\n---\n\nRead `references/formats.md`.\n");
+    let skills = load_skills_from_dir(&dir, "test").skills;
+    let block = format!(
+        "<skill name=\"pdf\" location=\"{}\">\nReferences are relative to {}.\n\nRead `references/formats.md`.\n</skill>",
+        file.display(),
+        dir.display()
+    );
+
+    // Explicit form, bare form, and both mention markers inside one prompt.
+    assert_eq!(
+        expand_skill_mentions("analyze this @skill:pdf please", &skills).unwrap(),
+        format!("analyze this \n\n{block}\n\n please")
+    );
+    assert_eq!(expand_skill_mentions("analyze this @pdf", &skills).unwrap(), format!("analyze this \n\n{block}\n\n"));
+    assert_eq!(
+        expand_skill_mentions("@pdf and @skill:PDF", &skills).unwrap(),
+        format!("\n\n{block}\n\n and \n\n{block}\n\n")
+    );
+    // A bare name is exact; the explicit form ignores case.
+    assert_eq!(expand_skill_mentions("@PDF", &skills).unwrap(), "@PDF");
+    assert_eq!(expand_skill_mentions("use @skill:pdf.", &skills).unwrap(), format!("use \n\n{block}\n\n."));
+
+    // Unknown names, mid-word `@`, and e-mail style addresses stay as typed.
+    assert_eq!(expand_skill_mentions("@skill:other x", &skills).unwrap(), "@skill:other x");
+    assert_eq!(expand_skill_mentions("@pdfs x", &skills).unwrap(), "@pdfs x");
+    assert_eq!(expand_skill_mentions("mail me at dev@pdf host", &skills).unwrap(), "mail me at dev@pdf host");
+    assert_eq!(expand_skill_mentions("no mentions here", &skills).unwrap(), "no mentions here");
+    assert_eq!(expand_skill_mentions("analyze @skill:pdf", &[]).unwrap(), "analyze @skill:pdf");
+
+    std::fs::remove_file(&file).unwrap();
+    assert!(expand_skill_mentions("@skill:pdf", &skills).is_err());
+}
+
+#[test]
+fn splits_prose_and_skill_blocks_in_order() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("pdf");
+    write(&dir.join("SKILL.md"), "---\nname: pdf\ndescription: PDFs.\n---\n\nBody.\n");
+    let skills = load_skills_from_dir(&dir, "test").skills;
+    let expanded = expand_skill_mentions("analyze @skill:pdf and keep going", &skills).unwrap();
+    let segments = split_skill_blocks(&expanded);
+    assert_eq!(segments.len(), 3);
+    assert!(segments[0].as_text().contains("analyze"));
+    assert_eq!(segments[1].as_skill().unwrap().name, "pdf");
+    assert!(segments[2].as_text().contains("keep going"));
+
+    let whole = expand_skill_command("/skill:pdf extract", &skills).unwrap();
+    assert!(split_skill_blocks(&whole).iter().any(|segment| segment.as_skill().is_some()));
+    assert_eq!(split_skill_blocks("plain text").len(), 1);
+    assert_eq!(split_skill_blocks("").len(), 0);
+    assert_eq!(parse_skill_block(&whole).unwrap().user_message.as_deref(), Some("extract"));
 }

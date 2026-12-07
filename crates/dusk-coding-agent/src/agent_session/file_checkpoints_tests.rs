@@ -177,3 +177,56 @@ fn file_fingerprints_match_the_bytes_in_chunks() {
     std::fs::write(&path, &bytes).unwrap();
     assert_eq!(Fingerprint::of_file(&path).unwrap(), Fingerprint::of(&bytes));
 }
+
+#[test]
+fn compresses_large_prior_files_and_restores_exact_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("source.rs");
+    let original = "fn example() { println!(\"hello world\"); }\n".repeat(400);
+    std::fs::write(&file, &original).unwrap();
+    let store = FileCheckpoints::default();
+    store.begin_prompt(SESSION);
+    write(&store, &file, "fn replaced() {}\n");
+
+    let stored = store.stored_bytes(SESSION);
+    assert!(
+        stored > 0 && stored < original.len() / 4,
+        "expected compressed storage, got {stored} vs {}",
+        original.len()
+    );
+
+    let report = store.undo(SESSION).unwrap();
+    assert_eq!(report.restored, vec![file.clone()]);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+    assert_eq!(store.stored_bytes(SESSION), 0);
+}
+
+#[test]
+fn evicts_oldest_prompts_when_global_byte_cap_is_exceeded() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("incompressible.bin");
+    // Incompressible pseudo-random payload (~400 bytes each, below COMPRESS_THRESHOLD_BYTES).
+    let make_payload = |seed: u8| -> Vec<u8> { (0..400u16).map(|i| seed.wrapping_add((i * 31) as u8)).collect() };
+    let v0 = make_payload(1);
+    let v1 = make_payload(2);
+    let v2 = make_payload(3);
+    let v3 = make_payload(4);
+    std::fs::write(&file, &v0).unwrap();
+
+    // Budget fits at most 2 prompts (~800 bytes), keeping the newest prompts and dropping oldest.
+    let store = FileCheckpoints::new(MAX_UNDO_PROMPTS, MAX_CHECKPOINT_FILE_BYTES).with_max_total_bytes(850);
+    for next in [&v1, &v2, &v3] {
+        store.begin_prompt(SESSION);
+        let prior = Some(PriorContent::Bytes(std::fs::read(&file).unwrap()));
+        std::fs::write(&file, next).unwrap();
+        store.record(SESSION, &file, prior, next);
+    }
+
+    assert_eq!(store.prompt_count(SESSION), 2);
+    assert!(store.stored_bytes(SESSION) <= 850);
+    assert_eq!(store.undo(SESSION).unwrap().remaining, 1);
+    assert_eq!(std::fs::read(&file).unwrap(), v2);
+    assert_eq!(store.undo(SESSION).unwrap().remaining, 0);
+    assert_eq!(std::fs::read(&file).unwrap(), v1);
+    assert!(store.undo(SESSION).is_none());
+}

@@ -13,7 +13,7 @@ use super::session_file::SessionSnapshot;
 use super::theme::ExportTheme;
 use super::tool_renderer::{RenderedTools, ToolHtmlRenderer, pre_render_custom_tools};
 
-pub const APP_NAME: &str = "pi";
+pub use crate::resources::brand::APP_NAME;
 
 const TEMPLATE_HTML: &str = include_str!("assets/template.html");
 const TEMPLATE_CSS: &str = include_str!("assets/template.css");
@@ -158,7 +158,7 @@ pub(crate) fn strip_sgr(text: &str) -> String {
     out
 }
 
-/// `pi-session-<session file name without .jsonl>.html`, relative to the process directory.
+/// `dusk-session-<session file name without .jsonl>.html`, relative to the process directory.
 pub fn default_html_output_path(session_file: &Path) -> PathBuf {
     let name = session_file.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
     let stem = name.strip_suffix(".jsonl").filter(|stem| !stem.is_empty()).unwrap_or(&name);
@@ -180,7 +180,7 @@ fn write_html(
     Ok(output_path)
 }
 
-/// Export the session file to HTML for `/export` and RPC `export_html`. Returns the
+/// Export a saved session file to HTML. Returns the
 /// written path (`output_path` with `~` expanded, or [`default_html_output_path`]).
 pub fn export_session_html(
     session_file: &Path,
@@ -190,7 +190,15 @@ pub fn export_session_html(
     if !session_file.exists() {
         bail!("Nothing to export yet - start a conversation first");
     }
-    let snapshot = SessionSnapshot::load(session_file)?;
+    export_snapshot_html(SessionSnapshot::load(session_file)?, output_path, options)
+}
+
+pub(crate) fn export_snapshot_html(
+    snapshot: SessionSnapshot,
+    output_path: Option<&str>,
+    options: &HtmlExportOptions<'_>,
+) -> anyhow::Result<PathBuf> {
+    let session_file = snapshot.path.clone();
     let rendered_tools = options
         .tool_renderer
         .map(|renderer| pre_render_custom_tools(&snapshot.entries, renderer))
@@ -201,10 +209,10 @@ pub fn export_session_html(
         rendered_tools,
         ..SessionData::from_snapshot(snapshot)
     };
-    write_html(&data, &options.theme, session_file, output_path)
+    write_html(&data, &options.theme, &session_file, output_path)
 }
 
-/// `pi --export <input> [output]`: export any session file (upstream `exportFromFile`).
+/// `dusk --export <input> [output]`: export any session file (upstream `exportFromFile`).
 pub fn export_from_file(input: &str, output_path: Option<&str>, theme: &ExportTheme) -> anyhow::Result<PathBuf> {
     let resolved = resolve_export_input(input)?;
     let data = SessionData::from_snapshot(SessionSnapshot::load(&resolved)?);

@@ -59,6 +59,11 @@ pub trait DynamicCatalog: Send + Sync {
     /// list stays.
     async fn refresh(&self, context: &RefreshContext<'_>) -> anyhow::Result<()>;
 
+    /// Public catalogs do not require running credential resolution.
+    fn public_model_list(&self) -> bool {
+        false
+    }
+
     async fn resolve_credential(
         &self,
         stored: Option<&Credential>,
@@ -83,7 +88,8 @@ impl ResolverCredentials {
 #[async_trait]
 impl RefreshCredentials for ResolverCredentials {
     async fn stored(&self, provider_id: &str) -> anyhow::Result<Option<Credential>> {
-        self.resolver.store().read(provider_id).await.map_err(|error| anyhow::anyhow!("{error}"))
+        // Restoring a catalog only needs stored metadata. The network phase resolves the key.
+        self.resolver.store().read_for_check(provider_id).await.map_err(|error| anyhow::anyhow!("{error}"))
     }
 
     async fn resolve(&self, provider_id: &str, _stored: Option<&Credential>) -> anyhow::Result<Option<Credential>> {
@@ -201,6 +207,9 @@ impl CatalogRefresher {
         let stored_credential = stored?;
         if !options.allow_network || publisher.cancel.is_cancelled() {
             return Ok(());
+        }
+        if catalog.public_model_list() {
+            return self.phase(catalog, &publisher, None, true, options.force).await;
         }
         let resolved = catalog.resolve_credential(stored_credential.as_ref(), self.credentials.as_ref()).await?;
         let Some(credential) = resolved else { return Ok(()) };

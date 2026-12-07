@@ -4,10 +4,12 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use pi_ai::{ContentBlock, Message, StopReason};
+use pi_tui::Component;
 use serde_json::Value;
 
-use super::bridge::UiEvent;
-use super::chat::{abort_message, error_result};
+use super::activity::RunActivity;
+use super::bridge::{UiEvent, renders_entry};
+use super::chat::{abort_message, error_result, is_background_tool};
 use super::components::{AssistantMessageComponent, StatusIndicator, StatusKind};
 use super::mode::InteractiveMode;
 use super::renderers::ToolResultView;
@@ -26,6 +28,7 @@ impl InteractiveMode {
         }
         match event {
             UiEvent::AgentStart => {
+                self.begin_main_run();
                 self.update_prompt_layout(true);
                 self.state.borrow_mut().pending_tools.clear();
                 let retry = self.state.borrow_mut().retry_escape.take();
@@ -34,6 +37,7 @@ impl InteractiveMode {
                 }
             }
             UiEvent::TurnStart => {
+                self.set_main_activity(RunActivity::Working);
                 self.set_terminal_progress(true);
                 if self.state.borrow().working_visible {
                     if self.active_status_kind() != Some(StatusKind::Working) {
@@ -48,19 +52,18 @@ impl InteractiveMode {
             UiEvent::SessionInfoChanged => self.update_terminal_title(),
             UiEvent::ThinkingLevelChanged => self.update_editor_border_color(),
             UiEvent::FastModeChanged => {}
+            #[cfg(feature = "onx-native")]
+            UiEvent::SubagentChanged => self.update_subagent_status(),
             UiEvent::MessageStart(message) => self.on_message_start(message),
             UiEvent::MessageUpdate(message) => self.on_message_update(message),
             UiEvent::MessageEnd(message) => self.on_message_end(message),
-            UiEvent::ToolStart { id, name, args, nested } => {
-                if nested {
-                    return;
+            UiEvent::ToolStart { id, name, args } => {
+                self.set_main_activity(RunActivity::Working);
+                if !is_background_tool(&name) {
+                    self.state.borrow_mut().activity_feed.start_tool(&id, &name, &args);
+                    let tool = self.sync_tool_call(&name, &id, args);
+                    tool.borrow_mut().mark_execution_started();
                 }
-                let tool = self.pending_tool(&id).unwrap_or_else(|| {
-                    let tool = self.new_tool_component(&name, &id, args);
-                    self.state.borrow_mut().pending_tools.push((id.clone(), tool.clone()));
-                    tool
-                });
-                tool.borrow_mut().mark_execution_started();
             }
             UiEvent::ToolUpdate { id, partial } => {
                 if let Some(tool) = self.pending_tool(&id) {
@@ -74,34 +77,45 @@ impl InteractiveMode {
                 }
             }
             UiEvent::ToolEnd { id, result, is_error, duration_ms } => {
+                self.state.borrow_mut().activity_feed.finish_tool(&id, &result.content, is_error);
                 if let Some(tool) = self.pending_tool(&id) {
                     let view =
                         ToolResultView { content: result.content, details: result.details, is_error, duration_ms };
                     tool.borrow_mut().update_result(view, false);
                     self.state.borrow_mut().pending_tools.retain(|(pending, _)| *pending != id);
+                    self.set_main_activity(RunActivity::Working);
                 }
             }
             UiEvent::AgentEnd => {
+                self.finish_main_run();
                 self.refresh_acp_commands();
                 self.set_terminal_progress(false);
                 self.clear_status_indicator(Some(StatusKind::Working));
                 let streaming = {
                     let mut state = self.state.borrow_mut();
                     state.streaming_message = None;
+                    state.activity_feed.settle();
                     state.pending_tools.clear();
+                    state.pending_tools.shrink_to_fit();
                     state.streaming_component.take()
                 };
                 if let Some(streaming) = streaming {
                     let streaming: pi_tui::ComponentRef = streaming;
                     self.ui.chat.borrow_mut().remove_child(&streaming);
                 }
+                self.ui.chat.borrow_mut().trim_memory();
             }
             UiEvent::AgentSettled { .. } => {
                 self.update_prompt_layout(false);
+                if self.last_run_hit_quota() {
+                    self.show_warning("Account quota interrupted the task. The session kept its progress. When an account is available, use /continue or switch models first.");
+                }
+                crate::highlight::evict_syntax_set_if_idle();
                 self.notify_run_finished();
                 self.check_shutdown_requested();
             }
             UiEvent::CompactionStart { reason } => {
+                self.update_prompt_layout(true);
                 self.set_terminal_progress(true);
                 let abort = self.action(|mode| mode.session().abort_compaction());
                 let replaced = self.editor.set_on_escape(Some(abort));
@@ -111,6 +125,7 @@ impl InteractiveMode {
             UiEvent::CompactionEnd { reason, result, aborted, will_retry, error_message } => {
                 self.on_compaction_end(reason, result, aborted, error_message);
                 self.flush_compaction_queue(will_retry);
+                self.update_prompt_layout(self.session().is_streaming());
             }
             UiEvent::AutoRetryStart { attempt, max_attempts, delay_ms } => {
                 let abort = self.action(|mode| mode.session().abort_retry());
@@ -143,7 +158,11 @@ impl InteractiveMode {
                 }
             }
             UiEvent::SummarizationRetryFinished => self.clear_status_indicator(Some(StatusKind::Retry)),
-            UiEvent::Rebind(_) => self.rebind_current_session(),
+            UiEvent::Rebind(_) => {
+                self.rebind_current_session();
+                #[cfg(feature = "onx-native")]
+                self.update_subagent_status();
+            }
             UiEvent::Error(message) => self.show_error(&message),
             UiEvent::ThemeChanged => {
                 self.tui().invalidate();
@@ -166,13 +185,65 @@ impl InteractiveMode {
         state.pending_tools.iter().find(|(pending, _)| pending == id).map(|(_, tool)| tool.clone())
     }
 
-    fn on_entry_appended(&self, entry: Value) {
-        let id = entry.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
-        if self.state.borrow_mut().boundary_rendered_entries.remove(&id) {
+    fn sync_tool_call(
+        &self,
+        name: &str,
+        id: &str,
+        args: Value,
+    ) -> Rc<RefCell<super::components::ToolExecutionComponent>> {
+        if let Some(tool) = self.pending_tool(id) {
+            tool.borrow_mut().update_args(args);
+            tool
+        } else {
+            let tool = self.new_tool_component(name, id, args);
+            self.state.borrow_mut().pending_tools.push((id.into(), tool.clone()));
+            tool
+        }
+    }
+
+    fn sync_assistant_tool_calls(&self, assistant: &pi_ai::AssistantMessage) {
+        for block in &assistant.content {
+            if let ContentBlock::ToolCall(call) = block
+                && !is_background_tool(&call.name)
+            {
+                self.sync_tool_call(&call.name, &call.id, Value::Object(call.arguments.clone()));
+            }
+        }
+    }
+
+    /// Reattach the visible transcript to a retained session without replaying its whole run.
+    pub(super) fn restore_running_session_display(&self) {
+        let session = self.session();
+        if !session.has_active_work() {
             return;
         }
-        let Some(object) = entry.as_object() else { return };
-        let entry = Entry::from_raw(object.clone());
+        self.set_main_activity(RunActivity::Working);
+        let streaming = session.agent().streaming_message();
+        if let Some(Message::Assistant(assistant)) = streaming {
+            self.on_message_start(Message::Assistant(assistant.clone()));
+            self.on_message_update(Message::Assistant(assistant));
+        }
+        self.state.borrow_mut().run_started_at = Some(std::time::Instant::now());
+        self.update_prompt_layout(true);
+        self.set_terminal_progress(true);
+        if self.state.borrow().working_visible {
+            self.show_working_status_indicator();
+        }
+        self.request_render();
+    }
+
+    fn on_entry_appended(&self, entry: Value) {
+        let id = entry.get("id").and_then(Value::as_str).unwrap_or_default();
+        if self.state.borrow_mut().boundary_rendered_entries.remove(id) {
+            return;
+        }
+        if entry["type"].as_str() == Some("custom") {
+            self.add_custom_entry_to_chat(&entry);
+            self.tui().request_render(false);
+            return;
+        }
+        let Value::Object(object) = entry else { return };
+        let entry = Entry::from_raw(object);
         if entry.kind() == "model_change" {
             self.setup_autocomplete_provider();
         }
@@ -192,10 +263,6 @@ impl InteractiveMode {
                 self.render_session_items(items, false, false);
             }
             crate::session::entry::EntryData::Compaction(_) => self.on_compaction_entry(&entry),
-            crate::session::entry::EntryData::Custom { .. } => {
-                self.add_custom_entry_to_chat(&Value::Object(entry.raw().clone()));
-                self.tui().request_render(false);
-            }
             _ => {}
         }
     }
@@ -204,15 +271,18 @@ impl InteractiveMode {
     /// chat with the summary at its position.
     fn on_compaction_entry(&self, entry: &Entry) {
         let session = self.session();
-        let (entries, after) = {
+        let (entries, after, rendered_after) = {
             let manager = session.session_manager();
             let entries: Vec<Entry> = manager.build_context_entries().into_iter().cloned().collect();
             let branch = manager.get_branch(None);
-            let index = branch.iter().position(|candidate| candidate.id() == entry.id());
-            let after: Vec<String> = index
-                .map(|index| branch[index + 1..].iter().map(|entry| entry.id().to_string()).collect())
-                .unwrap_or_default();
-            (entries, after)
+            let suffix = branch
+                .iter()
+                .position(|candidate| candidate.id() == entry.id())
+                .map_or(&[][..], |index| &branch[index + 1..]);
+            let after: std::collections::HashSet<_> = suffix.iter().map(|entry| entry.id().to_string()).collect();
+            let rendered_after: Vec<_> =
+                suffix.iter().filter(|entry| renders_entry(entry.kind())).map(|entry| entry.id().to_string()).collect();
+            (entries, after, rendered_after)
         };
         if entries.first().map(Entry::id) != Some(entry.id()) {
             return;
@@ -220,7 +290,7 @@ impl InteractiveMode {
         self.ui.chat.borrow_mut().clear();
         let retained = &entries[1..];
         let (before, later): (Vec<Entry>, Vec<Entry>) =
-            retained.iter().cloned().partition(|candidate| !after.iter().any(|id| id == candidate.id()));
+            retained.iter().cloned().partition(|candidate| !after.contains(candidate.id()));
         self.render_session_entries(&before, false, false);
         let summary = entries[0].compaction().cloned();
         if let Some(compaction) = summary {
@@ -235,13 +305,21 @@ impl InteractiveMode {
             }
         }
         self.render_session_entries(&later, false, false);
-        self.state.borrow_mut().boundary_rendered_entries.extend(after);
+        self.state.borrow_mut().boundary_rendered_entries.extend(rendered_after);
     }
 
     fn on_message_start(&self, message: Message) {
         match &message {
             Message::Custom(_) => self.add_message_to_chat(&message, false),
-            Message::User(_) => {
+            Message::User(user) => {
+                let mut state = self.state.borrow_mut();
+                match &user.content {
+                    pi_ai::UserContent::Text(text) => state.activity_feed.prompt(text),
+                    pi_ai::UserContent::Blocks(blocks) => {
+                        state.activity_feed.prompt(&crate::agent_session::activity_feed::content_preview(blocks));
+                    }
+                }
+                drop(state);
                 self.add_message_to_chat(&message, false);
                 self.update_pending_messages_display();
             }
@@ -266,22 +344,21 @@ impl InteractiveMode {
         let Message::Assistant(assistant) = message else { return };
         let Some(streaming) = self.state.borrow().streaming_component.clone() else { return };
         streaming.borrow_mut().update_content(&assistant, true);
-        for block in &assistant.content {
-            let ContentBlock::ToolCall(call) = block else { continue };
-            let arguments = Value::Object(call.arguments.clone());
-            match self.pending_tool(&call.id) {
-                Some(tool) => tool.borrow_mut().update_args(arguments),
-                None => {
-                    let tool = self.new_tool_component(&call.name, &call.id, arguments);
-                    self.state.borrow_mut().pending_tools.push((call.id.clone(), tool));
-                }
-            }
-        }
+        self.set_main_activity(RunActivity::for_assistant(&assistant));
+        self.sync_assistant_tool_calls(&assistant);
         self.state.borrow_mut().streaming_message = Some(assistant);
     }
 
     fn on_message_end(&self, message: Message) {
         let Message::Assistant(mut assistant) = message else { return };
+        if assistant
+            .content
+            .iter()
+            .any(|block| matches!(block, ContentBlock::ToolCall(call) if !is_background_tool(&call.name)))
+        {
+            // Tool rows now show their own progress; keep terminal progress until the run ends.
+            self.clear_status_indicator(Some(StatusKind::Working));
+        }
         let Some(streaming) = self.state.borrow().streaming_component.clone() else { return };
         let mut error = None;
         if assistant.stop_reason == StopReason::Aborted {
@@ -291,6 +368,7 @@ impl InteractiveMode {
         }
         streaming.borrow_mut().update_content(&assistant, false);
         self.apply_message_display(&mut streaming.borrow_mut(), None);
+        self.sync_assistant_tool_calls(&assistant);
         let tools: Vec<_> = self.state.borrow().pending_tools.iter().map(|(_, tool)| tool.clone()).collect();
         if matches!(assistant.stop_reason, StopReason::Aborted | StopReason::Error) {
             let text = error.or_else(|| assistant.error_message.clone()).unwrap_or_else(|| "Error".into());
@@ -298,6 +376,7 @@ impl InteractiveMode {
                 tool.borrow_mut().update_result(error_result(&text), false);
             }
             self.state.borrow_mut().pending_tools.clear();
+            #[cfg(not(feature = "onx-native"))]
             self.maybe_suggest_bug_report(&assistant);
         } else {
             for tool in tools {
@@ -306,6 +385,7 @@ impl InteractiveMode {
             self.maybe_show_thinking_drop_notice(&assistant);
         }
         let mut state = self.state.borrow_mut();
+        state.activity_feed.reply(&assistant.content);
         state.streaming_component = None;
         state.streaming_message = None;
     }
@@ -345,6 +425,9 @@ impl InteractiveMode {
             if result.usage.total_tokens > 0 || result.usage.cost.total > 0.0 {
                 self.add_summary_cost_notice(true, &result.usage);
             }
+            self.ui.chat.borrow_mut().trim_memory();
+            self.state.borrow_mut().pending_tools.shrink_to_fit();
+            crate::highlight::evict_syntax_set();
         } else if let Some(error) = error_message {
             if reason == CompactionReason::Manual {
                 self.show_error(&error);

@@ -5,11 +5,15 @@ use std::rc::Rc;
 
 use pi_ai::auth::{AuthCheck, AuthType};
 use pi_tui::components::Input;
-use pi_tui::list_overflow::ListRow;
-use pi_tui::{Component, Container, component, get_keybindings, get_select_page_index};
+use pi_tui::list_overflow::{ListOverflowState, ListRow};
+use pi_tui::utils::truncate_to_width;
+use pi_tui::{
+    Component, ComponentRef, Container, MouseResponse, TuiMouseButton, TuiMouseEvent, TuiMouseEventResult,
+    TuiMouseEventType, component, get_keybindings, get_select_page_index,
+};
 
 use crate::agent_session::login::LoginProvider;
-use crate::interactive_components::common::{bold, border, fg, fuzzy_filter_by, list_rows, spacer, truncated};
+use crate::interactive_components::common::{bold, border, fg, fuzzy_filter_by, spacer, truncated};
 use crate::theme::ThemeColor;
 
 /// One login option of the selector (upstream `AuthSelectorProvider`).
@@ -98,7 +102,11 @@ pub struct OAuthSelector {
     container: Container,
     search_input: Rc<RefCell<Input>>,
     submitted: Rc<Cell<bool>>,
-    list: Rc<RefCell<Container>>,
+    footer: ComponentRef,
+    rows: Vec<ListRow>,
+    overflow: ListOverflowState,
+    list_start: usize,
+    rendered_rows: Vec<usize>,
     all_providers: Vec<AuthSelectorProvider>,
     filtered: Vec<AuthSelectorProvider>,
     selected_index: usize,
@@ -138,16 +146,15 @@ impl OAuthSelector {
         let search_input = component(input);
         container.add_child(search_input.clone());
         container.add_child(spacer(1));
-        let list = component(Container::new());
-        container.add_child(list.clone());
-        container.add_child(spacer(1));
-        container.add_child(border());
-
         let mut selector = Self {
             container,
             search_input,
             submitted,
-            list,
+            footer: border(),
+            rows: Vec::new(),
+            overflow: ListOverflowState::default(),
+            list_start: 0,
+            rendered_rows: Vec::new(),
             filtered: providers.clone(),
             all_providers: providers,
             selected_index: 0,
@@ -174,9 +181,7 @@ impl OAuthSelector {
     }
 
     fn update_list(&mut self) {
-        let mut list = self.list.borrow_mut();
-        list.clear();
-        let mut rows = Vec::with_capacity(self.filtered.len());
+        self.rows.clear();
         for (index, provider) in self.filtered.iter().enumerate() {
             let status = format_auth_selector_provider_status(provider);
             let auth_label = if self.show_auth_type_labels {
@@ -188,16 +193,7 @@ impl OAuthSelector {
             let selected = index == self.selected_index;
             let cursor = if selected { fg(ThemeColor::Accent, "→ ") } else { "  ".to_string() };
             let name = fg(if selected { ThemeColor::Accent } else { ThemeColor::Text }, &provider.name);
-            rows.push(ListRow::new(format!(" {cursor}"), format!("{name}{auth_label}{status}")));
-        }
-        list.add_child(list_rows(rows, self.selected_index, MAX_VISIBLE));
-        if self.filtered.is_empty() {
-            let message = match (self.all_providers.is_empty(), self.mode) {
-                (true, AuthSelectorMode::Login) => "No providers available",
-                (true, AuthSelectorMode::Logout) => "No providers logged in. Use /login first.",
-                (false, _) => "No matching providers",
-            };
-            list.add_child(truncated(&fg(ThemeColor::Muted, &format!("  {message}")), 1, 0));
+            self.rows.push(ListRow::new(format!(" {cursor}"), format!("{name}{auth_label}{status}")));
         }
     }
 
@@ -211,7 +207,24 @@ impl OAuthSelector {
 
 impl Component for OAuthSelector {
     fn render(&mut self, width: usize) -> Vec<String> {
-        self.container.render(width)
+        let mut lines = self.container.render(width);
+        self.list_start = lines.len();
+        let rendered = self.overflow.render(&self.rows, self.selected_index, MAX_VISIBLE, width);
+        self.rendered_rows = rendered.row_indices;
+        lines.extend(rendered.lines);
+        if self.rows.is_empty() {
+            let message = match (self.all_providers.is_empty(), self.mode) {
+                (true, AuthSelectorMode::Login) => "No providers available",
+                (true, AuthSelectorMode::Logout) => "No providers logged in. Use /login first.",
+                (false, _) => "No matching providers",
+            };
+            lines.push(truncate_to_width(&fg(ThemeColor::Muted, &format!("   {message}")), width));
+        } else if rendered.range.start > 0 || rendered.range.end < self.rows.len() {
+            lines.push(truncate_to_width(&format!("  ({}/{})", self.selected_index + 1, self.rows.len()), width));
+        }
+        lines.push(String::new());
+        lines.extend(self.footer.borrow_mut().render(width));
+        lines
     }
 
     fn handle_input(&mut self, data: &str) {
@@ -253,6 +266,24 @@ impl Component for OAuthSelector {
         true
     }
 
+    fn handle_mouse(&mut self, event: &TuiMouseEvent) -> Option<MouseResponse> {
+        let row = usize::try_from(event.y).ok().and_then(|y| y.checked_sub(self.list_start));
+        let Some(index) = row.and_then(|row| self.rendered_rows.get(row)).copied() else {
+            return self.container.handle_mouse(event);
+        };
+        if event.button != TuiMouseButton::Left
+            || !matches!(event.kind, TuiMouseEventType::Press | TuiMouseEventType::Click)
+        {
+            return None;
+        }
+        if event.kind == TuiMouseEventType::Click {
+            self.selected_index = index;
+            self.update_list();
+            self.select_current();
+        }
+        Some(MouseResponse::Handled(TuiMouseEventResult { focus: true, ..TuiMouseEventResult::handled() }))
+    }
+
     fn captures_viewport_input(&self) -> bool {
         true
     }
@@ -267,5 +298,6 @@ impl Component for OAuthSelector {
 
     fn invalidate(&mut self) {
         self.container.invalidate();
+        self.footer.borrow_mut().invalidate();
     }
 }

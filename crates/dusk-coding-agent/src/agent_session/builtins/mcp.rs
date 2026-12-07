@@ -211,12 +211,11 @@ impl AgentSession {
         self.sync_agent_tools();
     }
 
-    /// Before a prompt: pick up sign-ins made elsewhere, wait once for servers with `direct`
-    /// tools, and return the `mcp_servers` section as the servers are now.
-    pub(crate) async fn prepare_mcp_for_prompt(&self) -> Option<String> {
+    /// Before a prompt: pick up sign-ins, give relevant servers time to connect, and list discovery options.
+    pub(crate) async fn prepare_mcp_for_prompt(&self, prompt: Option<&str>) -> Option<String> {
         let manager = self.mcp_manager()?;
         manager.reconnect_signed_in().await;
-        manager.wait_for_direct_servers().await;
+        manager.wait_for_prompt_servers(prompt).await;
         self.ensure_mcp_discovery();
         manager.servers_section()
     }

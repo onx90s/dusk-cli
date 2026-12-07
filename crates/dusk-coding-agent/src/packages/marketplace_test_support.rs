@@ -85,7 +85,7 @@ impl MockMarketplace {
             })
             .collect();
         json!({
-            "schemaVersion": 1, "repository": "yannelli/pi-rust-extensions", "tag": tag, "protocolVersion": 1,
+            "schemaVersion": 1, "repository": "yannelli/dusk-cli-extensions", "tag": tag, "protocolVersion": 1,
             "minPiVersion": "0.1.0", "binaries": { BINARY: { target: asset } }, "extensions": entries,
         })
     }

@@ -155,6 +155,84 @@ async fn openrouter_lists_the_keys_models_from_the_configured_base_url() {
 }
 
 #[tokio::test]
+async fn opencode_go_uses_the_live_catalog_and_restores_it_offline() {
+    let server = TestServer::start(|request| match request.path() {
+        "/go/v1/models" => TestReply::json(&json!({"data": [
+            {"id": "hy4-flash", "type": "chat", "limit": {"context": 1048576, "output": 65536},
+             "cost": {"text": {"input": {"price": 0.07}, "output": {"price": 0.281}}}},
+            {"id": "beam-contributor", "type": "chat", "limit": {"context": 1048576, "output": 131072},
+             "cost": {"text": {"input": {"price": 0}, "output": {"price": 0}}}}
+        ]})),
+        _ => TestReply::status(500, "unexpected request"),
+    })
+    .await;
+    let base_url = format!("{}/go/v1", server.url);
+    let config = CatalogConfig {
+        catalog_base_url: Some(server.url.clone()),
+        models_json: Some(json!({"providers": {"opencode-go": {"baseUrl": base_url}}}).to_string()),
+        list_client: Some(list_client()),
+        ..CatalogConfig::default()
+    };
+    let builtin = [model("opencode-go", "retired-free")];
+    let catalogs = builtin_catalogs(&builtin, &config);
+    let go = catalogs.iter().find(|catalog| catalog.provider_id() == "opencode-go").unwrap();
+    let publisher = RecordingPublisher::new(None);
+    refresh_with(go.as_ref(), &publisher, Some(&key("fake-go-key")), true, false).await.unwrap();
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].path(), "/go/v1/models");
+    assert_eq!(requests[0].header("authorization"), Some("Bearer fake-go-key"));
+    let models = compose_catalog(&builtin, &catalogs);
+    assert_eq!(ids(&models), ["hy4-flash", "beam-contributor"]);
+    assert_eq!(models[1].compat.as_ref().unwrap()["opencodeGoFree"], true);
+    let reopened = builtin_catalogs(&builtin, &config);
+    let go = reopened.iter().find(|catalog| catalog.provider_id() == "opencode-go").unwrap();
+    refresh_with(go.as_ref(), &publisher, None, false, false).await.unwrap();
+    assert_eq!(ids(&compose_catalog(&builtin, &reopened)), ["hy4-flash", "beam-contributor"]);
+    assert_eq!(server.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn opencode_zen_discovers_supported_protocols_and_keeps_classifiers() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let fail = Arc::new(AtomicBool::new(false));
+    let fail_request = fail.clone();
+    let server = TestServer::start(move |request| {
+        assert_eq!(request.path(), "/zen/v1/models");
+        if fail_request.load(Ordering::Relaxed) {
+            return TestReply::json(&json!({"data":[]}));
+        }
+        TestReply::json(&json!({"data":[{
+            "id":"new-responses-model", "type":"chat", "api":{"responses":{}},
+            "limit":{"context":40000,"output":8000}, "cost":{"text":{"input":{"price":1},"output":{"price":2}}}
+        }]}))
+    })
+    .await;
+    let config = CatalogConfig {
+        models_json: Some(json!({"providers":{"opencode":{"baseUrl":format!("{}/zen/v1", server.url)}}}).to_string()),
+        list_client: Some(list_client()),
+        ..CatalogConfig::default()
+    };
+    let mut classifier = model("opencode", "classifier");
+    classifier.model_type = Some("classifier".into());
+    let builtin = [model("opencode", "retired"), classifier];
+    let catalogs = builtin_catalogs(&builtin, &config);
+    let zen = catalogs.iter().find(|catalog| catalog.provider_id() == "opencode").unwrap();
+    let publisher = RecordingPublisher::new(None);
+    let auth = key("fake-zen-key");
+    refresh_with(zen.as_ref(), &publisher, Some(&auth), true, false).await.unwrap();
+    let models = compose_catalog(&builtin, &catalogs);
+    assert_eq!(ids(&models), ["new-responses-model", "classifier"]);
+    assert_eq!(models[0].api, "openai-responses");
+    let saved = publisher.stored().unwrap();
+    fail.store(true, Ordering::Relaxed);
+    assert!(refresh_with(zen.as_ref(), &publisher, Some(&auth), true, true).await.is_err());
+    assert_eq!(publisher.stored().unwrap(), saved);
+    assert_eq!(compose_catalog(&builtin, &catalogs), models);
+}
+
+#[tokio::test]
 async fn an_unmatched_list_shows_the_catalog_and_keeps_the_saved_list() {
     let server = TestServer::start(|_| TestReply::status(404, "")).await;
     let defaults = Arc::new(Mutex::new(Vec::new()));

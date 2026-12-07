@@ -101,7 +101,7 @@ impl AcpAgent {
                 } else if let Err(error) = session.set_session_name(&name).await {
                     let message = format!("{error:#}");
                     let hint = if message.to_lowercase().contains("set_session_name") {
-                        " This requires a newer pi version that supports `set_session_name` in RPC mode."
+                        " This requires a newer Dusk version that supports `set_session_name` in RPC mode."
                     } else {
                         ""
                     };

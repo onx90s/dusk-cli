@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use super::release::{ArchiveKind, UpdateError};
 use crate::diagnostics::zip::read_zip_archive;
 
-pub const QUARANTINE_DIR_NAME: &str = ".pi-update-quarantine";
+pub const QUARANTINE_DIR_NAME: &str = ".dusk-update-quarantine";
 
 /// `name -> lowercase hex digest` from `sha256sum` output (`<hash>  <name>` or `<hash> *<name>`).
 pub fn parse_sha256sums(text: &str) -> BTreeMap<String, String> {
@@ -45,7 +45,7 @@ fn file_name_of(path: &str) -> &str {
     path.trim_end_matches('/').rsplit(['/', '\\']).next().unwrap_or(path)
 }
 
-/// The `binary` file from a release archive (`pi-<tag>-<target>/<binary>`).
+/// The `binary` file from a release archive (`dusk-<tag>-<target>/<binary>`).
 pub fn extract_binary(archive: &[u8], kind: ArchiveKind, binary: &str) -> Result<Vec<u8>, UpdateError> {
     let missing = || UpdateError::Release(format!("The archive does not contain {binary}"));
     match kind {
@@ -72,7 +72,10 @@ pub fn extract_binary(archive: &[u8], kind: ArchiveKind, binary: &str) -> Result
 }
 
 fn sibling(executable: &Path, suffix: &str) -> PathBuf {
-    let name = executable.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| "pi".into());
+    let name = executable
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| crate::resources::brand::BINARY_NAME.into());
     executable.with_file_name(format!(".{name}.{suffix}-{}", std::process::id()))
 }
 
@@ -129,7 +132,7 @@ pub fn cleanup_update_quarantine(executable: &Path) {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InstallMethod {
-    /// A release archive; `pi update` replaces the binary.
+    /// A release archive; `dusk update` replaces the binary.
     Release,
     /// `cargo install`; updated by running cargo again.
     Cargo,
@@ -138,7 +141,7 @@ pub enum InstallMethod {
 }
 
 /// `cargo install` puts binaries in `$CARGO_HOME/bin`, `~/.cargo/bin` by default. Homebrew
-/// links `<prefix>/bin/pi` to `<prefix>/Cellar/pi/<version>/bin/pi`.
+/// links `<prefix>/bin/dusk` to `<prefix>/Cellar/dusk/<version>/bin/dusk`.
 pub fn detect_install_method(executable: &Path, cargo_home: Option<&Path>, home: &Path) -> InstallMethod {
     let resolved = executable.canonicalize().unwrap_or_else(|_| executable.to_path_buf());
     if resolved.parent().into_iter().flat_map(Path::ancestors).any(|directory| directory.ends_with("Cellar")) {
@@ -155,7 +158,7 @@ pub fn detect_install_method(executable: &Path, cargo_home: Option<&Path>, home:
     }
 }
 
-pub const HOMEBREW_UPDATE_COMMAND: &str = "brew upgrade yannelli/tap/pi";
+pub const HOMEBREW_UPDATE_COMMAND: &str = "brew upgrade yannelli/tap/dusk";
 
 pub const CARGO_UPDATE_COMMAND: &str =
-    "cargo install --locked --git https://github.com/yannelli/pi-rust pi-coding-agent";
+    "cargo install --locked --git https://github.com/yannelli/dusk-cli pi-coding-agent";

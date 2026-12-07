@@ -100,6 +100,10 @@ impl Component for Prefixed {
         self.memo.clear();
         self.child.invalidate();
     }
+
+    fn trim_memory(&mut self) {
+        self.child.trim_memory();
+    }
 }
 
 fn fg_style(color: ThemeColor) -> pi_tui::components::StyleFn {
@@ -137,7 +141,7 @@ impl UserMessageComponent {
             ..MarkdownOptions::default()
         };
         let markdown =
-            Markdown::new(text, options.output_pad, 1, options.markdown_theme.clone(), Some(style), markdown_options);
+            Markdown::new(text, options.output_pad, 0, options.markdown_theme.clone(), Some(style), markdown_options);
         Self { markdown, pad: options.output_pad, style: options.chat_style.clone() }
     }
 
@@ -159,6 +163,10 @@ impl Component for UserMessageComponent {
 
     fn invalidate(&mut self) {
         self.markdown.invalidate();
+    }
+
+    fn trim_memory(&mut self) {
+        self.markdown.trim_memory();
     }
 }
 
@@ -420,6 +428,10 @@ impl Component for AssistantMessageComponent {
         self.rebuild();
     }
 
+    fn trim_memory(&mut self) {
+        self.content.trim_memory();
+    }
+
     fn container_children(&self) -> Option<Vec<pi_tui::ComponentRef>> {
         Some(self.content.children.clone())
     }
@@ -534,13 +546,21 @@ mod tests {
     }
 
     #[test]
+    fn submitted_message_has_no_vertical_padding() {
+        let mut user = UserMessageComponent::new("one line", &styled());
+        let rendered = plain(user.render(80));
+        assert_eq!(rendered.len(), 1, "{rendered:?}");
+        assert!(rendered[0].contains("one line"));
+    }
+
+    #[test]
     fn chat_style_prefixes_the_first_line_and_indents_the_rest() {
         let mut user = UserMessageComponent::new("hello\n\nthere", &styled());
         let lines = user.render(30);
         assert!(lines.iter().all(|line| pi_tui::visible_width(line) == 30), "{lines:?}");
-        assert_eq!(plain(lines), ["", " › hello", "", "   there", ""]);
+        assert_eq!(plain(lines), [" › hello", "", "   there"]);
         user.set_chat_style(ChatStyle::default());
-        assert_eq!(plain(user.render(30))[1], " hello");
+        assert_eq!(plain(user.render(30))[0], " hello");
 
         let text = thinking_then(ContentBlock::text("answer"), StopReason::Stop);
         let mut done = AssistantMessageComponent::new(Some(&text), false, "∴ Thought", styled());

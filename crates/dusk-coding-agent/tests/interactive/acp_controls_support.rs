@@ -1,5 +1,5 @@
 //! The interactive mode on a virtual terminal with one registered ACP agent: this test binary run again as the
-//! fake agent of `pi-ai/tests/support/fake_acp_agent.rs` with the `numeric` options. No network or provider.
+//! fake agent of `crates/dusk-ai/tests/support/fake_acp_agent.rs` with the `numeric` options. No network or provider.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock};

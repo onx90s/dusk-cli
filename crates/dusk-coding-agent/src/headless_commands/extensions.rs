@@ -1,5 +1,5 @@
 //! `/extensions [list|status|enable <ref>|disable <ref>]`: `list`, `enable`, and `disable` run
-//! `pi extensions` on the session's directories, a change reloads the session's extensions, and
+//! `dusk extensions` on the session's directories, a change reloads the session's extensions, and
 //! `status` shows what the session loaded.
 
 use std::sync::Arc;
@@ -24,7 +24,7 @@ pub(super) async fn run(session: &Arc<AgentSession>, args: &str) -> HeadlessOutp
     }
 }
 
-/// Run `pi extensions <action> <args>`; returns the exit code and its output.
+/// Run `dusk extensions <action> <args>`; returns the exit code and its output.
 async fn pi_extensions(session: &AgentSession, action: &str, args: Vec<String>) -> (i32, String) {
     let (cwd, agent_dir, home) = {
         let services = session.services();
@@ -51,7 +51,7 @@ async fn pi_extensions(session: &AgentSession, action: &str, args: Vec<String>) 
     (code, text)
 }
 
-/// Save the change as `pi extensions enable|disable` does, then reload the session.
+/// Save the change as `dusk extensions enable|disable` does, then reload the session.
 async fn change(session: &Arc<AgentSession>, action: &str, args: Vec<String>) -> HeadlessOutput {
     if args.first().is_none_or(|reference| reference.starts_with('-')) {
         return HeadlessOutput::plain(USAGE);

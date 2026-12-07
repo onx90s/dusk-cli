@@ -148,7 +148,7 @@ async fn extension_stderr_keeps_its_label_through_a_path_alias() {
 fn native_package() -> &'static str {
     let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/native/fixture.mjs");
     let package = serde_json::json!({"name": "native-fixture", "pi": {"native": [{
-        "command": env!("CARGO_BIN_EXE_pi"),
+        "command": env!("CARGO_BIN_EXE_dusk"),
         "args": [fixture.display().to_string()],
         "env": {"PI_JS_FORK": "1"},
     }]}});
@@ -227,13 +227,13 @@ fn entry_type(entry: &pi_coding_agent::session::Entry) -> Option<&str> {
     entry.raw().get("customType").and_then(|kind| kind.as_str())
 }
 
-/// The core `anthropic` login of the test: no browser and no request.
-struct FakeAnthropic;
+/// A core login that requires no browser or request.
+struct TestOAuth(&'static str);
 
 #[async_trait::async_trait]
-impl pi_ai::auth::OAuthAuth for FakeAnthropic {
+impl pi_ai::auth::OAuthAuth for TestOAuth {
     fn name(&self) -> &str {
-        "Anthropic (Claude Pro/Max)"
+        self.0
     }
 
     async fn login(
@@ -269,7 +269,9 @@ async fn native_auth_login_runs_the_login_dialog_of_pi() {
     let package = native_package();
     let _dog = Watchdog::start("native_auth_login_runs_the_login_dialog_of_pi", NATIVE_LIMIT);
     let oauth: pi_ai::auth::OAuthLookup = std::sync::Arc::new(|id: &str| {
-        (id == "anthropic").then(|| std::sync::Arc::new(FakeAnthropic) as std::sync::Arc<dyn pi_ai::auth::OAuthAuth>)
+        (id == "anthropic").then(|| {
+            std::sync::Arc::new(TestOAuth("Anthropic (Claude Pro/Max)")) as std::sync::Arc<dyn pi_ai::auth::OAuthAuth>
+        })
     });
     local(async {
         let files = vec![(".pi/extensions/native/package.json", package)];
@@ -294,6 +296,79 @@ async fn native_auth_login_runs_the_login_dialog_of_pi() {
             "{stored:?}"
         );
         assert!(store.read("anthropic").await.unwrap().is_none());
+    })
+    .await;
+}
+
+#[cfg(feature = "onx-native")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn slash_login_offers_api_keys_and_subscriptions() {
+    use pi_ai::auth::{Credential, OAuthAuth, OAuthLookup};
+    use std::sync::Arc;
+
+    let oauth: OAuthLookup = Arc::new(|id: &str| match id {
+        "openai" => Some(Arc::new(TestOAuth("OpenAI API OAuth")) as Arc<dyn OAuthAuth>),
+        "openai-codex" => Some(Arc::new(TestOAuth("ChatGPT")) as Arc<dyn OAuthAuth>),
+        "anthropic" => Some(Arc::new(TestOAuth("Claude")) as Arc<dyn OAuthAuth>),
+        "google-antigravity" => Some(Arc::new(TestOAuth("Antigravity")) as Arc<dyn OAuthAuth>),
+        _ => None,
+    });
+    local(async {
+        let ui = start(Options { oauth: Some(oauth), ..Options::default() }).await;
+        ui.submit("/login").await;
+        ui.wait_for("Sign in with a subscription or account").await;
+        ui.wait_for("Sign in with an API key").await;
+        ui.send("\x1b[B").await;
+        ui.send("\r").await;
+        ui.wait_for("Select provider to configure").await;
+        ui.send("opencode").await;
+        ui.wait_until("Zen and Go in the API key list", |ui| {
+            ui.screen().contains("opencode • not configured") && ui.screen().contains("opencode-go • not configured")
+        })
+        .await;
+        ui.send("-go").await;
+        ui.wait_until("Go in the API key list", |ui| ui.screen().contains("→ opencode-go")).await;
+        assert_eq!(
+            ui.screen().lines().filter(|line| line.contains("opencode") && line.contains("not configured")).count(),
+            1
+        );
+        ui.send("\r").await;
+        ui.wait_for("+ Add API key").await;
+        ui.send("\r").await;
+        ui.wait_for("Enter opencode-go API key").await;
+        ui.submit("go-local-fixture").await;
+        ui.wait_for("Saved API key for opencode-go").await;
+        ui.send("\x1b").await;
+        ui.wait_until("provider list after api key", |ui| ui.screen().contains("Select provider to configure")).await;
+        ui.send("\x1b").await;
+        ui.wait_until("auth method menu", |ui| ui.screen().contains("Sign in with a subscription or account")).await;
+        ui.send("\r").await;
+        ui.wait_until("subscription providers", |ui| ui.screen().contains("Select provider to configure")).await;
+        ui.send("openai").await;
+        ui.wait_until("Codex in the subscription list", |ui| ui.screen().contains("→ openai-codex")).await;
+        assert_eq!(
+            ui.screen().lines().filter(|line| line.contains("openai") && line.contains("not configured")).count(),
+            1
+        );
+        ui.send("\x1b").await;
+        ui.wait_until("authentication methods", |ui| ui.screen().contains("Sign in with a subscription or account"))
+            .await;
+        ui.send("\r").await;
+        ui.wait_until("subscription providers", |ui| ui.screen().contains("Select provider to configure")).await;
+        ui.submit("anthropic").await;
+        ui.wait_for("+ Add account").await;
+        ui.send("\r").await;
+        ui.wait_until("Claude models", |ui| {
+            ui.session().model_runtime().available_models().iter().any(|model| model.provider == "anthropic")
+        })
+        .await;
+        let runtime = ui.session().model_runtime().clone();
+        let store = runtime.credential_store();
+        assert!(matches!(store.read("opencode-go").await.unwrap(), Some(Credential::ApiKey(_))));
+        assert!(matches!(store.read("anthropic").await.unwrap(), Some(Credential::OAuth(_))));
+        assert!(runtime.available_models().iter().any(|model| model.provider == "opencode-go"));
+        assert!(runtime.available_models().iter().any(|model| model.provider == "anthropic"));
+        assert!(ui.provider.requests().is_empty());
     })
     .await;
 }

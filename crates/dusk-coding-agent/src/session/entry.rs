@@ -1,6 +1,8 @@
 //! Session file lines. Each [`Entry`] keeps its JSON object exactly as stored, so files
 //! written by the TypeScript pi round-trip unchanged, plus a typed view of its fields.
 
+use std::sync::OnceLock;
+
 use pi_ai::{Message, SystemMessage, Usage, UserContent};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
@@ -211,13 +213,13 @@ pub fn parse_message_lenient(value: &Value) -> Option<Message> {
 }
 
 /// One session entry: base fields, a typed view, and the stored JSON object.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Entry {
     kind: String,
     id: String,
     parent_id: Option<String>,
     timestamp: String,
-    data: EntryData,
+    data: OnceLock<EntryData>,
     raw: FileEntry,
 }
 
@@ -229,7 +231,12 @@ impl Entry {
     /// Wrap a stored entry object. Objects without a string `type` get an empty kind.
     pub fn from_raw(raw: FileEntry) -> Self {
         let kind = string_field(&raw, "type").unwrap_or_default();
-        let data = parse_data(&kind, &raw);
+        // Keep the stored output without constructing a second copy until code needs the typed message.
+        let data = if kind == "message" && stored_message_role(&raw) == Some("toolResult") {
+            OnceLock::new()
+        } else {
+            OnceLock::from(parse_data(&kind, &raw))
+        };
         Self {
             id: string_field(&raw, "id").unwrap_or_default(),
             parent_id: string_field(&raw, "parentId"),
@@ -266,7 +273,7 @@ impl Entry {
     }
 
     pub fn data(&self) -> &EntryData {
-        &self.data
+        self.data.get_or_init(|| parse_data(&self.kind, &self.raw))
     }
 
     /// The stored JSON object, in file key order.
@@ -280,21 +287,27 @@ impl Entry {
 
     /// The stored message of a `message` entry.
     pub fn message(&self) -> Option<&Message> {
-        match &self.data {
+        match self.data() {
             EntryData::Message(message) => Some(message),
             _ => None,
         }
     }
 
     pub fn compaction(&self) -> Option<&CompactionEntry> {
-        match &self.data {
+        if self.kind != "compaction" {
+            return None;
+        }
+        match self.data() {
             EntryData::Compaction(compaction) => Some(compaction),
             _ => None,
         }
     }
 
     pub fn branch_summary(&self) -> Option<&BranchSummaryEntry> {
-        match &self.data {
+        if self.kind != "branch_summary" {
+            return None;
+        }
+        match self.data() {
             EntryData::BranchSummary(summary) => Some(summary),
             _ => None,
         }
@@ -302,7 +315,18 @@ impl Entry {
 
     /// Whether this is a message entry whose message has `role`.
     pub fn is_message_role(&self, role: &str) -> bool {
-        self.message().is_some_and(|message| message.role() == role)
+        self.kind == "message"
+            && stored_message_role(&self.raw) == Some(role)
+            && self.message().is_some_and(|message| message.role() == role)
+    }
+
+    pub(crate) fn is_stored_tool_result(&self) -> bool {
+        self.kind == "message" && stored_message_role(&self.raw) == Some("toolResult")
+    }
+
+    pub(crate) fn is_unbilled_tool_result(&self) -> bool {
+        self.is_stored_tool_result()
+            && self.raw.get("message").and_then(|message| message.get("usage")).is_none_or(Value::is_null)
     }
 
     /// A copy with `key` set (or removed for `None`), keeping its position in the object.
@@ -328,9 +352,18 @@ impl Entry {
     }
 }
 
+impl PartialEq for Entry {
+    fn eq(&self, other: &Self) -> bool {
+        self.raw == other.raw
+    }
+}
+
+fn stored_message_role(raw: &FileEntry) -> Option<&str> {
+    raw.get("message")?.get("role")?.as_str()
+}
+
 fn parse_data(kind: &str, raw: &FileEntry) -> EntryData {
-    let object = Value::Object(raw.clone());
-    let parse = |value: &Value| -> Option<EntryData> {
+    let parse = || -> Option<EntryData> {
         Some(match kind {
             "message" => EntryData::Message(parse_message_lenient(raw.get("message")?)?),
             "thinking_level_change" => {
@@ -340,14 +373,14 @@ fn parse_data(kind: &str, raw: &FileEntry) -> EntryData {
                 provider: string_field(raw, "provider")?,
                 model_id: string_field(raw, "modelId")?,
             },
-            "usage" => EntryData::Usage(serde_json::from_value(value.clone()).ok()?),
-            "compaction" => EntryData::Compaction(serde_json::from_value(value.clone()).ok()?),
-            "branch_summary" => EntryData::BranchSummary(serde_json::from_value(value.clone()).ok()?),
+            "usage" => EntryData::Usage(serde_json::from_value(Value::Object(raw.clone())).ok()?),
+            "compaction" => EntryData::Compaction(serde_json::from_value(Value::Object(raw.clone())).ok()?),
+            "branch_summary" => EntryData::BranchSummary(serde_json::from_value(Value::Object(raw.clone())).ok()?),
             "custom" => EntryData::Custom {
                 custom_type: string_field(raw, "customType").unwrap_or_default(),
                 data: raw.get("data").cloned(),
             },
-            "custom_message" => EntryData::CustomMessage(serde_json::from_value(value.clone()).ok()?),
+            "custom_message" => EntryData::CustomMessage(serde_json::from_value(Value::Object(raw.clone())).ok()?),
             "context_edit" => EntryData::ContextEdit {
                 target_id: string_field(raw, "targetId")?,
                 replacement: raw.get("replacement").and_then(|value| serde_json::from_value(value.clone()).ok()),
@@ -359,7 +392,7 @@ fn parse_data(kind: &str, raw: &FileEntry) -> EntryData {
             _ => return None,
         })
     };
-    parse(&object).unwrap_or(EntryData::Other)
+    parse().unwrap_or(EntryData::Other)
 }
 
 #[cfg(test)]
@@ -388,5 +421,33 @@ mod tests {
         assert_eq!(message.usage.input, 1);
         let user = parse_message_lenient(&json!({"role": "user", "content": null})).unwrap();
         assert!(matches!(user, Message::User(user) if user.content.text().is_empty()));
+    }
+
+    #[test]
+    fn reopening_a_compacted_session_defers_old_tool_output() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("resume.jsonl");
+        let text = "old output ".repeat(12_000);
+        let rows = [
+            json!({"type":"session","version":3,"id":"fixture","cwd":tmp.path()}),
+            json!({"type":"message","id":"old","message":{"role":"toolResult","toolCallId":"c1",
+                "toolName":"bash","content":[{"type":"text","text":text}],"isError":false,"timestamp":0}}),
+            json!({"type":"message","id":"keep","parentId":"old","message":{"role":"user","content":"continue","timestamp":0}}),
+            json!({"type":"compaction","id":"leaf","parentId":"keep","summary":"Finished the old work","firstKeptEntryId":"keep"}),
+        ];
+        let jsonl = rows.iter().map(|row| format!("{row}\n")).collect::<String>();
+        std::fs::write(&path, &jsonl).unwrap();
+        let mut session = super::super::SessionManager::open(&path).unwrap();
+        assert_eq!(session.to_jsonl(), jsonl);
+        assert_eq!(session.build_session_context().messages.len(), 2);
+        assert_eq!(super::super::usage::usage_totals(session.entries()).tokens(), 0);
+        assert!(session.get_entry("old").unwrap().data.get().is_none());
+
+        // Browsing past the checkpoint still exposes exactly the stored result.
+        session.branch("old").unwrap();
+        let context = session.build_session_context();
+        let [Message::ToolResult(result)] = context.messages.as_slice() else { panic!("{context:?}") };
+        assert_eq!(result.content[0].as_text(), Some(text.as_str()));
+        assert_eq!(session.to_jsonl(), jsonl);
     }
 }

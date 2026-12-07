@@ -110,6 +110,9 @@ pub(super) async fn trust_decision(
     cwd: &Path,
     agent_dir: &Path,
 ) -> (Option<ExtensionTrustDecision>, Vec<RuntimeDiagnostic>) {
+    if cfg!(feature = "onx-native") && options.inline_extensions.is_empty() {
+        return (None, Vec::new());
+    }
     let services = create_agent_session_services(CreateServicesOptions {
         cwd: cwd.to_path_buf(),
         agent_dir: agent_dir.to_path_buf(),

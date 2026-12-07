@@ -31,7 +31,7 @@ const fn command(name: &'static str, description: &'static str, input_hint: Opti
 
 /// The commands [`run_headless_command`] runs.
 pub const HEADLESS_COMMANDS: [HeadlessCommand; 5] = [
-    command("usage", "Show subscription limits (5-hour, weekly) of logged-in providers", Some("[provider]")),
+    command("usage", "Show subscription limits and reset times", Some("[provider]")),
     command("context", "Show how the model's context window is used", None),
     command(
         "extensions",
@@ -45,7 +45,7 @@ pub const HEADLESS_COMMANDS: [HeadlessCommand; 5] = [
 /// The commands [`run_session_command`] runs; ACP mode answers them through its backend.
 pub const SESSION_COMMANDS: [HeadlessCommand; 4] = [
     command("session", "Show session stats (messages, tokens, cost, session file)", None),
-    command("changelog", "Show pi changelog", None),
+    command("changelog", "Show Dusk changelog", None),
     command("export", "Export session to an HTML file in the session cwd", None),
     command("name", "Set session display name", Some("<name>")),
 ];

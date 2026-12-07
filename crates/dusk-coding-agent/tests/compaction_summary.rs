@@ -43,6 +43,55 @@ fn tool_call(name: &str, path: &str) -> Message {
     message
 }
 
+#[tokio::test]
+async fn compaction_keeps_observed_verification_across_checkpoints() {
+    use pi_ai::ToolResultMessage;
+
+    let (provider, model) =
+        faux("faux-compact-verification", vec![FauxResponse::text("Previous work"), FauxResponse::text("New work")]);
+    let mut session = memory();
+    let settings = CompactionSettings { keep_recent_tokens: 50, ..CompactionSettings::default() };
+    session.append_message(&user("Repair the build and run tests")).unwrap();
+    let mut command = tool_call("bash", "check");
+    if let Message::Assistant(assistant) = &mut command
+        && let ContentBlock::ToolCall(call) = &mut assistant.content[0]
+    {
+        call.arguments = json!({"command":"cargo test --lib"}).as_object().unwrap().clone();
+    }
+    session.append_message(&command).unwrap();
+    session
+        .append_message(&Message::ToolResult(ToolResultMessage {
+            tool_name: "bash".into(),
+            tool_call_id: "bash-check".into(),
+            details: Some(json!({"exitCode": 101})),
+            is_error: true,
+            ..Default::default()
+        }))
+        .unwrap();
+    session
+        .append_message(&Message::ToolResult(ToolResultMessage { tool_name: "edit".into(), ..Default::default() }))
+        .unwrap();
+    session.append_message(&user(&"continue ".repeat(80))).unwrap();
+    session.append_message(&assistant("continue")).unwrap();
+    let plan = prepare_compaction(&session, &settings).unwrap();
+    let first = compact_session(&mut session, &plan, &model, None, &SummarizationOptions::default()).await.unwrap();
+    assert!(
+        first.summary.contains("cargo test --lib — Command failed (exit 101); verify again after file edits"),
+        "{}",
+        first.summary
+    );
+
+    session.append_message(&user(&"continue again ".repeat(80))).unwrap();
+    session.append_message(&assistant("continue again")).unwrap();
+    let plan = prepare_compaction(&session, &settings).unwrap();
+    let second = compact_session(&mut session, &plan, &model, None, &SummarizationOptions::default()).await.unwrap();
+    assert_eq!(second.summary.matches("cargo test --lib").count(), 1);
+    assert!(!prompt_of(&provider, 1).contains("<recorded-verification>"));
+    let stored = session.leaf_entry().unwrap().compaction().unwrap().clone();
+    assert_eq!(stored.details.unwrap()["verification"][0]["exitCode"], 101);
+    assert!(stored.summary.contains("verify again after file edits"));
+}
+
 fn long_session(turns: usize) -> SessionManager {
     let mut session = memory();
     for turn in 0..turns {
@@ -137,6 +186,7 @@ async fn applies_custom_instructions_to_the_turn_prefix_summary_of_a_split_turn(
         tokens_before: 100,
         previous_summary: Some("previous checkpoint".into()),
         file_ops: FileOperations::default(),
+        verification: Vec::new(),
         settings: CompactionSettings { keep_recent_tokens: 20, ..CompactionSettings::default() },
     };
     let options = SummarizationOptions::default();

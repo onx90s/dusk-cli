@@ -81,7 +81,7 @@ fn keeps_the_current_model_marked_while_browsing() {
     assert_eq!(row("current-model").as_deref(), Some("  ✓ current-model [faux]"));
     assert_eq!(row("browsed-model").as_deref(), Some("→   browsed-model [faux]"));
     let screen = harness.screen();
-    assert!(screen.contains("Only showing models from configured providers. Use /login to add providers."));
+    assert!(!screen.contains("Only showing models from configured providers"));
     assert!(screen.contains("Model Name: Browsed Model"), "{screen}");
 }
 

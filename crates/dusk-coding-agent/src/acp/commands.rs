@@ -209,15 +209,15 @@ pub fn builtin_available_commands() -> Vec<AvailableCommand> {
             with_hint("name", "Set session display name", Some("<name>")),
             with_hint(
                 "steering",
-                "Get/set pi steering message delivery mode (how queued steering messages are delivered)",
+                "Get/set Dusk steering message delivery mode (how queued steering messages are delivered)",
                 Some("(no args to show) all | one-at-a-time"),
             ),
             with_hint(
                 "follow-up",
-                "Get/set pi follow-up message delivery mode (how queued follow-up messages are delivered)",
+                "Get/set Dusk follow-up message delivery mode (how queued follow-up messages are delivered)",
                 Some("(no args to show) all | one-at-a-time"),
             ),
-            with_hint("changelog", "Show pi changelog", None),
+            with_hint("changelog", "Show Dusk changelog", None),
         ])
         .collect()
 }

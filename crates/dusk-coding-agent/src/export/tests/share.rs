@@ -189,7 +189,7 @@ async fn radius_share_posts_the_branch_jsonl() {
 
     let raw = server.await.unwrap();
     let lower = raw.to_lowercase();
-    assert!(raw.starts_with("POST /v1/artifacts?visibility=organization&title=Pi+session HTTP/1.1\r\n"), "{raw}");
+    assert!(raw.starts_with("POST /v1/artifacts?visibility=organization&title=Dusk+session HTTP/1.1\r\n"), "{raw}");
     assert!(lower.contains("authorization: bearer tok\r\n"));
     assert!(lower.contains("content-type: application/x-ndjson\r\n"));
     let body = &raw[raw.find("\r\n\r\n").unwrap() + 4..];

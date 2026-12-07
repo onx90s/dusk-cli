@@ -1,9 +1,9 @@
-//! `pi experimental`: upstream's development entry points `experimental/cli.ts` (`server` and `client`),
+//! `dusk experimental`: upstream's development entry points `experimental/cli.ts` (`server` and `client`),
 //! `durable/main.ts`, and `vacation/main.ts`, behind `PI_EXPERIMENTAL=1` as upstream gates them.
 
 use super::durable::{DurableApp, run_durable_main};
 
-pub const EXPERIMENTAL_HELP: &str = "Usage: pi experimental <command> [options]
+pub const EXPERIMENTAL_HELP: &str = "Usage: dusk experimental <command> [options]
 
 Commands:
   server    Run a foreground server
@@ -19,7 +19,7 @@ Commands:
 Requires PI_EXPERIMENTAL=1.
 ";
 
-/// Run `pi experimental ...`; `None` when experimental features are off or the command is another one.
+/// Run `dusk experimental ...`; `None` when experimental features are off or the command is another one.
 pub async fn run_experimental_entry(raw: &[String]) -> Option<i32> {
     if raw.first().map(String::as_str) != Some("experimental") || !crate::config::experimental_features_enabled() {
         return None;

@@ -11,7 +11,7 @@ use crate::tools::{PriorContent, too_large_reason};
 
 /// The most file content one snapshot keeps.
 pub const MAX_SNAPSHOT_BYTES: u64 = 256 * 1024 * 1024;
-const UNSEEN: &str = "pi did not see it before the turn (.gitignore excluded it, or pi could not list it)";
+const UNSEEN: &str = "Dusk did not see it before the turn (.gitignore excluded it, or Dusk could not list it)";
 
 #[derive(Clone, Debug, PartialEq)]
 enum Kept {
@@ -82,7 +82,7 @@ pub fn take(root: &Path) -> Snapshot {
                 }
                 Ok(None) if budget < MAX_CHECKPOINT_FILE_BYTES => metadata(total()),
                 Ok(None) => metadata(too_large_reason(MAX_CHECKPOINT_FILE_BYTES)),
-                Err(error) => metadata(format!("pi could not read it: {error}")),
+                Err(error) => metadata(format!("Dusk could not read it: {error}")),
             }
         };
         snapshot.files.insert(path, kept);
@@ -134,7 +134,9 @@ impl Snapshot {
             out.push(Difference { path: path.clone(), prior, exists: true });
         }
         for path in self.files.keys().filter(|path| !present.contains(path) && !path.exists()) {
-            let prior = self.prior(path).expect("the snapshot has the path");
+            let Some(prior) = self.prior(path) else {
+                continue;
+            };
             out.push(Difference { path: path.clone(), prior, exists: false });
         }
         out
@@ -175,6 +177,9 @@ mod tests {
         }
         std::fs::write(root.join(".gitignore"), "*.log\n").unwrap();
         let before = take(&root);
+        // Some filesystems report creation time in whole seconds; a file created in the
+        // snapshot's second would look older than the snapshot.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
         let modified = std::fs::metadata(root.join("same.txt")).unwrap().modified().unwrap();
         std::fs::write(root.join("same.txt"), "xyz").unwrap();
         std::fs::File::options().write(true).open(root.join("same.txt")).unwrap().set_modified(modified).unwrap();

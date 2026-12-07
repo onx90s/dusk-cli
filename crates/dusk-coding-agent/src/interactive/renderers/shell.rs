@@ -18,10 +18,12 @@ pub struct ShellRenderer {
 
 fn format_shell_call(args: &Value, prompt: &str) -> String {
     let theme = theme();
+    let background = args.get("background").and_then(Value::as_bool).unwrap_or(false);
+    let background_suffix = if background { theme.fg(ThemeColor::Accent, " (background)") } else { String::new() };
     let timeout = args.get("timeout").and_then(Value::as_f64).filter(|timeout| *timeout != 0.0);
     let timeout_suffix = timeout
         .map(|timeout| {
-            theme.fg(ThemeColor::Muted, &format!(" (timeout {})", crate::interactive::util::js_number(timeout)))
+            theme.fg(ThemeColor::Muted, &format!(" (timeout {}s)", crate::interactive::util::js_number(timeout)))
         })
         .unwrap_or_default();
     let command = match str_arg(args, "command") {
@@ -29,7 +31,7 @@ fn format_shell_call(args: &Value, prompt: &str) -> String {
         Some(command) if command.is_empty() => theme.fg(ThemeColor::ToolOutput, "..."),
         Some(command) => command,
     };
-    theme.fg(ThemeColor::ToolTitle, &theme.bold(&format!("{prompt} {command}"))) + &timeout_suffix
+    theme.fg(ThemeColor::ToolTitle, &theme.bold(&format!("{prompt} {command}"))) + &background_suffix + &timeout_suffix
 }
 
 fn u64_detail(value: Option<&Value>, key: &str) -> Option<u64> {
@@ -47,6 +49,14 @@ impl ToolRenderer for ShellRenderer {
         let is_partial = context.is_partial;
         let theme = theme();
         let mut container = Container::new();
+        if !result.is_error && result.detail("background").and_then(Value::as_bool) == Some(true) {
+            let status = match result.detail("jobId").and_then(Value::as_u64) {
+                Some(job_id) => format!("Running in background (#{job_id}) · will notify when finished"),
+                None => "Running in background · will notify when finished".to_string(),
+            };
+            container.add_child(text(&format!("\n{}", theme.fg(ThemeColor::Muted, &status))));
+            return Some(component(container));
+        }
         let mut output = get_text_output(result, context.show_images).trim().to_string();
         let truncation = result.detail("truncation");
         let truncated = truncation.and_then(|t| t.get("truncated")).and_then(Value::as_bool).unwrap_or(false);

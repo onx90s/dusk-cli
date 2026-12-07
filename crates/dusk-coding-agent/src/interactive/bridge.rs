@@ -11,6 +11,8 @@ use pi_tui::TuiWaker;
 use serde_json::Value;
 
 use super::mode::InteractiveMode;
+#[cfg(feature = "onx-native")]
+use crate::agent_session::events::SubagentEventKind;
 use crate::agent_session::{AgentSession, AgentSessionEvent, CompactionReason, SummarizationSource};
 use crate::compaction::CompactionResult;
 
@@ -34,7 +36,6 @@ pub enum UiEvent {
         id: String,
         name: String,
         args: Value,
-        nested: bool,
     },
     ToolUpdate {
         id: String,
@@ -93,6 +94,8 @@ pub enum UiEvent {
     ThemeChanged,
     /// A virtual model routed a request; the footer shows the route.
     ModelRouted,
+    #[cfg(feature = "onx-native")]
+    SubagentChanged,
     /// The notice of a response that re-billed cached prompt tokens.
     CacheMiss(String),
     /// A notice from a session feature, such as MCP (upstream `ctx.ui.notify`).
@@ -101,6 +104,10 @@ pub enum UiEvent {
         level: pi_mcp::NotifyLevel,
     },
     Call(UiCall),
+}
+
+pub(super) fn renders_entry(kind: &str) -> bool {
+    matches!(kind, "custom" | "custom_message" | "model_change" | "usage" | "compaction")
 }
 
 impl UiEvent {
@@ -121,7 +128,12 @@ impl UiEvent {
                     error_message: error_message.clone(),
                 }
             }
-            AgentSessionEvent::EntryAppended { entry } => UiEvent::EntryAppended(entry.clone()),
+            AgentSessionEvent::EntryAppended { entry } => {
+                if !entry["type"].as_str().is_some_and(renders_entry) {
+                    return None;
+                }
+                UiEvent::EntryAppended(entry.clone())
+            }
             AgentSessionEvent::SessionInfoChanged { .. } => UiEvent::SessionInfoChanged,
             AgentSessionEvent::ThinkingLevelChanged { .. } => UiEvent::ThinkingLevelChanged,
             AgentSessionEvent::FastModeChanged { .. } => UiEvent::FastModeChanged,
@@ -147,6 +159,16 @@ impl UiEvent {
             AgentSessionEvent::BashExecutionUpdate { .. } => return None,
             AgentSessionEvent::ModelRouted { .. } => UiEvent::ModelRouted,
             AgentSessionEvent::CacheMiss { notice, .. } => UiEvent::CacheMiss(notice.clone()),
+            #[cfg(feature = "onx-native")]
+            AgentSessionEvent::Subagent { kind, .. } => match kind {
+                SubagentEventKind::Started
+                | SubagentEventKind::Named
+                | SubagentEventKind::Usage
+                | SubagentEventKind::Completed
+                | SubagentEventKind::Failed
+                | SubagentEventKind::Stopped => UiEvent::SubagentChanged,
+                _ => return None,
+            },
             AgentSessionEvent::RunLimit(stop) => {
                 let mut message = stop.message();
                 message[..1].make_ascii_uppercase();
@@ -159,16 +181,15 @@ impl UiEvent {
         Some(match event {
             AgentEvent::AgentStart => UiEvent::AgentStart,
             AgentEvent::TurnStart => UiEvent::TurnStart,
-            AgentEvent::MessageStart { message } => UiEvent::MessageStart(message.clone()),
-            AgentEvent::MessageUpdate { message, .. } => UiEvent::MessageUpdate(message.clone()),
-            AgentEvent::MessageEnd { message } => UiEvent::MessageEnd(message.clone()),
-            AgentEvent::ToolExecutionStart { tool_call_id, tool_name, args, parent_tool_call_id } => {
-                UiEvent::ToolStart {
-                    id: tool_call_id.clone(),
-                    name: tool_name.clone(),
-                    args: args.clone(),
-                    nested: parent_tool_call_id.is_some(),
-                }
+            AgentEvent::MessageStart {
+                message: message @ (Message::User(_) | Message::Assistant(_) | Message::Custom(_)),
+            } => UiEvent::MessageStart(message.clone()),
+            AgentEvent::MessageUpdate { message: message @ Message::Assistant(_), .. } => {
+                UiEvent::MessageUpdate(message.clone())
+            }
+            AgentEvent::MessageEnd { message: message @ Message::Assistant(_) } => UiEvent::MessageEnd(message.clone()),
+            AgentEvent::ToolExecutionStart { tool_call_id, tool_name, args, .. } => {
+                UiEvent::ToolStart { id: tool_call_id.clone(), name: tool_name.clone(), args: args.clone() }
             }
             AgentEvent::ToolExecutionUpdate { tool_call_id, partial_result, .. } => {
                 UiEvent::ToolUpdate { id: tool_call_id.clone(), partial: partial_result.clone() }
@@ -179,7 +200,7 @@ impl UiEvent {
                 is_error: *is_error,
                 duration_ms: *duration_ms,
             },
-            AgentEvent::AgentEnd { .. } | AgentEvent::TurnEnd { .. } => return None,
+            _ => return None,
         })
     }
 }
@@ -208,7 +229,7 @@ impl EventBridge {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Queue `event` and wake the UI loop. A message update replaces a queued one right before it.
+    /// Queue `event` and wake the UI loop. Consecutive updates to the same row are coalesced.
     pub fn push(&self, event: UiEvent) {
         {
             let mut state = self.lock();
@@ -219,37 +240,65 @@ impl EventBridge {
     }
 
     fn push_locked(state: &mut State, generation: u64, event: UiEvent) {
-        if let UiEvent::MessageUpdate(_) = &event
-            && let Some((queued_generation, UiEvent::MessageUpdate(_))) = state.queue.back()
+        if let Some((queued_generation, queued)) = state.queue.back()
             && *queued_generation == generation
+            && match (&event, queued) {
+                (UiEvent::MessageUpdate(_), UiEvent::MessageUpdate(_)) => true,
+                (UiEvent::ToolUpdate { id, .. }, UiEvent::ToolUpdate { id: queued_id, .. }) => id == queued_id,
+                _ => false,
+            }
         {
             state.queue.pop_back();
         }
         state.queue.push_back((generation, event));
     }
 
-    /// Listen to `session` instead of the session listened to so far.
+    /// Subscribe to the initial session without rebuilding the startup UI.
     pub fn subscribe(self: &Arc<Self>, session: &Arc<AgentSession>) {
+        self.replace_subscription(session, None);
+    }
+
+    fn replace_subscription(self: &Arc<Self>, session: &Arc<AgentSession>, first: Option<UiEvent>) {
         let mut state = self.lock();
         if let Some((old, id)) = state.subscription.take() {
             old.unsubscribe(id);
         }
         state.generation += 1;
         let generation = state.generation;
+        state.queue.retain(|(queued, _)| *queued == ANY_GENERATION);
+        if let Some(first) = first {
+            Self::push_locked(&mut state, generation, first);
+        }
         let bridge: Weak<EventBridge> = Arc::downgrade(self);
         let id = session.subscribe(move |event| {
             let Some(bridge) = bridge.upgrade() else { return };
-            let Some(event) = UiEvent::from_session(event) else { return };
-            Self::push_locked(&mut bridge.lock(), generation, event);
+            {
+                let mut state = bridge.lock();
+                if state.closed || state.generation != generation {
+                    return;
+                }
+                let Some(event) = UiEvent::from_session(event) else { return };
+                Self::push_locked(&mut state, generation, event);
+            }
             bridge.waker.wake();
         });
         state.subscription = Some((session.clone(), id));
     }
 
-    /// Queue a rebind to `session` and listen to it from now on.
+    /// Stop listening and invalidate queued events from the outgoing subscription.
+    pub fn detach(&self) {
+        let mut state = self.lock();
+        if let Some((session, id)) = state.subscription.take() {
+            session.unsubscribe(id);
+        }
+        state.generation += 1;
+        state.queue.retain(|(queued, _)| *queued == ANY_GENERATION);
+    }
+
+    /// Queue the transcript rebind before accepting any events from the incoming session.
     pub fn rebind(self: &Arc<Self>, session: &Arc<AgentSession>) {
-        self.subscribe(session);
-        self.push(UiEvent::Rebind(session.clone()));
+        self.replace_subscription(session, Some(UiEvent::Rebind(session.clone())));
+        self.waker.wake();
     }
 
     /// Run `call` on the UI thread with the mode.

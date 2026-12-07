@@ -58,9 +58,11 @@ fn fish_flags_use_the_long_short_and_old_forms() {
 #[test]
 fn values_list_providers_and_models_from_the_catalog() {
     let providers = completion_values("providers", Path::new("/nonexistent-agent-dir")).unwrap();
-    assert!(providers.iter().any(|provider| provider == "anthropic"), "{providers:?}");
     let models = completion_values("models", Path::new("/nonexistent-agent-dir")).unwrap();
-    assert!(models.iter().any(|model| model.starts_with("anthropic/")));
+    for id in ["anthropic", "openai", "openai-codex", "opencode-go"] {
+        assert!(providers.iter().any(|provider| provider == id), "{id}");
+        assert!(models.iter().any(|model| model.split_once('/').is_some_and(|(provider, _)| provider == id)));
+    }
     assert!(completion_values("themes", Path::new("/nonexistent-agent-dir")).is_none());
 }
 

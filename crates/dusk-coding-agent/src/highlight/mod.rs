@@ -13,8 +13,8 @@ use syntect::easy::ScopeRangeIterator;
 use syntect::parsing::{ParseState, ScopeStack};
 use syntect::util::LinesWithEndings;
 
-pub use languages::supported_languages;
-use languages::{SYNTAX_SET, resolve_syntax};
+pub use languages::{evict_syntax_set, evict_syntax_set_if_idle, supported_languages};
+use languages::{lookup_syntax_name, resolve_syntax, syntax_set};
 use scopes::{Family, classify};
 
 /// Formats one run of text (one line at most).
@@ -88,13 +88,13 @@ impl std::error::Error for HighlightError {}
 
 /// Whether a language name or alias can be highlighted (upstream `supportsLanguage`).
 pub fn supports_language(name: &str) -> bool {
-    resolve_syntax(name).is_some()
+    lookup_syntax_name(name).is_some()
 }
 
 /// Load the grammars in the background so the first highlighted block does not wait for them.
 pub fn load_all_highlight_languages() {
     let _ = std::thread::Builder::new().name("pi-highlight-load".into()).spawn(|| {
-        let _ = SYNTAX_SET.syntaxes().len();
+        let _ = syntax_set().syntaxes().len();
     });
 }
 
@@ -107,22 +107,28 @@ pub struct HighlightToken {
 
 /// Split code into classified runs; consecutive runs with the same class are merged.
 pub fn tokenize(code: &str, language: Option<&str>) -> Result<Vec<HighlightToken>, HighlightError> {
+    if let Some(language) = language
+        && lookup_syntax_name(language).is_none()
+    {
+        return Err(HighlightError(format!("Unknown language: \"{language}\"")));
+    }
+    let set = syntax_set();
     let syntax = match language {
         Some(language) => {
-            resolve_syntax(language).ok_or_else(|| HighlightError(format!("Unknown language: \"{language}\"")))?
+            resolve_syntax(&set, language).ok_or_else(|| HighlightError(format!("Unknown language: \"{language}\"")))?
         }
         None => code
             .lines()
             .next()
-            .and_then(|line| SYNTAX_SET.find_syntax_by_first_line(line))
-            .unwrap_or_else(|| SYNTAX_SET.find_syntax_plain_text()),
+            .and_then(|line| set.find_syntax_by_first_line(line))
+            .unwrap_or_else(|| set.find_syntax_plain_text()),
     };
     let family = Family::for_syntax(&syntax.name);
     let mut state = ParseState::new(syntax);
     let mut stack = ScopeStack::new();
     let mut tokens: Vec<HighlightToken> = Vec::new();
     for (index, line) in LinesWithEndings::from(code).enumerate() {
-        let ops = state.parse_line(line, &SYNTAX_SET).map_err(|error| HighlightError(error.to_string()))?;
+        let ops = state.parse_line(line, &set).map_err(|error| HighlightError(error.to_string()))?;
         for (range, op) in ScopeRangeIterator::new(&ops, line) {
             stack.apply(op).map_err(|error| HighlightError(format!("{error:?}")))?;
             if range.is_empty() {

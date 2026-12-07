@@ -1,4 +1,4 @@
-//! `pi mcp add|remove|list|login|logout` (upstream `main.ts` and `extensions/mcp/cli.ts`): the
+//! `dusk mcp add|remove|list|login|logout` (upstream `main.ts` and `extensions/mcp/cli.ts`): the
 //! project's `.pi/mcp.json` counts only when the project is trusted, `login` opens the platform
 //! browser, and on a terminal it also accepts the redirect URL pasted from the browser.
 
@@ -33,7 +33,7 @@ async fn read_redirect_url(cancel: CancellationToken) -> Option<String> {
     }
 }
 
-/// Options of `pi mcp` for `cwd`: trust from `trust.json`, the browser, and the paste prompt.
+/// Options of `dusk mcp` for `cwd`: trust from `trust.json`, the browser, and the paste prompt.
 pub fn mcp_command_options(cwd: &Path, agent_dir: &Path) -> McpCommandOptions {
     let mut options = McpCommandOptions::new(cwd, agent_dir);
     options.project_trusted = ProjectTrustStore::new(agent_dir).get(cwd).ok().flatten() == Some(true);
@@ -45,7 +45,7 @@ pub fn mcp_command_options(cwd: &Path, agent_dir: &Path) -> McpCommandOptions {
     options
 }
 
-/// Run `pi mcp ...` when `raw` starts with `mcp`; `None` for other commands.
+/// Run `dusk mcp ...` when `raw` starts with `mcp`; `None` for other commands.
 pub async fn run_mcp_cli(raw: &[String], cwd: &Path, agent_dir: &Path) -> Option<i32> {
     if raw.first().map(String::as_str) != Some("mcp") {
         return None;

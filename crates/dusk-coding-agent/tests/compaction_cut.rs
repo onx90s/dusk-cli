@@ -53,10 +53,19 @@ fn token_math_and_thresholds() {
     ]);
     assert_eq!((estimate.usage_tokens, estimate.last_usage_index), (150, Some(1)));
     assert!(estimate.trailing_tokens > 0 && estimate.tokens == 150 + estimate.trailing_tokens);
-    let settings = CompactionSettings { enabled: true, reserve_tokens: 10_000, keep_recent_tokens: 20_000 };
+    let settings = CompactionSettings {
+        enabled: true,
+        reserve_tokens: 10_000,
+        keep_recent_tokens: 20_000,
+        max_context_percent: None,
+    };
     assert!(should_compact(95_000, 100_000, &settings) && !should_compact(89_000, 100_000, &settings));
     assert!(!should_compact(95_000, 100_000, &CompactionSettings { enabled: false, ..settings }));
     assert!(!should_compact(95_000, 0, &settings), "an unknown window does not trigger compaction");
+    let pct_settings = CompactionSettings { max_context_percent: Some(75), ..settings };
+    assert!(!should_compact(750_000, 1_000_000, &pct_settings));
+    assert!(should_compact(750_001, 1_000_000, &pct_settings));
+    assert!(should_compact(90_001, 100_000, &CompactionSettings { max_context_percent: Some(95), ..settings }));
 }
 
 #[test]

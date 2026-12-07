@@ -1,4 +1,4 @@
-//! A client for `pi --mode rpc` (upstream `modes/rpc/rpc-client.ts`): it starts the process,
+//! A client for `dusk --mode rpc` (upstream `modes/rpc/rpc-client.ts`): it starts the process,
 //! correlates responses by id, and hands every other record to event subscribers.
 
 use std::collections::HashMap;
@@ -40,7 +40,7 @@ pub struct RpcClientOptions {
 impl Default for RpcClientOptions {
     fn default() -> Self {
         Self {
-            program: PathBuf::from("pi"),
+            program: PathBuf::from(crate::resources::brand::BINARY_NAME),
             cwd: None,
             env: Vec::new(),
             provider: None,
@@ -91,7 +91,7 @@ struct Process {
     exited: watch::Receiver<bool>,
 }
 
-/// A running `pi --mode rpc` process with typed commands (see `client_api.rs`).
+/// A running `dusk --mode rpc` process with typed commands (see `client_api.rs`).
 pub struct RpcClient {
     options: RpcClientOptions,
     shared: Arc<Shared>,

@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use crate::export::ExportTool;
 use crate::export::jsonl::{export_session_to_jsonl, serialize_at};
 use crate::export::session_file::{SessionSnapshot, iso_timestamp};
-use crate::export::share::{create_share_trailing_entries, export_session_for_share};
+use crate::export::share::{create_share_trailing_entries, export_session_for_share, shared_session_jsonl};
 
 fn fixture() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/export_session.jsonl")
@@ -125,6 +125,17 @@ fn jsonl_export_resolves_paths_and_creates_directories() {
     export_session_for_share(&fixture(), &share, "sys", &[]).unwrap();
     let lines = records(&std::fs::read_to_string(&share).unwrap());
     assert_eq!(lines.last().unwrap()["data"], json!({"systemPrompt": "sys", "tools": []}));
+}
+
+#[test]
+fn share_serializes_only_the_selected_branch() {
+    let mut snapshot = SessionSnapshot::load(&fixture()).unwrap();
+    snapshot.leaf_id = Some(json!("a1000004"));
+    let lines = records(&shared_session_jsonl(&snapshot, "sys", &[]));
+    assert_eq!(lines.len(), 6);
+    assert_eq!(lines[4]["id"], "a1000004");
+    assert_eq!(lines[5]["parentId"], "a1000004");
+    assert_eq!(lines[5]["customType"], "pi.share");
 }
 
 #[test]

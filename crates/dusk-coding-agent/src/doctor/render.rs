@@ -1,4 +1,4 @@
-//! The text form of the `pi doctor` report.
+//! The text form of the `dusk doctor` report.
 
 use pi_ai::auth::AuthType;
 

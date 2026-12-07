@@ -239,6 +239,26 @@ async fn expands_skills_and_prompt_templates() {
 }
 
 #[tokio::test]
+async fn expands_skill_mentions_anywhere_in_a_prompt() {
+    let skill = "---\nname: deploy\ndescription: Deploy the app\n---\nRun the deploy script.";
+    let h = harness(Options {
+        responses: vec![FauxResponse::text("ok"), FauxResponse::text("ok")],
+        files: vec![(".pi/skills/deploy/SKILL.md", skill)],
+        ..Options::default()
+    })
+    .await;
+    h.session.prompt("check this @skill:deploy before shipping", Vec::new()).await.unwrap();
+    h.session.prompt("@deploy", Vec::new()).await.unwrap();
+    let requests = h.requests();
+    let first = text(requests[0].messages.last().unwrap());
+    assert!(first.starts_with("check this "), "{first}");
+    assert!(first.contains("<skill name=\"deploy\"") && first.contains("Run the deploy script."), "{first}");
+    assert!(first.ends_with("before shipping"), "{first}");
+    let second = text(requests[1].messages.last().unwrap());
+    assert!(second.contains("<skill name=\"deploy\"") && !second.contains("@deploy"), "{second}");
+}
+
+#[tokio::test]
 async fn switches_models_and_thinking_levels_with_events() {
     let h = harness(Options::default()).await;
     let session = Arc::clone(&h.session);

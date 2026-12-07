@@ -47,7 +47,7 @@ pub fn install() {
     }
     // Cold-activated servers run the real Session worker, which reads the agent directory from the environment.
     pi_ai::env::set_child_process_env("PI_CODING_AGENT_DIR", child_agent_dir().display().to_string());
-    set_internal_process_program(None, Some(PathBuf::from(env!("CARGO_BIN_EXE_pi"))));
+    set_internal_process_program(None, Some(PathBuf::from(env!("CARGO_BIN_EXE_dusk"))));
     set_internal_process_program(Some(InternalProcessRole::SessionWorker), Some(script.clone()));
 }
 

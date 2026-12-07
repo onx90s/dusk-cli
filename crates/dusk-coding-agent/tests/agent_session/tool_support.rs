@@ -66,6 +66,9 @@ pub async fn setup(mut config: Value, options: SetupOptions) -> Setup {
     for (key, value) in options.settings.as_object().unwrap() {
         settings[key] = value.clone();
     }
+    // These fixtures assert the MCP loadout independently of native subagent registration.
+    let extensions = settings.as_object_mut().unwrap().entry("extensions").or_insert_with(|| json!([]));
+    extensions.as_array_mut().unwrap().push(json!("-builtin:subagents"));
     let mcp = fake.session_options(options.server, config, options.extra.clone());
     let tools = options.tools.clone().map(|tools| tools.iter().map(|name| name.to_string()).collect());
     let exclude: Vec<String> = options.exclude.iter().map(|name| name.to_string()).collect();

@@ -79,7 +79,7 @@ async fn pi_1_6_load_contracts_hold() {
     assert_eq!(data["typebox"], json!(["function", "function", "function"]), "{data}");
     assert_eq!(data["file"], 1, "{data}");
     assert_eq!(data["compact"], "function", "{data}");
-    let unsupported = |member: &str| json!({"code": "ERR_PI_UNSUPPORTED", "message": format!("{member} is not supported in pi-rust")});
+    let unsupported = |member: &str| json!({"code": "ERR_PI_UNSUPPORTED", "message": format!("{member} is not supported in Dusk CLI")});
     assert_eq!(data["compactCall"], unsupported("AgentSession.compact"), "{data}");
     assert_eq!(data["construct"], unsupported("AgentSession"), "{data}");
     assert_eq!(data["providers"], json!(["config-object"]), "{data}");
@@ -87,7 +87,7 @@ async fn pi_1_6_load_contracts_hold() {
         h.errors(),
         [
             "register_provider: Provider object-provider: registering a Provider object with getModels() is not \
-             supported in pi-rust. Use pi.registerProvider(\"object-provider\", { api, baseUrl, models, streamSimple }).",
+             supported in Dusk CLI. Use pi.registerProvider(\"object-provider\", { api, baseUrl, models, streamSimple }).",
             "register_provider: Provider id must not be empty.",
         ]
     );
@@ -112,7 +112,7 @@ export default function (pi) {{
 "#
     );
     std::fs::write(&extension, source).unwrap();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_pi"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_dusk"));
     crate::cli_support::isolate(command.as_std_mut(), root.path());
     let args = ["--mode", "rpc", "--no-session", "--model", "mock-model", "-e", &extension.display().to_string()];
     command.args(args).current_dir(root.path().join("work")).kill_on_drop(true);
@@ -152,7 +152,7 @@ export default function (pi) {{
     assert!(
         errors[0].ends_with(
             "register_provider): Provider object-provider: registering a Provider object with getModels() is not \
-             supported in pi-rust. Use pi.registerProvider(\"object-provider\", { api, baseUrl, models, streamSimple })."
+             supported in Dusk CLI. Use pi.registerProvider(\"object-provider\", { api, baseUrl, models, streamSimple })."
         ),
         "{stderr}"
     );

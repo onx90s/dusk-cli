@@ -6,11 +6,12 @@ use std::time::Duration;
 
 use pi_tui::{Spacer, Text, component};
 
+use super::compact_header::CompactHeader;
 use super::components::ExpandableText;
-use super::components::pi_logo::{pi_logo_lines, pi_wordmark, supports_pi_logo};
 use super::mode::InteractiveMode;
 use crate::interactive_components::{DynamicBorder, key_hint, key_text, raw_key_hint};
 use crate::platform::changelog::condensed_changelog_notice;
+use crate::resources::brand::app_title;
 use crate::settings::QuietStartup;
 use crate::settings::schema::{FullscreenExitOutput, TuiMode};
 use crate::theme::{ThemeColor, load_resource_themes, set_registered_themes, theme};
@@ -48,6 +49,8 @@ impl InteractiveMode {
         if self.uses_process_terminal {
             self.install_aws_mfa_prompt();
         }
+        // The runtime rebind callback only runs on replacement, not for the initial session.
+        self.bridge.subscribe(&self.session());
         let tui = self.tui();
         tui.set_focus(Some(self.selector.editor()));
         tui.start();
@@ -144,19 +147,14 @@ impl InteractiveMode {
     fn build_header(&self) {
         let mut header = self.ui.header.borrow_mut();
         if !self.should_show_startup_header() {
-            header.add_child(component(Text::new("", 0, 0)));
+            return;
+        }
+        header.add_child(component(CompactHeader));
+        #[cfg(feature = "onx-native")]
+        if !self.verbose() {
             return;
         }
         let show_details = self.should_show_startup_details();
-        let show_logo = supports_pi_logo();
-        let with_logo = move |hints: String| {
-            let version = theme().fg(ThemeColor::Dim, &format!("v{VERSION}"));
-            if !show_logo {
-                return format!("{} {version}\n{hints}", pi_wordmark());
-            }
-            let [top, bottom] = pi_logo_lines();
-            format!("{top} {version}\n{bottom} {hints}")
-        };
         let collapsed = {
             move || {
                 let compact = [
@@ -172,10 +170,10 @@ impl InteractiveMode {
                     ThemeColor::Dim,
                     &format!("Press {} to show full startup help{resources}.", key_text("app.tools.expand")),
                 );
-                format!("{}\n{onboarding}\n\n{}", with_logo(compact), onboarding_line())
+                format!("{compact}\n{onboarding}\n\n{}", onboarding_line())
             }
         };
-        let expanded = move || format!("{}\n\n{}", with_logo(expanded_instructions()), onboarding_line());
+        let expanded = || format!("{}\n\n{}", expanded_instructions(), onboarding_line());
         let header_text = Rc::new(std::cell::RefCell::new(ExpandableText::new(
             Box::new(collapsed),
             Box::new(expanded),
@@ -183,15 +181,6 @@ impl InteractiveMode {
             1,
             0,
         )));
-        if show_logo {
-            let weak = self.weak.clone();
-            header_text.borrow_mut().set_on_logo_click(Some(Box::new(move |column, row| {
-                if let Some(mode) = weak.upgrade() {
-                    let (column, row) = (column.max(0) as usize, row.max(0) as usize);
-                    crate::interactive_components::play_pi_logo_3d(&mode.tui(), column, row);
-                }
-            })));
-        }
         header.add_child(component(Spacer::new(1)));
         header.add_child(header_text.clone());
         header.add_child(component(Spacer::new(1)));
@@ -248,10 +237,13 @@ impl InteractiveMode {
         let now = jiff::Timestamp::now().as_millisecond();
         if let Some(crash) = crate::diagnostics::crash_log::take_unnotified_crash(&crashes, now) {
             let app = crate::resources::brand::APP_NAME;
-            self.show_warning(&format!(
-                "{app} crashed on {} ({}). Run /bug to report it; the report includes the crash details.",
-                crash.timestamp, crash.message
-            ));
+            let detail = format!("{app} crashed on {} ({}).", crash.timestamp, crash.message);
+            let action = if cfg!(feature = "onx-native") {
+                " Crash details were saved locally."
+            } else {
+                " Run /bug to report it; the report includes the crash details."
+            };
+            self.show_warning(&(detail + action));
         }
         self.start_version_check();
         self.check_tmux_keyboard_setup();
@@ -281,6 +273,7 @@ impl InteractiveMode {
             let mut footer = self.footer.borrow_mut();
             footer.set_session(session.clone());
             footer.set_auto_compact_enabled(session.auto_compaction_enabled());
+            footer.set_speed_enabled(cfg!(feature = "onx-native"), &self.bridge);
         }
         self.footer_data.borrow_mut().set_cwd(session.cwd());
         {
@@ -301,11 +294,14 @@ impl InteractiveMode {
 
     /// Follow the current session (startup and after the runtime replaced it).
     pub(super) fn rebind_current_session(&self) {
-        let session = self.session();
         let first_bind = !self.state.borrow().startup_notices_shown;
+        #[cfg(all(feature = "voice", any(target_os = "linux", windows)))]
+        if !first_bind {
+            self.stop_voice();
+        }
+        self.state.borrow_mut().activity_feed = Default::default();
         self.program_status.borrow_mut().reset();
         self.apply_runtime_settings();
-        self.bridge.subscribe(&session);
         self.install_session_hooks();
         self.refresh_login_providers();
         if first_bind {
@@ -313,7 +309,13 @@ impl InteractiveMode {
             self.render_initial_messages();
             self.show_startup_notices();
         } else {
+            self.clear_status_indicator(None);
+            self.set_terminal_progress(false);
+            self.finish_main_run();
+            self.update_prompt_layout(false);
             self.render_current_session_state();
+            self.restore_running_session_display();
+            self.update_pending_messages_display();
             if let Some(controller) = self.theme_controller() {
                 controller.apply_from_settings();
             }
@@ -331,15 +333,24 @@ impl InteractiveMode {
     }
 
     pub(super) fn update_available_provider_count(&self) {
-        let count = {
-            let session = self.session();
-            let models = session.model_runtime().available_models();
-            let mut providers: Vec<&str> = models.iter().map(|model| model.provider.as_str()).collect();
-            providers.sort_unstable();
-            providers.dedup();
-            providers.len()
-        };
+        let count = self.session().model_runtime().available_provider_count();
         self.footer_data.borrow_mut().set_available_provider_count(count);
+    }
+
+    /// Persist the active session's model as the global default when `rememberLastModel` is on,
+    /// so `/new` and the next CLI launch start with the last model used (while `/resume` keeps
+    /// restoring the resumed session's own model).
+    pub(super) fn persist_current_model(&self) {
+        let session = self.session();
+        if !session.settings().remember_last_model() {
+            return;
+        }
+        if let Some(model) = session.model() {
+            let current_default = (session.settings().default_provider(), session.settings().default_model());
+            if current_default != (Some(model.provider.clone()), Some(model.id.clone())) {
+                session.settings().set_default_model_and_provider(&model.provider, &model.id);
+            }
+        }
     }
 
     /// Quit after the current dispatch: stop the TUI, dispose of the runtime, and leave the loop.
@@ -347,6 +358,7 @@ impl InteractiveMode {
         if std::mem::replace(&mut self.state.borrow_mut().shutting_down, true) {
             return;
         }
+        self.persist_current_model();
         self.spawn(|mode| async move {
             if let Some(controller) = mode.theme_controller() {
                 controller.disable_auto_sync();
@@ -368,6 +380,8 @@ impl InteractiveMode {
     /// Restore the terminal (upstream `stop`). In fullscreen with `fullscreenExitOutput:
     /// transcript`, the transcript is printed to the main screen first.
     pub fn stop(&self, exit_output: Option<FullscreenExitOutput>) {
+        #[cfg(all(feature = "voice", any(target_os = "linux", windows)))]
+        self.stop_voice();
         if self.uses_process_terminal {
             self.remove_aws_mfa_prompt();
         }
@@ -398,7 +412,7 @@ impl InteractiveMode {
 }
 
 fn onboarding_line() -> String {
-    theme().fg(ThemeColor::Dim, "Pi can explain its own features and look up its docs. Ask it how to use or extend Pi.")
+    theme().fg(ThemeColor::Dim, &format!("{} can look up its docs. Ask how to use or extend it.", app_title()))
 }
 
 fn expanded_instructions() -> String {

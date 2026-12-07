@@ -8,7 +8,9 @@ use async_trait::async_trait;
 use futures::future::BoxFuture;
 use pi_ai::Model;
 use pi_ai::auth::Credential;
-use pi_ai::model_lists::{AccountModelList, ModelListContext, Personalized, list_client};
+use pi_ai::model_lists::{
+    AccountModelList, ModelListContext, OPENCODE_GO_PROVIDER, OPENCODE_ZEN_PROVIDER, Personalized, list_client,
+};
 
 use super::refresh::{DynamicCatalog, Persist, RefreshContext};
 use super::remote::{
@@ -141,11 +143,19 @@ impl PersonalizedCatalog {
             Some(Credential::OAuth(credential)) => Some(credential.access.clone()),
             None => None,
         };
+        let account_home = match context.credential {
+            Some(Credential::ApiKey(credential)) => {
+                credential.env.as_ref().and_then(|env| env.get("GEMINI_HOME")).map(std::path::PathBuf::from)
+            }
+            Some(Credential::OAuth(credential)) => credential.extra_str("geminiHome").map(std::path::PathBuf::from),
+            None => None,
+        };
         ModelListContext {
             key,
             base_url: self.provider_base_url.clone(),
             client: self.list_client.clone(),
             default_model: default_model_for(&self.provider_id).map(String::from),
+            account_home,
             user_agent: Some(pi_user_agent(VERSION)),
             cancel: context.cancel.clone(),
         }
@@ -156,6 +166,11 @@ impl PersonalizedCatalog {
 impl DynamicCatalog for PersonalizedCatalog {
     fn provider_id(&self) -> &str {
         &self.provider_id
+    }
+
+    fn public_model_list(&self) -> bool {
+        self.provider_base_url.is_none()
+            && matches!(self.provider_id.as_str(), OPENCODE_GO_PROVIDER | OPENCODE_ZEN_PROVIDER)
     }
 
     fn compose(&self, builtin: Vec<Model>) -> Vec<Model> {
@@ -172,22 +187,24 @@ impl DynamicCatalog for PersonalizedCatalog {
         if !context.allow_network || context.cancel.is_cancelled() || self.is_fresh(context) {
             return Ok(());
         }
-        let response =
-            request_catalog(&self.client, &self.catalog_base_url, &self.provider_id, None, context.cancel).await?;
-        if context.cancel.is_cancelled() {
-            return Ok(());
-        }
-        let status = response.status().as_u16();
         let mut remote = Vec::new();
-        if status != 404 && status != 501 {
-            anyhow::ensure!(
-                response.status().is_success(),
-                "Model catalog request failed for {}: {status}",
-                self.provider_id
-            );
-            let catalog = read_catalog(&self.provider_id, response).await?;
-            if is_newer(catalog.last_modified, self.local_generated_at) {
-                remote = catalog.models;
+        if !matches!(self.provider_id.as_str(), OPENCODE_GO_PROVIDER | OPENCODE_ZEN_PROVIDER) {
+            let response =
+                request_catalog(&self.client, &self.catalog_base_url, &self.provider_id, None, context.cancel).await?;
+            if context.cancel.is_cancelled() {
+                return Ok(());
+            }
+            let status = response.status().as_u16();
+            if status != 404 && status != 501 {
+                anyhow::ensure!(
+                    response.status().is_success(),
+                    "Model catalog request failed for {}: {status}",
+                    self.provider_id
+                );
+                let catalog = read_catalog(&self.provider_id, response).await?;
+                if is_newer(catalog.last_modified, self.local_generated_at) {
+                    remote = catalog.models;
+                }
             }
         }
         let catalog = merge_models(self.builtin.clone(), &remote);

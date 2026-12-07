@@ -75,6 +75,8 @@ pub struct ToolExecutionComponent {
     is_partial: bool,
     expanded: bool,
     result: Option<ToolResultView>,
+    /// Fetch the saved payload on expand instead of keeping a copy in every collapsed MCP row.
+    saved_content: Option<Box<dyn Fn() -> Vec<ContentBlock>>>,
     state: RendererState,
     content_box: Rc<RefCell<BoxComponent>>,
     content_text: Rc<RefCell<Text>>,
@@ -129,6 +131,7 @@ impl ToolExecutionComponent {
             is_partial: true,
             expanded: false,
             result: None,
+            saved_content: None,
             state,
             content_box: component(BoxComponent::new(1, 1, Some(bg(ThemeBg::ToolPendingBg)))),
             content_text: component(Text::new("", 1, 1).with_custom_bg_fn(Some(bg(ThemeBg::ToolPendingBg)))),
@@ -152,6 +155,9 @@ impl ToolExecutionComponent {
     /// Show new partial arguments. Applied at the next render, so a call streaming many argument
     /// deltas between two frames runs its renderer once per frame, not once per delta (upstream #9265).
     pub fn update_args(&mut self, args: Value) {
+        if self.args == args {
+            return;
+        }
         self.args = args;
         self.args_pending = true;
         self.tui.request_render(false);
@@ -170,10 +176,23 @@ impl ToolExecutionComponent {
     }
 
     pub fn update_result(&mut self, result: ToolResultView, is_partial: bool) {
+        self.saved_content = None;
         self.result = Some(result);
         self.is_partial = is_partial;
         self.has_result.set(true);
         self.update_display();
+    }
+
+    pub fn update_saved_result(&mut self, mut result: ToolResultView, load: impl Fn() -> Vec<ContentBlock> + 'static) {
+        let deferred =
+            matches!(&self.display, ToolDisplay::Renderer(renderer) if renderer.defer_saved_result_content());
+        if deferred && !self.expanded {
+            result.content = Vec::new();
+        }
+        self.update_result(result, false);
+        if deferred {
+            self.saved_content = Some(Box::new(load));
+        }
     }
 
     pub fn is_expanded(&self) -> bool {
@@ -181,6 +200,11 @@ impl ToolExecutionComponent {
     }
 
     pub fn set_expanded(&mut self, expanded: bool) {
+        if expanded != self.expanded
+            && let (Some(load), Some(result)) = (&self.saved_content, self.result.as_mut())
+        {
+            result.content = if expanded { load() } else { Vec::new() };
+        }
         self.expanded = expanded;
         if !expanded {
             self.expanded_offset.set(0);
@@ -281,6 +305,7 @@ impl ToolExecutionComponent {
             }),
             state,
             cwd,
+            tui: Some(&self.tui),
             execution_started: self.execution_started,
             args_complete: self.args_complete,
             is_partial: self.is_partial,
@@ -297,6 +322,9 @@ impl ToolExecutionComponent {
         let background = match &self.result {
             _ if self.is_partial => bg(ThemeBg::ToolPendingBg),
             Some(result) if result.is_error => bg(ThemeBg::ToolErrorBg),
+            Some(result) if result.detail("background").and_then(Value::as_bool) == Some(true) => {
+                bg(ThemeBg::ToolPendingBg)
+            }
             _ => bg(ThemeBg::ToolSuccessBg),
         };
         match self.display.clone() {
@@ -317,8 +345,7 @@ impl ToolExecutionComponent {
                 let mut state = std::mem::take(&mut self.state);
                 let mut call = renderer.render_call(&mut self.context(&mut state, &args, &cwd));
                 let result = self.expanded_body(&mut state).or_else(|| {
-                    let result = self.result.clone()?;
-                    renderer.render_result(&result, &mut self.context(&mut state, &args, &cwd))
+                    renderer.render_result(self.result.as_ref()?, &mut self.context(&mut state, &args, &cwd))
                 });
                 if self.result.is_some() && renderer.refresh_call_after_result() {
                     call = renderer.render_call(&mut self.context(&mut state, &args, &cwd));
@@ -355,7 +382,11 @@ impl ToolExecutionComponent {
     fn update_images(&mut self) {
         let previous = std::mem::take(&mut self.images);
         let Some(result) = &self.result else { return };
-        if get_capabilities().images.is_none() || !self.options.show_images {
+        if !self.options.show_images
+            || (!self.expanded
+                && matches!(&self.display, ToolDisplay::Renderer(renderer) if !renderer.show_collapsed_images()))
+            || get_capabilities().images.is_none()
+        {
             return;
         }
         let width_cells = self.options.image_width_cells;
@@ -445,7 +476,7 @@ impl Component for ToolExecutionComponent {
             return response;
         }
         let mut container = Container::new();
-        container.add_child(pi_tui::component(Spacer::new(1)));
+        container.add_child(component(Spacer::new(1)));
         match self.display {
             ToolDisplay::Unknown => container.add_child(self.content_text.clone()),
             _ => container.add_child(self.content_box.clone()),

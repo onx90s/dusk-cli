@@ -50,7 +50,7 @@ pub async fn call(manager: &McpManager, name: &str, arguments: Value) -> Value {
         McpAgentTool::Tool(tool) => manager.entries().iter().any(|entry| entry.name == tool.server() && proxied(entry)),
         McpAgentTool::Resource(_) => false,
     });
-    let Some(tool) = tool else { return error(&format!("pi does not offer the MCP tool {name}")) };
+    let Some(tool) = tool else { return error(&format!("Dusk does not offer the MCP tool {name}")) };
     let output = match tool.call(arguments, CancellationToken::new(), None).await {
         Ok(output) => output,
         Err(failure) => return error(&format!("{failure:#}")),

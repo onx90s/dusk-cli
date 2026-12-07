@@ -16,6 +16,7 @@ pub mod tool_renderer;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use html::export_snapshot_html;
 pub use html::{
     APP_NAME, ExportTool, HtmlExportOptions, SessionData, default_html_output_path, export_from_file,
     export_session_html, generate_html,

@@ -17,6 +17,7 @@ use super::renderers::{
     ToolRenderContext, ToolRenderer, ToolResultExpander, ToolResultView, format_tool_call_with_args, get_text_output,
     text,
 };
+use crate::agent_session::lock;
 use crate::extension_ui::ExtensionMode;
 use crate::extensions::{ExtensionBindings, ExtensionError, ExtensionRunner, ToolRenderRequest, ToolRendererInfo};
 use crate::markdown_transform::MarkdownTransformer;
@@ -130,11 +131,11 @@ impl InteractiveMode {
     }
 
     /// What the extensions of every session of this mode bind to.
-    fn extension_bindings(&self) -> ExtensionBindings {
+    fn extension_bindings(&self, ui: Arc<TuiExtensionUi>) -> ExtensionBindings {
         let bridge = Arc::downgrade(&self.bridge);
         let (shutdown, abort, errors) = (bridge.clone(), bridge.clone(), bridge);
         ExtensionBindings {
-            ui: self.extension_ui(),
+            ui,
             mode: ExtensionMode::Tui,
             runtime: Some(Arc::downgrade(&self.runtime)),
             shutdown: Some(Arc::new(move || {
@@ -165,7 +166,23 @@ impl InteractiveMode {
         mirror.set_editor_actions(self.editor.action_ids());
         self.sync_extension_mirror();
         session.mark_binding_extensions();
-        let bindings = self.extension_bindings();
+        let ui = self.extension_ui();
+        let bindings = self.extension_bindings(ui.clone());
+        let settings = session.settings().clone();
+        *lock(&session.tool_authorizer) = Some(Arc::new(move |call, cancel| {
+            let ui = settings.confirm_each_action().then(|| ui.clone());
+            Box::pin(async move {
+                let ui = ui?;
+                if ui.confirm_tool_call(&call.tool_call.name, call.args, cancel).await {
+                    return None;
+                }
+                Some(pi_agent::BeforeToolCallResult {
+                    block: true,
+                    reason: Some("The user skipped this action. Wait for new instructions before retrying it.".into()),
+                    ..Default::default()
+                })
+            })
+        }));
         let bridge = self.bridge.clone();
         tokio::spawn(async move {
             session.bind_extensions(bindings).await;
@@ -275,15 +292,21 @@ impl InteractiveMode {
     /// is open (upstream `addCustomEntryToChat`).
     pub(super) fn add_custom_entry_to_chat(&self, entry: &Value) {
         let custom_type = entry["customType"].as_str().unwrap_or_default();
-        let Some(runner) = self.session().extension_runner().filter(|runner| runner.has_entry_renderer(custom_type))
-        else {
-            return;
+        let native = if self.footer.borrow().speed_enabled() { super::speed::entry_renderer(entry) } else { None };
+        let renderer: CustomEntryRenderer = if let Some(native) = native {
+            native
+        } else {
+            let Some(runner) =
+                self.session().extension_runner().filter(|runner| runner.has_entry_renderer(custom_type))
+            else {
+                return;
+            };
+            let (runner, value) = (Arc::downgrade(&runner), entry.clone());
+            Rc::new(move |expanded: bool| {
+                let Some(runner) = runner.upgrade() else { return Ok(None) };
+                Ok(runner.render_entry(&value, expanded)?.map(|js| component(js) as ComponentRef))
+            })
         };
-        let (runner, value) = (Arc::downgrade(&runner), entry.clone());
-        let renderer: CustomEntryRenderer = Rc::new(move |expanded: bool| {
-            let Some(runner) = runner.upgrade() else { return Ok(None) };
-            Ok(runner.render_entry(&value, expanded)?.map(|js| component(js) as ComponentRef))
-        });
         let (expanded, pad) = {
             let state = self.state.borrow();
             (state.tool_output_expanded, state.output_pad)

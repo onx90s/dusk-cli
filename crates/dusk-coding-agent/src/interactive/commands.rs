@@ -1,10 +1,21 @@
 //! Built-in slash commands that need no selector (upstream `setupEditorSubmitHandler` dispatch and
 //! the `handle*Command` methods).
 
+#[cfg(feature = "onx-native")]
+use std::cell::RefCell;
+#[cfg(feature = "onx-native")]
+use std::rc::Rc;
+
+#[cfg(feature = "onx-native")]
+use pi_tui::program_status::BlockedKind;
 use pi_tui::{ComponentRef, Container, Markdown, Spacer, component};
 
+#[cfg(feature = "onx-native")]
+use super::agents::AgentsPanel;
 use super::mode::InteractiveMode;
 use super::selector::SelectorSpec;
+#[cfg(feature = "onx-native")]
+type AgentPanelClose = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
 use super::shutdown::joined;
 use crate::agent_session::SessionImportFileNotFound;
 use crate::interactive_components::DynamicBorder;
@@ -34,24 +45,70 @@ pub(super) fn path_argument(text: &str, command: &str) -> Option<String> {
 }
 
 impl InteractiveMode {
+    /// Catch command-shaped input after built-ins and before forwarding it to a model.
+    pub(super) fn reject_unknown_slash_command(&self, text: &str) -> bool {
+        let Some(rest) = text.strip_prefix('/') else { return false };
+        let name = rest.split_whitespace().next().unwrap_or_default();
+        if !name.bytes().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'-' | b'_' | b':')) {
+            return false;
+        }
+        let message = {
+            let state = self.state.borrow();
+            if state.slash_commands.iter().any(|command| command == name) || self.session().is_extension_command(text) {
+                return false;
+            }
+            if name.is_empty() {
+                "Type / followed by a command, or press Tab to browse commands.".to_string()
+            } else {
+                crate::slash_command::unknown_command(name, state.slash_commands.iter().map(String::as_str))
+            }
+        };
+        self.editor.set_text(text);
+        self.show_warning(&message);
+        true
+    }
+
     /// Run a built-in command. Returns false for text that is not one.
     pub(super) fn run_slash_command(&self, text: &str) -> bool {
         if !text.starts_with('/') {
             return false;
         }
         let clear = || self.editor.set_text("");
+        #[cfg(not(feature = "onx-native"))]
+        if let Some(hint) = argument(text, "bug") {
+            clear();
+            self.handle_bug_command(hint.map(str::to_string));
+            return true;
+        }
+        #[cfg(feature = "onx-native")]
+        if let Some(args) = argument(text, "agents") {
+            clear();
+            self.handle_agents_command(args);
+            return true;
+        }
+        #[cfg(feature = "onx-native")]
+        if let Some(args) = argument(text, "swarm") {
+            clear();
+            self.handle_swarm_command(args);
+            return true;
+        }
         if text == "/settings" {
             clear();
             self.show_settings_selector();
-        } else if text == "/extensions" {
+        } else if crate::build_profile::ALLOW_EXTENSIONS_BROWSER && text == "/extensions" {
             clear();
             self.handle_extensions_command();
-        } else if text == "/scoped-models" {
+        } else if crate::build_profile::ALLOW_SCOPED_MODELS_COMMAND && text == "/scoped-models" {
             clear();
             self.show_models_selector();
         } else if let Some(args) = argument(text, "acp") {
             clear();
             self.handle_acp_command(args.map(str::to_string));
+        } else if crate::build_profile::ALLOW_MODELS_COMMAND
+            && let Some(search) = argument(text, "models")
+        {
+            clear();
+            self.show_model_selector(search.map(str::to_string), false);
         } else if let Some(search) = argument(text, "model") {
             clear();
             self.handle_model_command(search.map(str::to_string));
@@ -61,34 +118,41 @@ impl InteractiveMode {
         } else if let Some(choice) = argument(text, "fast") {
             clear();
             self.handle_fast_command(choice);
-        } else if argument(text, "export").is_some() {
+        } else if let Some(args) = argument(text, "goal") {
+            clear();
+            self.handle_goal_command(args);
+        } else if crate::build_profile::ALLOW_MULTI_SESSION_COMMAND
+            && let Some(args) = argument(text, "multi-session")
+        {
+            clear();
+            self.handle_multi_session_command(args);
+        } else if crate::build_profile::ALLOW_EXPORT_IMPORT_COMMANDS && argument(text, "export").is_some() {
             self.handle_export_command(text);
             clear();
-        } else if argument(text, "import").is_some() {
+        } else if crate::build_profile::ALLOW_EXPORT_IMPORT_COMMANDS && argument(text, "import").is_some() {
             self.handle_import_command(text);
             clear();
-        } else if text == "/share" {
+        } else if crate::build_profile::ALLOW_SHARE_COMMAND && text == "/share" {
             clear();
             self.handle_share_command();
-        } else if let Some(hint) = argument(text, "bug") {
-            clear();
-            self.handle_bug_command(hint.map(str::to_string));
         } else if text == "/copy" {
             clear();
             self.handle_copy_command(false, false);
-        } else if argument(text, "name").is_some() {
+        } else if crate::build_profile::ALLOW_SESSION_META_COMMANDS && argument(text, "name").is_some() {
             self.handle_name_command(text);
             clear();
-        } else if text == "/session" {
+        } else if crate::build_profile::ALLOW_SESSION_META_COMMANDS && text == "/session" {
             self.handle_session_command();
             clear();
-        } else if text == "/changelog" {
+        } else if crate::build_profile::ALLOW_CHANGELOG_COMMAND && text == "/changelog" {
             self.handle_changelog_command();
             clear();
-        } else if let Some(argument) = argument(text, "widgets") {
+        } else if crate::build_profile::ALLOW_WIDGETS_COMMAND
+            && let Some(argument) = argument(text, "widgets")
+        {
             clear();
             self.handle_widgets_command(argument);
-        } else if text == "/hotkeys" {
+        } else if crate::build_profile::ALLOW_HOTKEYS_COMMAND && text == "/hotkeys" {
             self.add_bordered_markdown("Keyboard Shortcuts", &super::hotkeys::hotkeys_markdown());
             clear();
         } else if let Some(args) = argument(text, "diff") {
@@ -106,13 +170,10 @@ impl InteractiveMode {
         } else if text == "/fork" {
             clear();
             self.show_user_message_selector();
-        } else if text == "/clone" {
-            clear();
-            self.handle_clone_command();
         } else if text == "/tree" {
             clear();
             self.show_tree_selector(None);
-        } else if text == "/trust" {
+        } else if crate::build_profile::ALLOW_TRUST_COMMAND && text == "/trust" {
             clear();
             self.show_trust_selector();
         } else if let Some(provider) = argument(text, "login") {
@@ -136,27 +197,15 @@ impl InteractiveMode {
         } else if text == "/reload" {
             clear();
             self.handle_reload_command();
-        } else if text == "/debug" {
-            clear();
-            self.defer(|mode| mode.handle_debug_command());
-        } else if text == "/arminsayshi" {
-            clear();
-            if crate::interactive_components::play_armin_3d(&self.tui()) {
-                return true;
-            }
-            self.add_spacer();
-            self.add_to_chat(component(crate::interactive_components::armin::ArminComponent::new(&self.tui())));
-        } else if text == "/dementedelves" {
-            clear();
-            self.add_spacer();
-            let announcement = crate::interactive_components::EarendilAnnouncementComponent::new();
-            self.add_to_chat(component(announcement));
         } else if text == "/resume" {
             clear();
             self.show_session_selector();
         } else if text == "/undo" {
             clear();
             self.handle_undo_command();
+        } else if text == "/continue" {
+            clear();
+            self.continue_after_quota();
         } else if text == "/retry" {
             clear();
             self.handle_retry_command();
@@ -176,6 +225,127 @@ impl InteractiveMode {
         }
         self.request_render();
         true
+    }
+
+    fn handle_multi_session_command(&self, args: Option<&str>) {
+        if let Some(prefix) =
+            args.and_then(|args| args.strip_prefix("stop ").map(str::trim).filter(|id| !id.is_empty()))
+        {
+            let runtime = self.runtime.clone();
+            let prefix = prefix.to_string();
+            self.spawn(move |mode| async move {
+                match runtime.stop_background(&prefix).await {
+                    Ok(()) => mode.show_status("Background session stopped"),
+                    Err(error) => mode.show_error(&format!("{error:#}")),
+                }
+                mode.prune_prompt_workers();
+                mode.request_render();
+            });
+            return;
+        }
+        if args.is_some() {
+            self.show_error("Usage: /multi-session or /multi-session stop <session-id>");
+            return;
+        }
+        let sessions = self.runtime.session_summaries();
+        if sessions.len() == 1 {
+            self.show_status("multi-session: only the active session is open");
+            return;
+        }
+        for session in sessions {
+            let state = if session.active {
+                "active"
+            } else if session.needs_input {
+                "needs input"
+            } else if session.busy {
+                "running"
+            } else {
+                "idle"
+            };
+            let label = format!("{} · {} · {} · {}", session.name, session.id, state, session.activity);
+            self.add_text(move || theme().fg(ThemeColor::Muted, &label), 1, 0);
+        }
+        self.request_render();
+    }
+
+    #[cfg(feature = "onx-native")]
+    pub(super) fn update_subagent_status(&self) {
+        let running = self.session().has_running_subagent();
+        let mut widget = self.ui.subagents.borrow_mut();
+        if running == !widget.children.is_empty() {
+            return;
+        }
+        widget.clear();
+        if running {
+            widget.add_child(component(super::components::ThemedText::new(
+                || super::components::footer::effort_text(&theme(), "/agents"),
+                1,
+                0,
+            )));
+        }
+        drop(widget);
+        self.request_render();
+    }
+
+    #[cfg(feature = "onx-native")]
+    fn handle_agents_command(&self, args: Option<&str>) {
+        let session = self.session();
+        let Some(args) = args else {
+            let close_slot: AgentPanelClose = Rc::new(RefCell::new(None));
+            let done_slot = close_slot.clone();
+            let done: Rc<dyn Fn()> = Rc::new(move || {
+                if let Some(close) = done_slot.borrow().as_ref() {
+                    close();
+                }
+            });
+            let panel = AgentsPanel::new(self.weak.clone(), session, &self.tui(), done);
+            let view: pi_tui::ComponentRef = panel.clone();
+            let close = self.mount_view_blocked(view, Some((BlockedKind::Question, "Agents".to_string())));
+            *close_slot.borrow_mut() = Some(close);
+            return;
+        };
+        let mut arguments = args.splitn(3, char::is_whitespace).map(str::trim);
+        let action = arguments.next().unwrap_or_default();
+        let id = arguments.next().unwrap_or_default();
+        let message = arguments.next().unwrap_or_default();
+        if action == "workflow" && !id.is_empty() {
+            let name = id.to_owned();
+            let resume = (!message.is_empty()).then(|| message.to_owned());
+            self.spawn(move |mode| async move {
+                let task = tokio::spawn(async move { session.run_subagent_workflow(&name, resume.as_deref()).await });
+                match joined(task.await) {
+                    Ok(result) => mode.show_status(&format!(
+                        "Workflow {} finished ({} failed). Run ID {}. Journal {}",
+                        result["name"].as_str().unwrap_or_default(),
+                        result["failed"],
+                        result["runId"].as_str().unwrap_or_default(),
+                        result["journal"].as_str().unwrap_or_default()
+                    )),
+                    Err(error) => mode.show_error(&error.to_string()),
+                }
+            });
+            return;
+        }
+        let action = match (action, id, message) {
+            ("allow-workflow", name, "") if !name.is_empty() => {
+                session.grant_subagent_workflow(name).map(|()| "Workflow authorized for one run")
+            }
+            ("stop", id, "") if !id.is_empty() => session.stop_subagent(id).map(|()| "Stop requested"),
+            ("background", id, "") if !id.is_empty() => {
+                session.background_subagent(id).map(|()| "Subagent moved to background")
+            }
+            ("steer", id, message) if !id.is_empty() && !message.is_empty() => {
+                session.steer_subagent(id, message.into()).map(|()| "Message queued for subagent")
+            }
+            _ => {
+                self.show_error("Unknown subagent command. Open /agents to see active subagents.");
+                return;
+            }
+        };
+        match action {
+            Ok(status) => self.show_status(status),
+            Err(error) => self.show_error(&error.to_string()),
+        }
     }
 
     fn handle_export_command(&self, text: &str) {
@@ -306,7 +476,11 @@ impl InteractiveMode {
 
     /// `/new` and its key: replace the session with an empty one.
     pub(super) fn handle_new_session(&self) {
-        self.clear_status_indicator(None);
+        // Keep the last active model (even after switching via /resume or fallback) for /new and next launch.
+        self.persist_current_model();
+        // Feedback first: creating the session re-reads resources and closes the old MCP servers, and
+        // silence during that window reads as a freeze.
+        self.show_status("Starting a new session…");
         let runtime = self.runtime.clone();
         self.spawn(move |mode| async move {
             match joined(tokio::spawn(async move { runtime.new_session(None, None).await }).await) {
@@ -383,6 +557,9 @@ impl InteractiveMode {
                 header.borrow_mut().set_expanded(expanded);
             }
             mode.register_resource_themes();
+            if cfg!(feature = "onx-native") {
+                mode.footer.borrow_mut().set_speed_enabled(false, &mode.bridge);
+            }
             mode.apply_runtime_settings();
             if let Some(controller) = mode.theme_controller() {
                 controller.apply_from_settings();
@@ -406,10 +583,13 @@ impl InteractiveMode {
                 )
             };
             match saved {
-                Ok(saved) => mode.show_status(crate::startup::reload_status(saved)),
+                Ok(saved) if !cfg!(feature = "onx-native") => mode.show_status(crate::startup::reload_status(saved)),
+                Ok(_) => {}
                 Err(warning) => {
                     mode.show_warning(&warning);
-                    mode.show_status(crate::startup::reload_status(false));
+                    if !cfg!(feature = "onx-native") {
+                        mode.show_status(crate::startup::reload_status(false));
+                    }
                 }
             }
             mode.selector.restore_editor();

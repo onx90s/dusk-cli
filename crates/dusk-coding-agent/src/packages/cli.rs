@@ -1,4 +1,4 @@
-//! `pi install`, `pi remove` (`pi uninstall`), `pi update`, and `pi list`, ported from
+//! `dusk install`, `dusk remove` (`dusk uninstall`), `dusk update`, and `dusk list`, ported from
 //! upstream `package-manager-cli.ts`.
 
 use std::path::PathBuf;

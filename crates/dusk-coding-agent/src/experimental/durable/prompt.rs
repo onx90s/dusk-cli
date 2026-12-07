@@ -14,7 +14,7 @@ use crate::settings::{ResourceKind, SettingsManager};
 use crate::system_prompt::{BuildSystemPromptOptions, build_system_prompt_sections};
 
 /// pi's section order; `build_system_prompt_sections` omits the ones without content.
-const KEYS: [&str; 7] = ["preamble", "tools", "rules", "docs", "project_context", "skills", "cwd"];
+const KEYS: [&str; 8] = ["preamble", "tools", "rules", "docs", "project_context", "skills", "cwd", "environment"];
 
 /// The tools pi's prompt describes from their built-in snippets and guidelines.
 const CONTRIBUTIONS: [&str; 4] = ["read", "bash", "edit", "write"];

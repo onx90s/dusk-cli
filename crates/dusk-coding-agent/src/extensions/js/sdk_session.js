@@ -4,7 +4,7 @@ import { hostRuntime } from "./sdk_resources.js";
 import { SessionManager, SettingsManager } from "./sdk_storage.js";
 
 function unsupported(member) {
-	throw Object.assign(new Error(`${member} is not supported in pi-rust`), { code: "ERR_PI_UNSUPPORTED" });
+	throw Object.assign(new Error(`${member} is not supported in Dusk CLI`), { code: "ERR_PI_UNSUPPORTED" });
 }
 
 function checkOptions(options, supported, prefix) {

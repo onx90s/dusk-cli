@@ -193,7 +193,7 @@ pub(crate) fn package_json(env: &[(&str, &str)]) -> String {
         vars[*name] = json!(value);
     }
     json!({"name": "native-fixture", "pi": {"native": [{
-        "command": env!("CARGO_BIN_EXE_pi"),
+        "command": env!("CARGO_BIN_EXE_dusk"),
         "args": [fixture.display().to_string()],
         "env": vars,
     }]}})

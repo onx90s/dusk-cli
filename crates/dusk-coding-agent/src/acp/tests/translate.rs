@@ -206,7 +206,7 @@ fn auth_methods_carry_terminal_auth_metadata_when_supported() {
     assert_eq!(method["args"], json!(["--terminal-login"]));
     assert_eq!(
         method["_meta"]["terminal-auth"],
-        json!({"command": "/usr/bin/pi", "args": ["--terminal-login"], "label": "Launch pi"})
+        json!({"command": "/usr/bin/pi", "args": ["--terminal-login"], "label": "Launch Dusk"})
     );
     let without = auth_methods_json(false, &launch);
     assert!(without[0].get("_meta").is_none());

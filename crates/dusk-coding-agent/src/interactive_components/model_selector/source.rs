@@ -94,7 +94,13 @@ pub fn distinct_model_name(id: &str, name: &str) -> Option<String> {
 pub fn model_selector_search_text(model: &Model) -> String {
     let name = if model.name.is_empty() { String::new() } else { format!(" {}", model.name) };
     let (id, provider) = (&model.id, &model.provider);
-    format!("{provider} {provider}/{id} {provider} {id}{name}")
+    let free = if opencode_go_free(model) { " free" } else { "" };
+    format!("{provider} {provider}/{id} {provider} {id}{name}{free}")
+}
+
+pub(super) fn opencode_go_free(model: &Model) -> bool {
+    model.provider == pi_ai::model_lists::OPENCODE_GO_PROVIDER
+        && model.compat.as_ref().and_then(|compat| compat["opencodeGoFree"].as_bool()) == Some(true)
 }
 
 /// Upstream `getModelSearchText`: the bare id first, for selectors that rank ids.

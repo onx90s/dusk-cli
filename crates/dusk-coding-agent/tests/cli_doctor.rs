@@ -1,4 +1,4 @@
-//! `pi doctor` through the binary, with a temporary agent directory and a `PATH` the test builds:
+//! `dusk doctor` through the binary, with a temporary agent directory and a `PATH` the test builds:
 //! a healthy setup as JSON, and on Unix a fake `pi` earlier on `PATH` with broken files.
 
 use crate::cli_support;
@@ -11,12 +11,12 @@ use cli_support::{isolate, setup};
 use serde_json::{Value, json};
 
 fn bin_dir() -> PathBuf {
-    Path::new(env!("CARGO_BIN_EXE_pi")).parent().unwrap().to_path_buf()
+    Path::new(env!("CARGO_BIN_EXE_dusk")).parent().unwrap().to_path_buf()
 }
 
-/// `pi doctor` with `path` as `PATH` and a terminal that supports Kitty images.
+/// `dusk doctor` with `path` as `PATH` and a terminal that supports Kitty images.
 fn doctor(root: &Path, path: OsString, args: &[&str]) -> Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_pi"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_dusk"));
     isolate(&mut command, root)
         .arg("doctor")
         .args(args)
@@ -86,7 +86,7 @@ fn doctor_warns_when_a_moved_feature_extension_is_missing() {
     let warnings: Vec<&str> = report["warnings"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
     let moved: Vec<&&str> = warnings.iter().filter(|warning| warning.contains("marketplace:")).collect();
     assert_eq!(moved.len(), 1, "{warnings:?}");
-    assert!(moved[0].contains("`statusLine` is set") && moved[0].contains("`pi install marketplace:statusline`"));
+    assert!(moved[0].contains("`statusLine` is set") && moved[0].contains("`dusk install marketplace:statusline`"));
 }
 
 #[cfg(unix)]
@@ -106,7 +106,7 @@ fn doctor_reports_a_pi_earlier_on_path_and_broken_files_without_secrets() {
     };
     let fake = root.path().join("fake-bin");
     std::fs::create_dir_all(&fake).unwrap();
-    executable(&fake.join("pi"));
+    executable(&fake.join("dusk"));
     let server = root.path().join("server.sh");
     executable(&server);
     let mcp = json!({"mcpServers": {
@@ -121,9 +121,9 @@ fn doctor_reports_a_pi_earlier_on_path_and_broken_files_without_secrets() {
     let output = doctor(root.path(), path.clone(), &[]);
     let stdout = text(&output.stdout);
     assert_eq!(output.status.code(), Some(1), "stdout: {stdout}\nstderr: {}", text(&output.stderr));
-    assert!(stdout.contains(&fake.join("pi").display().to_string()), "{stdout}");
-    assert!(stdout.contains(&bin_dir().join("pi").display().to_string()), "{stdout}");
-    assert!(stdout.contains("Another pi comes first on PATH"), "{stdout}");
+    assert!(stdout.contains(&fake.join("dusk").display().to_string()), "{stdout}");
+    assert!(stdout.contains(&bin_dir().join("dusk").display().to_string()), "{stdout}");
+    assert!(stdout.contains("Another dusk comes first on PATH"), "{stdout}");
     assert!(stdout.contains("Invalid settings file"), "{stdout}");
     assert!(stdout.contains("MCP server \"gone\": command \"no-such-mcp-server\" not found"), "{stdout}");
     assert!(!stdout.contains("also-missing\" not found"), "a disabled server is not a problem: {stdout}");
@@ -137,7 +137,7 @@ fn doctor_reports_a_pi_earlier_on_path_and_broken_files_without_secrets() {
     assert_eq!(json_output.status.code(), Some(1));
     let report: Value = serde_json::from_slice(&json_output.stdout).unwrap();
     assert_eq!((report["ok"].clone(), report["path"]["shadowed"].clone()), (json!(false), json!(true)));
-    assert_eq!(report["path"]["found"][0], json!(fake.join("pi").display().to_string()));
+    assert_eq!(report["path"]["found"][0], json!(fake.join("dusk").display().to_string()));
     assert_eq!(report["problems"].as_array().map(Vec::len), Some(3), "{report:#}");
     let servers = report["mcp"]["servers"].as_array().unwrap();
     let local = servers.iter().find(|server| server["name"] == "local").unwrap();

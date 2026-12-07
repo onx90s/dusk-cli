@@ -39,6 +39,9 @@ pub use pi_agent::combine_usage;
 /// Usage an entry adds to session totals, with its breakdown key: assistant messages and
 /// `usage` entries by `provider/model`, tool results and summaries under `Tools/summaries`.
 pub fn entry_usage(entry: &Entry) -> Option<(String, &Usage)> {
+    if entry.is_unbilled_tool_result() {
+        return None;
+    }
     match entry.data() {
         EntryData::Message(Message::Assistant(assistant)) => {
             let model = assistant.response_model.as_deref().unwrap_or(&assistant.model);

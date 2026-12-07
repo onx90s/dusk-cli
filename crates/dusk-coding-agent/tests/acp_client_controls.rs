@@ -1,6 +1,6 @@
 //! Initial ACP discovery, mapped thinking, permission selectors, and cleanup through a real pi session.
 
-#[path = "../../pi-ai/tests/support/fake_acp_agent.rs"]
+#[path = "../../dusk-ai/tests/support/fake_acp_agent.rs"]
 mod fake_agent;
 #[path = "offline_guard/mod.rs"]
 mod offline_guard;
@@ -91,5 +91,5 @@ async fn discovery_and_controls_work_before_the_first_prompt() {
     session.shutdown().await;
     assert!(acp::session_info("controls-acp", &id).is_none());
     let error = acp::open_session("controls-acp", &id).await.unwrap_err();
-    assert!(error.contains("not a live pi session"), "{error}");
+    assert!(error.contains("not a live Dusk session"), "{error}");
 }

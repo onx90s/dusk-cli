@@ -12,7 +12,7 @@ use crate::cli_support::{isolated_env, mock_server, setup, text_body};
 
 fn client(root: &Path, args: &[&str]) -> RpcClient {
     RpcClient::new(RpcClientOptions {
-        program: env!("CARGO_BIN_EXE_pi").into(),
+        program: env!("CARGO_BIN_EXE_dusk").into(),
         cwd: Some(root.join("work")),
         // Offline, so the background catalog refresh of RPC mode sends nothing.
         env: isolated_env(root),

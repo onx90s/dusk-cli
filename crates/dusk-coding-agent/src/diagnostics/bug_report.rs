@@ -17,7 +17,7 @@ use crate::session::Entry;
 pub const BUG_REPORT_CUSTOM_ENTRY_TYPE: &str = "pi.bug-report";
 const BUG_REPORT_SCHEMA_VERSION: u32 = 1;
 
-pub const BUG_REPORT_DISCLAIMER: &str = "If you do not choose Open GitHub Issue, this report goes only to the pi-rust developer. The report contains your pi version, your operating system, and the current model and provider configuration (without API keys). It also contains the loaded extensions, the settings, and the provider error diagnostics from this session.";
+pub const BUG_REPORT_DISCLAIMER: &str = "If you do not choose Open GitHub Issue, this report goes only to the Dusk CLI developer. The report contains your Dusk CLI version, your operating system, and the current model and provider configuration (without API keys). It also contains the loaded extensions, the settings, and the provider error diagnostics from this session.";
 pub const BUG_REPORT_TRANSCRIPT_NOTE: &str = "The transcript contains your messages, model output, tool calls and their results, including file contents and command output read during this session.";
 
 fn node_platform() -> &'static str {

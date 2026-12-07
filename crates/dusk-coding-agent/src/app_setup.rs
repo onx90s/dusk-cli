@@ -10,7 +10,7 @@ use pi_ai::{Model, ModelRegistry, ThinkingLevel};
 use crate::model_resolver::{ModelCatalog, ScopedModel, resolve_cli_model, resolve_model_scope};
 use crate::settings::SettingsManager;
 
-const DOCS_URL: &str = "https://github.com/yannelli/pi-rust";
+const DOCS_URL: &str = "https://github.com/yannelli/dusk-cli";
 
 pub fn provider_login_help() -> String {
     format!("Use /login to log into a provider via OAuth or API key. See:\n  {DOCS_URL}#providers\n  {DOCS_URL}#models")

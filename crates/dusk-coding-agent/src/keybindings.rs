@@ -66,6 +66,7 @@ pub fn app_keybindings_for(platform: &str, windows: bool) -> KeybindingDefinitio
         ("app.message.dequeue", def(&[pick("alt+q", "alt+up")], "Restore queued messages")),
         ("app.message.sendNow", def(&[pick("alt+s", "alt+down")], "Send queued follow-ups now")),
         ("app.message.interrupt", def(&["ctrl+enter"], "Interrupt and send now")),
+        ("app.swarm.board", def(&[pick("ctrl+alt+s", "alt+s")], "Open the swarm board")),
         (
             "app.clipboard.pasteImage",
             def(&[pick("alt+v", "ctrl+v")], "Paste files on macOS, images, or text from clipboard"),
@@ -81,8 +82,8 @@ pub fn app_keybindings_for(platform: &str, windows: bool) -> KeybindingDefinitio
         ("app.session.togglePath", def(&["ctrl+p"], "Toggle session path display")),
         ("app.session.toggleSort", def(&["ctrl+s"], "Toggle session sort mode")),
         ("app.session.rename", def(&["ctrl+r"], "Rename session")),
-        ("app.session.delete", def(&["ctrl+d"], "Delete session")),
-        ("app.session.deleteNoninvasive", def(&["ctrl+backspace"], "Delete session when query is empty")),
+        ("app.session.delete", def(&["ctrl+backspace", "ctrl+d"], "Delete selected session")),
+        ("app.session.deleteNoninvasive", def(&[], "Delete session only when query is empty")),
         ("app.models.save", def(&["ctrl+s"], "Save model selection")),
         ("app.models.enableAll", def(&["ctrl+a"], "Enable all models")),
         ("app.models.clearAll", def(&["ctrl+x"], "Clear all models")),
@@ -126,6 +127,11 @@ pub fn keybindings_for(platform: &str, windows: bool) -> KeybindingDefinitions {
     set_keys("tui.altScreen.previousPrompt", previous);
     set_keys("tui.altScreen.nextPrompt", next);
     set_keys("tui.altScreen.search", search);
+    if cfg!(feature = "onx-native") {
+        set_keys("tui.editor.deleteWordBackward", &["ctrl+backspace", "ctrl+w", "alt+backspace"]);
+        set_keys("tui.editor.deleteWordForward", &["ctrl+delete", "alt+d", "alt+delete"]);
+        definitions.insert("app.editor.selectAll", def(&["ctrl+a"], "Select all editor text"));
+    }
     definitions.extend(app_keybindings_for(platform, windows));
     definitions
 }

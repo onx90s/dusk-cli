@@ -26,6 +26,7 @@ pub mod keys {
     pub const TAB: &str = "\t";
     pub const SHIFT_TAB: &str = "\x1b[Z";
     pub const BACKSPACE: &str = "\x7f";
+    pub const DELETE: &str = "\x1b[3~";
     pub const SPACE: &str = " ";
     pub const PAGE_UP: &str = "\x1b[5~";
     pub const PAGE_DOWN: &str = "\x1b[6~";

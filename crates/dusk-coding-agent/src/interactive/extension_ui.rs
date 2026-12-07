@@ -138,6 +138,30 @@ impl TuiExtensionUi {
         Self { bridge: Arc::downgrade(bridge), mirror }
     }
 
+    pub(super) async fn confirm_tool_call(
+        &self,
+        name: &str,
+        args: &Value,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> bool {
+        let title = format!("Run {name}?");
+        let args = args.clone();
+        let choice = self
+            .ask(None, cancel.is_cancelled(), move |mode| {
+                let summary = super::renderers::format_tool_call_with_args("", &args, false);
+                let blocked = (BlockedKind::Permission, title.clone());
+                mode.ask_choice_within(
+                    &format!("{title}\n{summary}"),
+                    vec!["Skip".into(), "Run once".into()],
+                    blocked,
+                    None,
+                    Some(cancel),
+                )
+            })
+            .await;
+        choice.as_deref() == Some("Run once")
+    }
+
     /// Run `f` on the UI thread; nothing happens once the mode is gone.
     fn run(&self, f: impl FnOnce(&Rc<InteractiveMode>) + Send + 'static) {
         if let Some(bridge) = self.bridge.upgrade() {

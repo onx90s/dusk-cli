@@ -326,7 +326,7 @@ async fn coding_agent_utilities_run_upstream_code_and_host_operations() {
             "    ...\n  4 l4\n- 5 l5\n+ 5 X\n  6 l6\n    ...",
             "--- f.txt\n+++ f.txt\n@@ -5,1 +5,1 @@\n-l5\n+X\n",
             15,
-            "ERR_PI_UNSUPPORTED: generateDiffString with a negative or fractional contextLines is not supported in pi-rust"
+            "ERR_PI_UNSUPPORTED: generateDiffString with a negative or fractional contextLines is not supported in Dusk CLI"
         ])
     );
     assert_eq!(data["mime"], "image/png");
@@ -349,7 +349,7 @@ async fn coding_agent_utilities_run_upstream_code_and_host_operations() {
             "toolError": "--tools: tool names cannot be mixed with +name or -name entries",
         })
     );
-    assert_eq!(data["unsupported"], json!(["ERR_PI_UNSUPPORTED: AgentSession is not supported in pi-rust"]));
+    assert_eq!(data["unsupported"], json!(["ERR_PI_UNSUPPORTED: AgentSession is not supported in Dusk CLI"]));
     assert_eq!(data["wrapped"], json!(["echo", "t1:2:ctx-t1"]));
     assert_eq!(data["rendered"], true);
     assert_eq!(data["credentialError"], "Credential login committed for p, but local synchronization failed");

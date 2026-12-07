@@ -3,9 +3,13 @@
 
 use std::collections::VecDeque;
 use std::hash::{DefaultHasher, Hasher};
-use std::io::{ErrorKind, Read};
+use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
+
+use flate2::Compression;
+use flate2::read::DeflateDecoder;
+use flate2::write::DeflateEncoder;
 
 use super::{AgentSession, lock};
 use crate::tools::{FileChangeRecorder, PriorContent, SharedFileChangeRecorder, too_large_reason};
@@ -14,6 +18,10 @@ use crate::tools::{FileChangeRecorder, PriorContent, SharedFileChangeRecorder, t
 pub const MAX_UNDO_PROMPTS: usize = 20;
 /// Files larger than this before a change are not kept.
 pub const MAX_CHECKPOINT_FILE_BYTES: u64 = 4 * 1024 * 1024;
+/// Global cap on compressed checkpoint payload bytes retained in memory per session.
+pub const MAX_TOTAL_CHECKPOINT_BYTES: usize = 8 * 1024 * 1024;
+/// Prior payloads larger than this are deflate-compressed when it reduces their footprint.
+const COMPRESS_THRESHOLD_BYTES: usize = 512;
 
 /// Length and hash of the bytes a tool wrote, to notice later changes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,6 +52,25 @@ impl Fingerprint {
     }
 }
 
+/// Enough metadata to read a source snapshot without retaining undo data or holding the lock.
+pub(super) struct CheckpointSource {
+    path: PathBuf,
+    written: Option<Fingerprint>,
+}
+
+impl CheckpointSource {
+    pub(super) fn read(&self) -> Option<String> {
+        let expected = self.written?;
+        let limit = dusk_memory::MAX_SOURCE_BYTES as u64;
+        if expected.len > limit || !std::fs::symlink_metadata(&self.path).ok()?.is_file() {
+            return None;
+        }
+        let mut text = String::new();
+        std::fs::File::open(&self.path).ok()?.take(limit + 1).read_to_string(&mut text).ok()?;
+        (Fingerprint::of(text.as_bytes()) == expected).then_some(text)
+    }
+}
+
 /// What a change left in a file.
 #[derive(Clone, Copy, Debug)]
 pub enum Written<'a> {
@@ -53,10 +80,61 @@ pub enum Written<'a> {
     Deleted,
 }
 
+enum StoredPrior {
+    Missing,
+    Raw(Vec<u8>),
+    Compressed { data: Vec<u8>, raw_len: usize },
+    NotRestorable(String),
+}
+
+impl StoredPrior {
+    fn from_prior(prior: PriorContent) -> Self {
+        match prior {
+            PriorContent::Missing => Self::Missing,
+            PriorContent::NotRestorable(reason) => Self::NotRestorable(reason),
+            PriorContent::Bytes(bytes) => {
+                if bytes.len() > COMPRESS_THRESHOLD_BYTES {
+                    let mut encoder = DeflateEncoder::new(Vec::new(), Compression::fast());
+                    if encoder.write_all(&bytes).is_ok()
+                        && let Ok(mut compressed) = encoder.finish()
+                        && compressed.len() < bytes.len()
+                    {
+                        compressed.shrink_to_fit();
+                        return Self::Compressed { data: compressed, raw_len: bytes.len() };
+                    }
+                }
+                Self::Raw(bytes)
+            }
+        }
+    }
+
+    fn into_prior(self) -> Result<PriorContent, String> {
+        match self {
+            Self::Missing => Ok(PriorContent::Missing),
+            Self::NotRestorable(reason) => Ok(PriorContent::NotRestorable(reason)),
+            Self::Raw(bytes) => Ok(PriorContent::Bytes(bytes)),
+            Self::Compressed { data, raw_len } => {
+                let mut decoder = DeflateDecoder::new(data.as_slice());
+                let mut out = Vec::with_capacity(raw_len);
+                decoder.read_to_end(&mut out).map_err(|error| error.to_string())?;
+                Ok(PriorContent::Bytes(out))
+            }
+        }
+    }
+
+    fn stored_bytes(&self) -> usize {
+        match self {
+            Self::Raw(bytes) => bytes.len(),
+            Self::Compressed { data, .. } => data.len(),
+            Self::Missing | Self::NotRestorable(_) => 0,
+        }
+    }
+}
+
 struct FileCheckpoint {
     key: PathBuf,
     path: PathBuf,
-    prior: PriorContent,
+    prior: StoredPrior,
     /// `None` when the change deleted the file.
     written: Option<Fingerprint>,
     /// Found by a workspace scan; the agent did not report the change.
@@ -75,6 +153,7 @@ pub struct UndoCandidate {
 struct PromptChanges {
     prompt: u64,
     files: Vec<FileCheckpoint>,
+    stored_bytes: usize,
 }
 
 #[derive(Default)]
@@ -82,6 +161,7 @@ struct Inner {
     session_id: String,
     prompt: u64,
     groups: VecDeque<PromptChanges>,
+    total_bytes: usize,
 }
 
 /// Why `/undo` left a file as it is.
@@ -112,6 +192,7 @@ pub struct FileCheckpoints {
     inner: Mutex<Inner>,
     max_prompts: usize,
     max_file_bytes: u64,
+    max_total_bytes: usize,
 }
 
 impl Default for FileCheckpoints {
@@ -122,11 +203,29 @@ impl Default for FileCheckpoints {
 
 impl FileCheckpoints {
     pub fn new(max_prompts: usize, max_file_bytes: u64) -> Self {
-        Self { inner: Mutex::default(), max_prompts: max_prompts.max(1), max_file_bytes }
+        Self {
+            inner: Mutex::default(),
+            max_prompts: max_prompts.max(1),
+            max_file_bytes,
+            max_total_bytes: MAX_TOTAL_CHECKPOINT_BYTES,
+        }
+    }
+
+    /// Override the global in-memory byte budget for retained checkpoints.
+    #[cfg(test)]
+    pub fn with_max_total_bytes(mut self, max_total_bytes: usize) -> Self {
+        self.max_total_bytes = max_total_bytes;
+        self
     }
 
     pub fn max_file_bytes(&self) -> u64 {
         self.max_file_bytes
+    }
+
+    /// Compressed payload bytes currently retained for `session_id`.
+    #[cfg(test)]
+    pub fn stored_bytes(&self, session_id: &str) -> usize {
+        self.for_session(session_id).total_bytes
     }
 
     /// The state of `session_id`; checkpoints of another session are dropped.
@@ -134,6 +233,8 @@ impl FileCheckpoints {
         let mut inner = lock(&self.inner);
         if inner.session_id != session_id {
             inner.groups.clear();
+            inner.groups.shrink_to_fit();
+            inner.total_bytes = 0;
             inner.session_id = session_id.to_string();
         }
         inner
@@ -179,16 +280,12 @@ impl FileCheckpoints {
         let mut inner = self.for_session(session_id);
         let prompt = inner.prompt;
         if inner.groups.back().is_none_or(|group| group.prompt != prompt) {
-            inner.groups.push_back(PromptChanges { prompt, files: Vec::new() });
+            inner.groups.push_back(PromptChanges { prompt, files: Vec::new(), stored_bytes: 0 });
             while inner.groups.len() > self.max_prompts {
-                inner.groups.pop_front();
+                if let Some(evicted) = inner.groups.pop_front() {
+                    inner.total_bytes = inner.total_bytes.saturating_sub(evicted.stored_bytes);
+                }
             }
-        }
-        let Some(group) = inner.groups.back_mut() else { return };
-        if let Some(file) = group.files.iter_mut().find(|file| file.key == key) {
-            file.written = written;
-            file.detected &= detected;
-            return;
         }
         let prior = match prior {
             Some(PriorContent::Bytes(bytes)) if bytes.len() as u64 > self.max_file_bytes => {
@@ -197,7 +294,25 @@ impl FileCheckpoints {
             Some(prior) => prior,
             None => PriorContent::NotRestorable("its earlier content was not captured".into()),
         };
-        group.files.push(FileCheckpoint { key, path: path.to_path_buf(), prior, written, detected });
+        let added_bytes = {
+            let Some(group) = inner.groups.back_mut() else { return };
+            if let Some(file) = group.files.iter_mut().find(|file| file.key == key) {
+                file.written = written;
+                file.detected &= detected;
+                return;
+            }
+            let stored = StoredPrior::from_prior(prior);
+            let bytes = stored.stored_bytes();
+            group.stored_bytes += bytes;
+            group.files.push(FileCheckpoint { key, path: path.to_path_buf(), prior: stored, written, detected });
+            bytes
+        };
+        inner.total_bytes += added_bytes;
+        while inner.groups.len() > 1 && inner.total_bytes > self.max_total_bytes {
+            if let Some(evicted) = inner.groups.pop_front() {
+                inner.total_bytes = inner.total_bytes.saturating_sub(evicted.stored_bytes);
+            }
+        }
     }
 
     /// Prompts of `session_id` whose changes `/undo` can restore.
@@ -212,6 +327,27 @@ impl FileCheckpoints {
         files.map(|file| UndoCandidate { path: file.path.clone(), detected: file.detected }).collect()
     }
 
+    /// Collect bounded path metadata from the current prompt, not the previous undo group.
+    pub(super) fn current_paths(
+        &self,
+        session_id: &str,
+        map: impl Fn(&Path) -> Option<String>,
+    ) -> Vec<(String, CheckpointSource)> {
+        let inner = self.for_session(session_id);
+        inner
+            .groups
+            .back()
+            .filter(|group| group.prompt == inner.prompt)
+            .into_iter()
+            .flat_map(|group| &group.files)
+            .filter(|file| !file.detected)
+            .filter_map(|file| {
+                Some((map(&file.key)?, CheckpointSource { path: file.key.clone(), written: file.written }))
+            })
+            .take(16)
+            .collect()
+    }
+
     /// Restore the files of the newest prompt with changes. `None` when there is none.
     pub fn undo(&self, session_id: &str) -> Option<UndoReport> {
         self.undo_with(session_id, true)
@@ -222,6 +358,10 @@ impl FileCheckpoints {
         let (group, remaining) = {
             let mut inner = self.for_session(session_id);
             let group = inner.groups.pop_back()?;
+            inner.total_bytes = inner.total_bytes.saturating_sub(group.stored_bytes);
+            if inner.groups.is_empty() {
+                inner.groups.shrink_to_fit();
+            }
             (group, inner.groups.len())
         };
         let mut report = UndoReport { remaining, ..UndoReport::default() };
@@ -263,10 +403,11 @@ fn unchanged_since(path: &Path, written: Option<Fingerprint>) -> std::io::Result
 fn restore(file: FileCheckpoint, report: &mut UndoReport) {
     let FileCheckpoint { path, prior, written, .. } = file;
     let was_deleted = written.is_none();
-    let prior = match prior {
-        PriorContent::NotRestorable(reason) => return report.skipped.push((path, UndoSkip::NotRestorable(reason))),
-        PriorContent::Bytes(bytes) => Some(bytes),
-        PriorContent::Missing => None,
+    let prior = match prior.into_prior() {
+        Ok(PriorContent::NotRestorable(reason)) => return report.skipped.push((path, UndoSkip::NotRestorable(reason))),
+        Ok(PriorContent::Bytes(bytes)) => Some(bytes),
+        Ok(PriorContent::Missing) => None,
+        Err(error) => return report.skipped.push((path, UndoSkip::Failed(error))),
     };
     match unchanged_since(&path, written) {
         Ok(true) => {}

@@ -109,11 +109,42 @@ async fn import_of_a_session_whose_folder_is_gone_offers_the_current_folder() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resume_offers_the_current_folder_for_a_missing_stored_cwd() {
+    local(async {
+        let ui = start(Options::default()).await;
+        let previous = ui.session().session_id();
+        let dir = ui.agent_dir.join("sessions");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("missing-cwd.jsonl");
+        let header = json!({
+            "type": "session", "version": 3, "id": "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
+            "timestamp": "2026-01-02T03:04:05.678Z", "cwd": ui.cwd().join("gone")
+        });
+        std::fs::write(&path, format!("{header}\n")).unwrap();
+        pi_coding_agent::session::SessionManager::open(&path)
+            .unwrap()
+            .append_session_info("Missing folder fixture")
+            .unwrap();
+        ui.submit("/resume").await;
+        ui.wait_for("Resume Session").await;
+        ui.send("\t").await;
+        ui.wait_for("Missing folder fixture").await;
+        ui.send("\r").await;
+        ui.wait_for("Session cwd not found").await;
+        ui.send("\r").await;
+        ui.wait_for("Resumed session in current cwd").await;
+        assert_ne!(ui.session().session_id(), previous);
+        assert_eq!(ui.session().cwd(), ui.cwd());
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn model_command_refreshes_catalogs_before_the_selector() {
     local(async {
         let ui = start(Options::default()).await;
         ui.submit("/model no-such-model").await;
-        ui.wait_for("Only showing models from configured providers").await;
+        ui.wait_for("No matching models").await;
         let refreshed = |ui: &crate::interactive::harness::Ui| ui.screen().contains("Model catalogs refreshed.");
         ui.wait_until("selector refresh", refreshed).await;
         ui.send("\x1b").await;

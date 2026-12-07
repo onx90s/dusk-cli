@@ -77,7 +77,18 @@ async fn logs_in_with_an_api_key_and_logs_out() {
     let options = runtime.find_login_providers("LOCAL").await;
     assert_eq!(options.len(), 1);
     assert_eq!((options[0].auth_type, options[0].type_label()), (AuthType::ApiKey, "API key"));
-    assert!(runtime.login_providers(Some(AuthType::OAuth)).await.iter().any(|option| option.id == "anthropic"));
+    let subscriptions = runtime.login_providers(Some(AuthType::OAuth)).await;
+    for provider in ["anthropic", "openai-codex", "google-antigravity"] {
+        assert!(subscriptions.iter().any(|option| option.id == provider), "{provider}");
+    }
+    let opencode_go = runtime.find_login_providers("opencode-go").await;
+    assert_eq!(opencode_go.len(), 1);
+    assert_eq!(opencode_go[0].auth_type, AuthType::ApiKey);
+    let api_key_providers = runtime.login_providers(Some(AuthType::ApiKey)).await;
+    for provider in ["opencode-go", "anthropic", "google"] {
+        assert!(api_key_providers.iter().any(|option| option.id == provider), "{provider}");
+    }
+    assert_eq!(api_key_providers.iter().any(|option| option.id == "openai"), !cfg!(feature = "onx-native"));
 
     let answers = interaction("  sk-entered  ");
     let credential =
@@ -149,4 +160,98 @@ async fn providers_configured_outside_pi_are_ambient_login_options() {
     assert!(local.iter().all(|option| !option.ambient));
     runtime.register_provider_auth("outside-cloud", None);
     assert!(runtime.find_login_providers("outside-cloud").await.is_empty());
+}
+
+#[cfg(feature = "onx-native")]
+#[tokio::test]
+async fn codex_models_remain_available_after_a_new_runtime_loads_the_login() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut options = ModelRuntimeOptions::for_agent_dir(dir.path());
+    options.oauth =
+        Some(Arc::new(|id: &str| (id == "openai-codex").then(|| Arc::new(FakeOAuth) as Arc<dyn OAuthAuth>)));
+    options.credential_env = crate::offline_guard::credential_free_env();
+    let runtime = ModelRuntime::create(options.clone()).await;
+    let providers = &["opencode-go", "openai", "openai-codex"];
+    runtime.restrict_to_providers(providers).await;
+    assert!(!runtime.available_models().iter().any(|model| model.provider == "openai-codex"));
+    runtime
+        .login("openai-codex", AuthType::OAuth, &interaction(""), &LoginOptions::default(), CancellationToken::new())
+        .await
+        .unwrap();
+    assert!(
+        runtime
+            .available_models()
+            .iter()
+            .any(|model| model.provider == "openai-codex" && model.api == "openai-codex-responses")
+    );
+    drop(runtime);
+
+    let restored = ModelRuntime::create(options).await;
+    restored.restrict_to_providers(providers).await;
+    restored.refresh_catalogs(false, None, false).await;
+    assert_eq!(restored.api_key_for("openai-codex").await.as_deref(), Some("a"));
+    assert!(restored.available_models().iter().any(|model| model.provider == "openai-codex"));
+}
+
+#[tokio::test]
+async fn auth_stream_rotates_a_rejected_openai_oauth_token_once() {
+    use pi_ai::providers::faux::{FauxProvider, FauxResponse};
+    use pi_ai::{ApiProvider, Context, StopReason, StreamOptions, error_stream};
+
+    struct RotatingOAuth;
+    #[async_trait]
+    impl OAuthAuth for RotatingOAuth {
+        fn name(&self) -> &str {
+            "Local OpenAI OAuth"
+        }
+        async fn login(
+            &self,
+            interaction: &dyn AuthInteraction,
+            options: &LoginOptions,
+            cancel: CancellationToken,
+        ) -> AuthResult<OAuthCredential> {
+            FakeOAuth.login(interaction, options, cancel).await
+        }
+        async fn refresh(&self, credential: &OAuthCredential, _: CancellationToken) -> AuthResult<OAuthCredential> {
+            Ok(OAuthCredential { access: "rotated".into(), ..credential.clone() })
+        }
+        fn to_auth(&self, credential: &OAuthCredential) -> ModelAuth {
+            FakeOAuth.to_auth(credential)
+        }
+    }
+
+    let provider_id = if cfg!(feature = "onx-native") { "openai-codex" } else { "openai" };
+    let dir = tempfile::tempdir().unwrap();
+    let mut options = ModelRuntimeOptions::for_agent_dir(dir.path());
+    options.oauth =
+        Some(Arc::new(move |id: &str| (id == provider_id).then(|| Arc::new(RotatingOAuth) as Arc<dyn OAuthAuth>)));
+    options.credential_env = crate::offline_guard::credential_free_env();
+    let runtime = Arc::new(ModelRuntime::create(options).await);
+    runtime
+        .login(provider_id, AuthType::OAuth, &interaction(""), &LoginOptions::default(), CancellationToken::new())
+        .await
+        .unwrap();
+    let model = runtime.all_models().into_iter().find(|model| model.provider == provider_id).unwrap();
+    let provider = FauxProvider::new([FauxResponse::text("Authenticated response")]);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let record = seen.clone();
+    let inner: pi_agent::StreamFn = Arc::new(move |model, context, options| {
+        let token = options.api_key.as_deref().unwrap_or_default();
+        record.lock().unwrap().push(token.to_owned());
+        if token == "rotated" {
+            provider.stream(model, context, options)
+        } else {
+            error_stream(model, StopReason::Error, "Provider HTTP 401: Invalid credential")
+        }
+    });
+    let stream = pi_coding_agent::agent_session::auth::auth_stream_fn(
+        runtime.clone(),
+        Arc::new(pi_coding_agent::settings::SettingsManager::in_memory(serde_json::json!({}))),
+        Some(inner),
+        Default::default(),
+    );
+    let answer = stream(&model, &Context::default(), StreamOptions::default()).result(&model).await;
+    assert_eq!(answer.text(), "Authenticated response");
+    assert_eq!(*seen.lock().unwrap(), ["a", "rotated"]);
+    assert_eq!(runtime.api_key_for(provider_id).await.as_deref(), Some("rotated"));
 }

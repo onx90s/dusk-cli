@@ -130,6 +130,23 @@ fn loads_context_files_unless_disabled() {
 }
 
 #[test]
+fn caps_a_huge_append_system_prompt_and_warns() {
+    let d = dirs();
+    let append = d.agent.join("APPEND_SYSTEM.md");
+    let body = "x".repeat(crate::resources::loader::MAX_PROMPT_FILE_BYTES + 4096);
+    write(&append, &body);
+    let loader = load(options(&d));
+    let resources = loader.resources();
+    let text = resources.append_system_prompt.join("");
+    assert!(text.len() <= crate::resources::loader::MAX_PROMPT_FILE_BYTES, "{}", text.len());
+    assert!(
+        resources.prompt_diagnostics.iter().any(|diagnostic| diagnostic.message.contains("only the first")),
+        "{:?}",
+        resources.prompt_diagnostics
+    );
+}
+
+#[test]
 fn discovers_system_prompt_files_and_sources() {
     let d = dirs();
     let project_system = d.cwd.join(".pi/SYSTEM.md");
@@ -278,17 +295,22 @@ fn collects_extension_paths_with_source_info() {
     let loader = load(options.clone());
     let resources = loader.resources();
     let paths: Vec<String> = resources.extensions.iter().map(|e| e.path.display().to_string()).collect();
-    let expected = [
-        cli_file.display().to_string(),
-        "builtin:mcp".into(),
-        d.cwd.join(".pi").join("extensions").join("project").join("index.js").display().to_string(),
-        d.agent.join("extensions").join("user.ts").display().to_string(),
-    ];
-    assert_eq!(paths, expected);
-    assert_eq!(resources.extensions[0].source_info.source, "cli");
-    assert_eq!(resources.extensions[1].source_info.source, "builtin");
-    assert_eq!(resources.extensions[2].source_info.scope, SourceScope::Project);
-    assert_eq!(resources.extensions[3].source_info.source, "auto");
+    if cfg!(feature = "onx-native") {
+        assert_eq!(paths, ["builtin:mcp"]);
+        assert_eq!(resources.extensions[0].source_info.source, "builtin");
+    } else {
+        let expected = [
+            cli_file.display().to_string(),
+            "builtin:mcp".into(),
+            d.cwd.join(".pi").join("extensions").join("project").join("index.js").display().to_string(),
+            d.agent.join("extensions").join("user.ts").display().to_string(),
+        ];
+        assert_eq!(paths, expected);
+        assert_eq!(resources.extensions[0].source_info.source, "cli");
+        assert_eq!(resources.extensions[1].source_info.source, "builtin");
+        assert_eq!(resources.extensions[2].source_info.scope, SourceScope::Project);
+        assert_eq!(resources.extensions[3].source_info.source, "auto");
+    }
     let missing = d.cwd.join("missing.ts");
     assert_eq!(
         resources.extension_diagnostics[0].message,
@@ -296,5 +318,40 @@ fn collects_extension_paths_with_source_info() {
     );
 
     let loader = load(ResourceLoaderOptions { no_extensions: true, ..options });
-    assert_eq!(loader.resources().extensions.len(), 2, "only -e extensions load with --no-extensions");
+    let expected_no_extensions_len = if cfg!(feature = "onx-native") { 1 } else { 2 };
+    assert_eq!(
+        loader.resources().extensions.len(),
+        expected_no_extensions_len,
+        "only -e extensions load with --no-extensions"
+    );
+}
+
+#[test]
+fn refresh_prompt_files_tracks_disk_changes_and_respects_overrides() {
+    let d = dirs();
+    let mut loader = load(options(&d));
+    assert!(!loader.refresh_prompt_files());
+    assert!(loader.resources().append_system_prompt.is_empty());
+
+    let append = d.agent.join("APPEND_SYSTEM.md");
+    write(&append, "Persona v1.");
+    assert!(loader.refresh_prompt_files());
+    assert_eq!(loader.resources().append_system_prompt_text(), "Persona v1.");
+    assert!(!loader.refresh_prompt_files());
+
+    write(&append, "Persona v2.");
+    assert!(loader.refresh_prompt_files());
+    assert_eq!(loader.resources().append_system_prompt_text(), "Persona v2.");
+
+    std::fs::remove_file(&append).unwrap();
+    assert!(loader.refresh_prompt_files());
+    assert!(loader.resources().append_system_prompt.is_empty());
+
+    // Programmatic overrides stay intact until reload().
+    loader.set_append_system_prompt(vec!["Override.".into()], &[]);
+    write(&append, "Disk persona.");
+    assert!(!loader.refresh_prompt_files());
+    assert_eq!(loader.resources().append_system_prompt_text(), "Override.");
+    loader.reload();
+    assert_eq!(loader.resources().append_system_prompt_text(), "Disk persona.");
 }

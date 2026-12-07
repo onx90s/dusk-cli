@@ -1,4 +1,4 @@
-//! `pi doctor` (a pi-rust extension): a short report on the install, `PATH`, config files,
+//! `dusk doctor` (a Dusk CLI extension): a short report on the install, `PATH`, config files,
 //! credentials, MCP servers, and terminal. It only reads files and the environment: no network,
 //! no MCP server starts, and no terminal queries. It exits 1 when it finds a problem.
 
@@ -41,7 +41,7 @@ pub struct DoctorReport {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InstallReport {
-    /// `release` (`pi update --self` replaces it), `cargo`, `homebrew`, or `unknown`.
+    /// `release` (`dusk update --self` replaces it), `cargo`, `homebrew`, or `unknown`.
     pub method: String,
     pub executable: Option<String>,
 }
@@ -49,13 +49,13 @@ pub struct InstallReport {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PathReport {
-    /// Every `pi` on `PATH`, in lookup order.
+    /// Every `dusk` on `PATH`, in lookup order.
     pub found: Vec<String>,
     /// Index of this executable in `found`.
     pub current_index: Option<usize>,
     /// This executable is one of them.
     pub on_path: bool,
-    /// This executable is on `PATH`, but another `pi` comes first.
+    /// This executable is on `PATH`, but another `dusk` comes first.
     pub shadowed: bool,
 }
 
@@ -132,7 +132,7 @@ pub struct TerminalReport {
     pub keyboard_protocol: Option<String>,
 }
 
-/// What `pi doctor` reads; tests replace the executable and `PATH`.
+/// What `dusk doctor` reads; tests replace the executable and `PATH`.
 #[derive(Clone)]
 pub struct DoctorInputs {
     pub cwd: PathBuf,
@@ -263,7 +263,7 @@ Options:
     )
 }
 
-/// Run `pi doctor ...`; `None` when `raw` is another command.
+/// Run `dusk doctor ...`; `None` when `raw` is another command.
 pub async fn run_doctor_command(raw: &[String], inputs: impl FnOnce() -> DoctorInputs) -> Option<CommandOutput> {
     if raw.first().map(String::as_str) != Some("doctor") {
         return None;

@@ -22,20 +22,38 @@ use crate::resources::trust::ProjectTrustStore;
 use crate::settings::DEFAULT_THINKING_LEVEL;
 
 /// The model runtime as a selector source.
-pub(super) struct RuntimeSource(pub Arc<ModelRuntime>);
+struct RuntimeSource {
+    runtime: Arc<ModelRuntime>,
+    scoped: bool,
+}
+
+fn visible_in_picker(provider: &str, _scoped: bool) -> bool {
+    !crate::onx_defaults::is_excluded_provider(provider)
+}
 
 impl ModelSelectorSource for RuntimeSource {
     fn available_models(&self) -> Vec<Model> {
-        self.0.available_models()
+        let mut models = self.runtime.available_models();
+        models.retain(|model| visible_in_picker(&model.provider, self.scoped));
+        models
     }
 
     fn find_model(&self, provider: &str, id: &str) -> Option<Model> {
-        self.0.get_model(provider, id)
+        self.runtime.get_model(provider, id)
     }
 
     fn catalog_error(&self) -> Option<String> {
-        self.0.load_error().map(str::to_string)
+        self.runtime.load_error().map(str::to_string)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn full_native_picker_hides_openai_but_keeps_codex_and_opencode() {
+    assert_eq!(visible_in_picker("openai", false), !crate::onx_defaults::ENABLED);
+    assert_eq!(visible_in_picker("openai", true), !crate::onx_defaults::ENABLED);
+    assert!(visible_in_picker("openai-codex", false));
+    assert!(visible_in_picker("opencode-go", false));
 }
 
 impl InteractiveMode {
@@ -135,12 +153,19 @@ impl InteractiveMode {
     pub(super) fn apply_model(&self, model: Model, persist: bool) {
         let session = self.session();
         self.spawn(move |mode| async move {
-            // Antigravity selects the model first; pi switches only to a model the agent confirmed.
+            let previous = session.model().map(|model| (model.provider, model.id));
+            let mut confirmed = None;
+            // Keep the old selection until Antigravity has accepted the new one.
             if super::acp_session::is_antigravity(&model) {
+                mode.show_status(&format!("Connecting to Antigravity: {}…", model.id));
                 let level = session.switch_thinking_level(&model);
-                if mode.open_antigravity_session(&model, level).await.is_none() {
+                let Some(info) = mode.open_antigravity_session(&model, level).await else { return };
+                if !std::sync::Arc::ptr_eq(&mode.session(), &session)
+                    || session.model().map(|model| (model.provider, model.id)) != previous
+                {
                     return;
                 }
+                confirmed = Some(info);
             }
             let id = format!("{}/{}", model.provider, model.id);
             let short = model.id.clone();
@@ -149,7 +174,11 @@ impl InteractiveMode {
                     mode.update_available_provider_count();
                     mode.update_editor_border_color();
                     mode.show_status(&if persist { format!("Default model: {id}") } else { format!("Model: {short}") });
-                    mode.prepare_acp_session().await;
+                    if let Some(info) = confirmed {
+                        mode.apply_acp_session_info(&info);
+                    } else {
+                        mode.prepare_acp_session().await;
+                    }
                 }
                 Ok(Err(error)) => mode.show_error(&error.to_string()),
                 Err(error) => mode.show_error(&error.to_string()),
@@ -157,14 +186,15 @@ impl InteractiveMode {
         });
     }
 
-    pub(super) fn show_model_selector(&self, search: Option<String>) {
+    pub(super) fn show_model_selector(&self, search: Option<String>, scoped: bool) {
         let session = self.session();
         let settings = session.settings().clone();
         let default_model = match (settings.default_provider(), settings.default_model()) {
             (Some(provider), Some(id)) => Some(DefaultModelReference { provider, id }),
             _ => None,
         };
-        let source: Rc<dyn ModelSelectorSource> = Rc::new(RuntimeSource(session.model_runtime().clone()));
+        let source: Rc<dyn ModelSelectorSource> =
+            Rc::new(RuntimeSource { runtime: session.model_runtime().clone(), scoped });
         let refresh_runtime = session.model_runtime().clone();
         let tui = self.tui();
         let weak = self.weak.clone();
@@ -175,7 +205,7 @@ impl InteractiveMode {
                 &tui,
                 session.model(),
                 source,
-                session.scoped_models(),
+                if scoped { session.scoped_models() } else { Vec::new() },
                 move |model| {
                     done_select();
                     if let Some(mode) = select.upgrade() {
@@ -282,24 +312,5 @@ impl InteractiveMode {
             let list = selector.message_list();
             SelectorSpec::new(component(selector)).with_focus(list)
         }));
-    }
-
-    /// `/clone`: a new session with the current branch.
-    pub(super) fn handle_clone_command(&self) {
-        if self.session().session_manager().leaf_id().is_none() {
-            return self.show_status("Nothing to clone yet");
-        }
-        let runtime = self.runtime.clone();
-        self.spawn(move |mode| async move {
-            match tokio::spawn(async move { runtime.clone_session().await }).await {
-                Ok(Ok(result)) if result.cancelled => mode.request_render(),
-                Ok(Ok(_)) => {
-                    mode.editor.set_text("");
-                    mode.show_status("Cloned to new session");
-                }
-                Ok(Err(error)) => mode.show_error(&error.to_string()),
-                Err(error) => mode.show_error(&error.to_string()),
-            }
-        });
     }
 }

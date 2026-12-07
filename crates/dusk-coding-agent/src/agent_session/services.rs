@@ -189,7 +189,10 @@ pub async fn package_resources(
         return (ResolvedPaths::default(), Vec::new());
     }
     let manager = PackageManager::new(PackageManagerOptions::new(cwd, agent_dir, settings.clone()));
-    let resolved = manager.resolve_package_resources(None).await;
+    let skip_install: crate::packages::MissingSourceHandler =
+        Arc::new(|_| Box::pin(async { crate::packages::MissingSourceAction::Skip }));
+    let on_missing = cfg!(feature = "onx-native").then_some(&skip_install);
+    let resolved = manager.resolve_package_resources(on_missing).await;
     let mut diagnostics: Vec<RuntimeDiagnostic> =
         manager.take_install_failures().iter().map(|failure| RuntimeDiagnostic::warning(failure.warning())).collect();
     match resolved {

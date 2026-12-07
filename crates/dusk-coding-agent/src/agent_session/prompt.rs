@@ -3,9 +3,11 @@
 //! and the system prompt update sent with the next request.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use pi_ai::{ContentBlock, Message, UserContent, UserMessage};
 use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
 
 use super::builtins::NotifyLevel;
 use super::builtins::mcp::set_servers_section;
@@ -134,6 +136,15 @@ impl AgentSession {
     }
 
     pub async fn prompt_with(&self, text: &str, options: PromptOptions) -> anyhow::Result<PromptDisposition> {
+        self.prompt_guarded(text, options, None).await
+    }
+
+    async fn prompt_guarded(
+        &self,
+        text: &str,
+        options: PromptOptions,
+        cancel: Option<&CancellationToken>,
+    ) -> anyhow::Result<PromptDisposition> {
         // A prompt sent while `agent_settled` handlers run starts after them (upstream defers it).
         self.wait_while_settling().await;
         let source = options.source.clone().unwrap_or_else(|| "interactive".into());
@@ -204,7 +215,10 @@ impl AgentSession {
         }
         self.ensure_auth().await?;
         let trigger = RunTrigger::User { prompt: expanded, images: input_images, from_extension };
-        if !self.start_run(trigger, options.abort_epoch, || preflight(PromptDisposition::Started)).await? {
+        if !self
+            .start_run_guarded(trigger, options.abort_epoch, cancel, || preflight(PromptDisposition::Started))
+            .await?
+        {
             preflight(PromptDisposition::Handled);
             return Ok(PromptDisposition::Handled);
         }
@@ -222,24 +236,75 @@ impl AgentSession {
         abort_epoch: Option<u64>,
         on_started: impl FnOnce(),
     ) -> anyhow::Result<bool> {
+        self.start_run_guarded(trigger, abort_epoch, None, on_started).await
+    }
+
+    async fn start_run_guarded(
+        &self,
+        trigger: RunTrigger,
+        abort_epoch: Option<u64>,
+        cancel: Option<&CancellationToken>,
+        on_started: impl FnOnce(),
+    ) -> anyhow::Result<bool> {
         {
             let mut state = lock(&self.state);
-            if abort_epoch.is_some_and(|epoch| epoch != state.abort_epoch) {
+            if cancel.is_some_and(CancellationToken::is_cancelled)
+                || abort_epoch.is_some_and(|epoch| epoch != state.abort_epoch)
+            {
+                return Ok(false);
+            }
+            if state.run_active {
+                if cancel.is_some() {
+                    anyhow::bail!("The session started another turn before receiving the request");
+                }
+                match &trigger {
+                    RunTrigger::Custom(custom) => {
+                        self.agent.steer(custom.clone().into_message());
+                        return Ok(true);
+                    }
+                    RunTrigger::User { prompt, images, from_extension } => {
+                        let message = user_message(prompt, images.clone());
+                        if *from_extension && let Message::User(user) = &message {
+                            state.extension_prompts.push((user.timestamp, prompt.clone()));
+                        }
+                        state.steering.push(prompt.clone());
+                        self.agent.steer(message);
+                        drop(state);
+                        self.emit_queue_update();
+                    }
+                }
                 return Ok(false);
             }
             state.abort_requested = false;
+            state.run_cancel = CancellationToken::new();
             state.run_active = true;
             state.runs_started += 1;
         }
-        self.file_checkpoints.begin_prompt(&self.session_id());
-        self.notify_idle();
-        let messages = self.prepare_run(&trigger).await;
-        // Messages held while the run was starting go before its starting messages, as they would
-        // have while idle. No run exists yet, so they cannot split a tool call from its result.
-        self.flush_pending_bash_messages();
-        self.flush_pending_custom_messages();
-        on_started();
-        self.run_agent_prompt(messages).await.map(|()| true)
+        let work = async {
+            self.file_checkpoints.begin_prompt(&self.session_id());
+            self.notify_idle();
+            let preparation = crate::diagnostics::timings::timer().enabled().then(Instant::now);
+            let messages = self.prepare_run(&trigger).await;
+            // Messages held while the run was starting go before its starting messages, as they would
+            // have while idle. No run exists yet, so they cannot split a tool call from its result.
+            self.flush_pending_bash_messages();
+            self.flush_pending_custom_messages();
+            if let Some(preparation) = preparation {
+                eprintln!("Prompt preparation: {}ms", preparation.elapsed().as_millis());
+            }
+            on_started();
+            self.run_agent_prompt(messages).await.map(|()| true)
+        };
+        let Some(cancel) = cancel else { return work.await };
+        tokio::pin!(work);
+        tokio::select! {
+            biased;
+            result = &mut work => result,
+            () = cancel.cancelled() => {
+                self.request_abort();
+                work.await
+            }
+        }
     }
 
     /// The starting messages of a run: compact first when needed, emit `before_agent_start`,
@@ -247,6 +312,20 @@ impl AgentSession {
     /// by pending `nextTurn` messages (consumed here) and handler messages, with a system patch
     /// first when the prompt changed (upstream `_prepareRun`).
     async fn prepare_run(&self, trigger: &RunTrigger) -> Vec<Message> {
+        #[cfg(feature = "onx-native")]
+        let expanded_trigger;
+        #[cfg(feature = "onx-native")]
+        let trigger = match trigger {
+            RunTrigger::User { prompt, images, from_extension } => {
+                expanded_trigger = RunTrigger::User {
+                    prompt: self.expand_agent_mentions(prompt).await,
+                    images: images.clone(),
+                    from_extension: *from_extension,
+                };
+                &expanded_trigger
+            }
+            custom => custom,
+        };
         let last_assistant = self.with_state(|state| {
             state.messages.iter().rev().find_map(|message| match message {
                 Message::Assistant(assistant) => Some(assistant.clone()),
@@ -263,7 +342,11 @@ impl AgentSession {
             };
             self.check_compaction(&last, entry_id.as_deref(), false, &tool_results).await;
         }
-        let prompt_options = self.turn_prompt_options().await;
+        let user_prompt = match trigger {
+            RunTrigger::User { prompt, .. } => Some(prompt.as_str()),
+            RunTrigger::Custom(_) => None,
+        };
+        let prompt_options = self.turn_prompt_options(user_prompt).await;
         // Before image normalization, so a model chosen by a handler sets the resize profile.
         let (prompt_options, extra) = self.run_before_agent_start(trigger, prompt_options).await;
         let mut messages = match trigger {
@@ -288,10 +371,13 @@ impl AgentSession {
         messages
     }
 
-    /// The prompt options of the next run before `before_agent_start`: MCP servers with `direct` tools are
-    /// ready, `tool_search` is active for deferred context, and the options carry the `mcp_servers` section.
-    pub(crate) async fn turn_prompt_options(&self) -> crate::system_prompt::BuildSystemPromptOptions {
-        let servers_section = self.prepare_mcp_for_prompt().await;
+    /// Prepare the next run's discovery tools and MCP section before `before_agent_start`.
+    pub(crate) async fn turn_prompt_options(
+        &self,
+        prompt: Option<&str>,
+    ) -> crate::system_prompt::BuildSystemPromptOptions {
+        self.refresh_prompt_files();
+        let servers_section = self.prepare_mcp_for_prompt(prompt).await;
         self.ensure_context_discovery();
         let mut prompt_options = self.effective_prompt_options();
         set_servers_section(&mut prompt_options, servers_section);

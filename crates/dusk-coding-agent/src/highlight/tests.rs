@@ -2,9 +2,16 @@
 //! Snapshots show each run as `«themeToken:text»`. Set `PI_UPDATE_SNAPSHOTS=1` to rewrite them.
 
 use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard};
 
 use super::*;
 use crate::theme::{CLI_HIGHLIGHT_CLASSES, HighlightStyle, ThemeColor, highlight_code, init_theme, theme};
+
+static SYNTAX_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+fn syntax_test_lock() -> MutexGuard<'static, ()> {
+    SYNTAX_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 /// The 21 languages upstream registers at startup, with their sample file extension.
 const EAGER_LANGUAGES: &[(&str, &str)] = &[
@@ -80,6 +87,7 @@ fn renders_classes_through_the_theme_and_inherits_parent_formatting() {
 
 #[test]
 fn highlights_code_through_the_grammars() {
+    let _lock = syntax_test_lock();
     let theme = HighlightTheme::new()
         .with("keyword", |text| format!("[keyword:{text}]"))
         .with("number", |text| format!("[number:{text}]"));
@@ -93,6 +101,7 @@ fn highlights_code_through_the_grammars() {
 
 #[test]
 fn colors_each_line_of_python_docstrings_independently() {
+    let _lock = syntax_test_lock();
     let _state = crate::theme::tests::global_state();
     let code = "\"\"\"\nline one\n\nline two\n\"\"\"\nafter";
     let ansi = theme().get_fg_ansi(ThemeColor::SyntaxString);
@@ -111,6 +120,7 @@ fn colors_each_line_of_python_docstrings_independently() {
 
 #[test]
 fn colors_diff_additions_and_deletions() {
+    let _lock = syntax_test_lock();
     let _state = crate::theme::tests::global_state();
     let lines = highlight_code("-old\n+new\n", Some("diff"));
     assert_eq!(lines[0], format!("{}-old\x1b[39m", theme().get_fg_ansi(ThemeColor::ToolDiffRemoved)));
@@ -119,6 +129,7 @@ fn colors_diff_additions_and_deletions() {
 
 #[test]
 fn maps_regexes_decorators_and_tags_like_upstream() {
+    let _lock = syntax_test_lock();
     let _state = crate::theme::tests::global_state();
     let fg = |color| theme().get_fg_ansi(color);
     let regex = &highlight_code("const re = /foo+/gi;", Some("javascript"))[0];
@@ -130,6 +141,7 @@ fn maps_regexes_decorators_and_tags_like_upstream() {
 
 #[test]
 fn unsupported_languages_use_the_code_block_color() {
+    let _lock = syntax_test_lock();
     let _state = crate::theme::tests::global_state();
     init_theme(Some("dark"), false);
     let lines = highlight_code("A --> B\nC", Some("mermaid"));
@@ -140,6 +152,7 @@ fn unsupported_languages_use_the_code_block_color() {
 
 #[test]
 fn snapshot_of_each_eager_language() {
+    let _lock = syntax_test_lock();
     let update = std::env::var("PI_UPDATE_SNAPSHOTS").is_ok_and(|value| value == "1");
     let theme = token_theme();
     let mut failures = Vec::new();
@@ -158,4 +171,39 @@ fn snapshot_of_each_eager_language() {
         }
     }
     assert!(failures.is_empty(), "snapshots differ (PI_UPDATE_SNAPSHOTS=1 rewrites them):\n{}", failures.join("\n"));
+}
+
+#[test]
+fn all_declared_aliases_resolve_in_bundled_syntax_set() {
+    let _lock = syntax_test_lock();
+    let set = languages::syntax_set();
+    let missing: Vec<_> =
+        languages::all_aliases().iter().filter(|(_, name)| set.find_syntax_by_name(name).is_none()).copied().collect();
+    assert!(missing.is_empty(), "aliases missing from bundled two-face syntax set: {missing:?}");
+}
+
+#[test]
+fn syntax_set_evicts_and_reloads_without_loading_on_language_checks() {
+    let _lock = syntax_test_lock();
+    let _state = crate::theme::tests::global_state();
+    let _ = evict_syntax_set();
+    assert!(!languages::is_syntax_set_loaded());
+
+    // Language support checks and unknown-language errors must not load the bundled syntax set.
+    assert!(supports_language("rust"));
+    assert!(!supports_language("mermaid"));
+    assert!(tokenize("x", Some("not-a-language")).is_err());
+    assert!(!languages::is_syntax_set_loaded());
+
+    // Highlighting a real block loads the set on demand.
+    let tokens = tokenize("let x = 1;", Some("rust")).expect("tokenize rust");
+    assert!(!tokens.is_empty());
+    assert!(languages::is_syntax_set_loaded());
+
+    // Eviction drops it cleanly, and a subsequent highlight reloads transparently.
+    assert!(evict_syntax_set());
+    assert!(!languages::is_syntax_set_loaded());
+    let reloaded = tokenize("let x = 1;", Some("rust")).expect("re-tokenize rust");
+    assert_eq!(reloaded, tokens);
+    assert!(languages::is_syntax_set_loaded());
 }

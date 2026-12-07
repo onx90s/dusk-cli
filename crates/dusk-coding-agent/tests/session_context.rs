@@ -223,6 +223,7 @@ fn context_edits_omit_and_replace_only_in_the_projection() {
     assert_eq!(text(projected), "restored");
     assert!(matches!(projected, Message::Assistant(message) if message.usage.total_tokens == 2));
     assert_eq!(text(session.get_entry(&target).unwrap().message().unwrap()), "original");
+    assert_eq!(session.build_session_context(), session.build_session_projection().into_context());
 }
 
 #[test]

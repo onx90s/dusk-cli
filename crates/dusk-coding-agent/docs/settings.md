@@ -2,9 +2,27 @@
 
 Settings load from `<agent dir>/settings.json` (normally `~/.pi/agent/settings.json`). A trusted project's `.pi/settings.json` overrides global values. In a git worktree, see [Git worktrees](#git-worktrees).
 
+## Confirm each action
+
+Turn on **Confirm each action** in `/settings` to review each tool call in the interactive chat. **Run once** approves that call. **Skip** or Esc denies it. Each call in a batch gets its own choice.
+
+The option saves globally as `"confirmEachAction": true` in `settings.json` and applies immediately. It is off by default.
+
+## Clarify project requests
+
+Enable **Clarify project requests** in `/settings` to have the agent confirm its understanding of a new project task in chat. It summarizes the scope, asks about missing details that affect the work, and waits for your confirmation. It can then continue the agreed task across steps.
+
+This conversation preference is independent of **Confirm each action**. It saves globally as `"clarifyProjectRequests": true` in `settings.json` and is off by default.
+
+## Memory
+
+**Memory** in `/settings` is on by default. Set `"nativeMemory": false` in global settings to disable automatic lookup and writes. The previous preference is honored when `nativeMemory` is absent. Existing files are retained.
+
+For persisted CLI sessions, Dusk recalls recent and related activity from other sessions in the same workspace and writes dated work notes below `<agent dir>/memory`. `--no-session` does not read or write persistent memory. Retrieved excerpts go into the active provider request, not directly into the session log. [How the memory works](../../../docs/MEMORIA-NATIVA.md).
+
 ## List overflow
 
-`listOverflow` is a pi-rust setting for selectable TUI lists. Set it in `settings.json`, or open `/settings` and change **List overflow**. Menu changes save globally and apply immediately; a trusted project's override takes precedence.
+`listOverflow` is a Dusk CLI setting for selectable TUI lists. Set it in `settings.json`, or open `/settings` and change **List overflow**. Menu changes save globally and apply immediately; a trusted project's override takes precedence.
 
 ```json
 {
@@ -36,6 +54,6 @@ In a linked git worktree (`git worktree add`), pi reads each project entry from 
 
 - Files: `.pi/settings.json`, `.pi/mcp.json`, `.pi/SYSTEM.md`, and `.pi/APPEND_SYSTEM.md`.
 - Folders: `.pi/skills`, `.pi/prompts`, `.pi/extensions`, and `.pi/themes`. A folder in the worktree replaces the main checkout's folder of the same name.
-- Relative package and resource entries, `pi config` overrides, and project package installs resolve from the folder of the `settings.json` that applies. A change to project settings in a worktree without its own file updates the main checkout's file.
+- Relative package and resource entries, `dusk config` overrides, and project package installs resolve from the folder of the `settings.json` that applies. A change to project settings in a worktree without its own file updates the main checkout's file.
 - A saved trust decision for a folder in the worktree wins. Otherwise the decision for the main checkout (or its closest parent) applies, then the decisions for the parents of the worktree folder.
 - Native extensions read `.pi/ext/<name>.json` with the same fallback.

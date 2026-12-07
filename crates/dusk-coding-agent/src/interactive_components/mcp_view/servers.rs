@@ -253,6 +253,20 @@ fn scope_name(status: &McpServerStatus) -> Option<String> {
     status.entry.scope.map(|scope| scope.to_string())
 }
 
+fn state_icon(status: &McpServerStatus) -> &'static str {
+    if !status.enabled {
+        return "○";
+    }
+    match status.state {
+        Some(ServerState::Connected) => "✓",
+        Some(ServerState::Failed) => "✗",
+        Some(ServerState::NeedsAuth) => "?",
+        Some(ServerState::Connecting) => "◌",
+        Some(ServerState::Disconnected) => "↻",
+        _ => "·",
+    }
+}
+
 /// The servers, the ones that need the user first.
 pub fn servers_menu(servers: &dyn McpServers) -> McpMenu {
     let errors = servers.notices();
@@ -263,7 +277,7 @@ pub fn servers_menu(servers: &dyn McpServers) -> McpMenu {
             None => scope_name(status).unwrap_or_else(|| status.entry.source.clone()),
         };
         let exposure = status.entry.config.exposure().as_str();
-        let description = format!("{} · {exposure} · {place}", describe_state(status, true));
+        let description = format!("{} {} · {exposure} · {place}", state_icon(status), describe_state(status, true));
         item(&status.entry.name, &status.entry.name, Some(&description))
     });
     McpMenu {
@@ -344,7 +358,7 @@ pub fn server_menu(servers: &dyn McpServers, name: &str) -> McpMenu {
     if let Some(path) = &entry.override_path {
         details.push(format!("project override: {path}"));
     }
-    details.push(format!("State: {}", describe_state(&status, false)));
+    details.push(format!("State: {} {}", state_icon(&status), describe_state(&status, false)));
     let connection_error = status.error.clone().filter(|_| status.state != Some(ServerState::Connected));
     let error: Vec<String> = status.message.clone().into_iter().chain(connection_error).collect();
     McpMenu {

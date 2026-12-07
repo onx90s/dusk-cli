@@ -1,7 +1,7 @@
-//! `pi --help` text, following upstream `printHelp`.
+//! `dusk --help` text, following upstream `printHelp`.
 
 use super::table::{CLI_COMMANDS, CLI_OPTIONS};
-use crate::resources::brand::{APP_NAME, CONFIG_DIR_NAME, agent_dir_env_var, session_dir_env_var};
+use crate::resources::brand::{APP_NAME, CONFIG_DIR_NAME, agent_dir_env_var, app_title, session_dir_env_var};
 
 /// An extension flag for the `Extension CLI Flags` section: name, `string` or `boolean`,
 /// description, and the registering extension.
@@ -12,7 +12,7 @@ pub struct HelpFlag {
     pub extension_path: String,
 }
 
-/// `  pi install <source> [-l]     Install ...` lines from the command table.
+/// `  dusk install <source> [-l]     Install ...` lines from the command table.
 fn commands_section() -> String {
     let mut text = String::new();
     for command in CLI_COMMANDS {
@@ -27,7 +27,7 @@ fn commands_section() -> String {
 /// `  --name, -n <name>   Description` lines from the option table.
 fn options_section() -> String {
     let mut text = String::new();
-    for option in CLI_OPTIONS {
+    for option in CLI_OPTIONS.iter().filter(|option| option.available_in_build()) {
         let mut usage = option.long.to_string();
         if let Some(short) = option.short {
             usage.push_str(&format!(", {short}"));
@@ -49,6 +49,14 @@ pub fn help_text() -> String {
 
 /// `--help` with the flags loaded extensions registered.
 pub fn help_text_with_flags(flags: &[HelpFlag]) -> String {
+    let (extension_help, extension_env) = if cfg!(feature = "onx-native") {
+        ("This build loads embedded extensions.", "")
+    } else {
+        (
+            "Extensions can register additional flags (e.g., --plan from plan-mode extension).",
+            "\n  PI_EXTENSION_RUNTIME             - Extension engine: quickjs, node, or auto (overridden by --extension-runtime)\n  PI_NODE_PATH                     - Path of the node binary for the Node extension engine (default: node on PATH)",
+        )
+    };
     let mut extension_flags = String::new();
     if !flags.is_empty() {
         extension_flags.push_str("\nExtension CLI Flags:\n");
@@ -61,7 +69,7 @@ pub fn help_text_with_flags(flags: &[HelpFlag]) -> String {
         }
     }
     format!(
-        "{app} - AI coding assistant with read, bash, edit, write tools
+        "{title} — AI coding assistant with read, bash, edit, write tools
 
 Usage:
   {app} [options] [--] [@files...] [messages...]
@@ -70,7 +78,7 @@ Commands:
 {commands}
 Options:
 {options}
-Extensions can register additional flags (e.g., --plan from plan-mode extension).{extension_flags}
+{extension_help}{extension_flags}
 
 Examples:
   # Print a provider API key for an external client
@@ -140,7 +148,7 @@ Examples:
   {app} --export ~/{config_dir}/agent/sessions/--path--/session.jsonl
   {app} --export session.jsonl output.html
 
-  # Export a session file to Markdown (pi-rust extension)
+  # Export a session file to Markdown
   {app} --export session.jsonl output.md
 
 Environment Variables:
@@ -179,9 +187,7 @@ Environment Variables:
   XIAOMI_TOKEN_PLAN_SGP_API_KEY    - Xiaomi MiMo Token Plan API key (Singapore region)
   {agent_dir_env:<32} - Config directory (default: ~/{config_dir}/agent)
   {session_dir_env:<32} - Session storage directory (overridden by --session-dir)
-  PI_OFFLINE                       - Disable startup network operations when set to 1/true/yes
-  PI_EXTENSION_RUNTIME             - Extension engine: quickjs, node, or auto (overridden by --extension-runtime)
-  PI_NODE_PATH                     - Path of the node binary for the Node extension engine (default: node on PATH)
+  PI_OFFLINE                       - Disable startup network operations when set to 1/true/yes{extension_env}
 
 Built-in Tool Names:
   read       - Read file contents
@@ -191,6 +197,7 @@ Built-in Tool Names:
   grep       - Search file contents (read-only, off by default)
   find       - Find files by glob pattern (read-only, off by default)
   ls         - List directory contents (read-only, off by default)",
+        title = app_title(),
         app = APP_NAME,
         commands = commands_section(),
         options = options_section(),
@@ -207,7 +214,7 @@ mod tests {
     #[test]
     fn help_uses_the_brand_and_lists_every_upstream_example() {
         let text = help_text();
-        assert!(text.starts_with(&format!("{APP_NAME} - AI coding assistant")), "{text}");
+        assert!(text.starts_with(&format!("{} — AI coding assistant", app_title())), "{text}");
         assert!(text.contains(&format!("\n  {APP_NAME} mcp <command>  ")));
         for example in [
             "# Print an OAuth bearer token for an external client (refreshes if expired)",
@@ -225,5 +232,13 @@ mod tests {
         assert!(text.contains(&agent_dir));
         assert!(text.contains(&format!("~/{CONFIG_DIR_NAME}/agent/sessions/--path--/session.jsonl")));
         assert!(text.contains(&session_dir_env_var()));
+    }
+
+    #[test]
+    fn help_and_completion_advertise_only_supported_extension_runtimes() {
+        let available = !cfg!(feature = "onx-native");
+        assert_eq!(help_text().contains("PI_EXTENSION_RUNTIME"), available);
+        assert_eq!(help_text().contains("--extension-runtime"), available);
+        assert_eq!(super::super::table::option_words().contains(&"--extension-runtime"), available);
     }
 }

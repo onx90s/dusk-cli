@@ -31,6 +31,7 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 
 pub struct Options {
     pub responses: Vec<FauxResponse>,
+    pub initial_message: Option<String>,
     pub settings: Value,
     pub tui_mode: TuiMode,
     pub files: Vec<(&'static str, &'static str)>,
@@ -47,6 +48,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             responses: Vec::new(),
+            initial_message: None,
             settings: json!({}),
             tui_mode: TuiMode::Regular,
             files: Vec::new(),
@@ -110,6 +112,7 @@ pub async fn start(options: Options) -> Ui {
         agent_dir: Some(agent_dir.clone()),
         tui_mode: Some(options.tui_mode),
         skip_update_checks: true,
+        initial_message: options.initial_message,
         ..InteractiveOptions::default()
     };
     let mode = InteractiveMode::new(Arc::new(runtime), interactive);
@@ -119,7 +122,7 @@ pub async fn start(options: Options) -> Ui {
     });
     let ui = Ui { _root: root, agent_dir, provider, terminal, mode };
     ui.wait_until("startup", |ui| ui.mode.is_ready()).await;
-    ui.wait_for("tiny").await;
+    ui.wait_until("footer", |ui| ui.screen().contains(&ui.cwd().display().to_string())).await;
     ui
 }
 

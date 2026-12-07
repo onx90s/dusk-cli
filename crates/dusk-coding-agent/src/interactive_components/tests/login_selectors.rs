@@ -2,12 +2,14 @@
 
 use std::time::Duration;
 
-use pi_tui::Component;
+use pi_tui::{Component, TuiMouseButton, TuiMouseEvent, TuiMouseEventType};
 
 use pi_ai::auth::{AuthCheck, AuthType};
 
+use crate::agent_session::login_accounts::LoginAccount;
 use crate::interactive_components::login::{
-    AuthSelectorMode, AuthSelectorProvider, OAuthSelector, RadiusLoginMenu, RadiusOption, radius_shimmer,
+    AuthSelectorMode, AuthSelectorProvider, LoginAccountAction, LoginAccountSelector, OAuthSelector, RadiusLoginMenu,
+    RadiusOption, radius_shimmer,
 };
 use crate::interactive_components::test_support::{Calls, Harness, keys, render_text, setup};
 
@@ -27,6 +29,104 @@ fn render_one(provider: AuthSelectorProvider) -> String {
     let _kb = setup();
     let mut selector = OAuthSelector::new(AuthSelectorMode::Login, vec![provider], |_: &str, _| {}, || {}, None);
     render_text(&mut selector, 120)
+}
+
+#[test]
+fn login_account_picker_reorders_with_keyboard_and_mouse_and_keeps_add_last() {
+    let _kb = setup();
+    let actions = Calls::new();
+    let mut record = actions.recorder();
+    let mut selector = LoginAccountSelector::new(
+        "OpenAI",
+        AuthType::OAuth,
+        ["first", "second"]
+            .map(|id| LoginAccount { id: id.into(), label: format!("{id}@example.test"), cooling_down: false })
+            .to_vec(),
+        false,
+        move |action| match action {
+            LoginAccountAction::Move(id, delta) => record((id, delta)),
+            LoginAccountAction::Add => record(("add".into(), 0)),
+            _ => {}
+        },
+    );
+    selector.handle_input(keys::DOWN);
+    selector.handle_input(keys::ENTER);
+    selector.handle_input(keys::UP);
+    selector.handle_input(keys::ENTER);
+    let screen = render_text(&mut selector, 80);
+    assert!(screen.contains("second@example.test · First"), "{screen}");
+    assert!(screen.find("+ Add account").unwrap() > screen.find("first@example.test").unwrap());
+    let click = TuiMouseEvent {
+        kind: TuiMouseEventType::Click,
+        button: TuiMouseButton::Left,
+        x: 4,
+        y: 2,
+        screen_x: 4,
+        screen_y: 2,
+        width: 80,
+        height: 7,
+        shift: false,
+        alt: false,
+        ctrl: false,
+        wheel_delta: None,
+        click_count: Some(1),
+    };
+    assert!(selector.handle_mouse(&click).is_some());
+    selector.handle_input(keys::DOWN);
+    selector.handle_input(keys::ENTER);
+    assert_eq!(actions.get(), &[("second".into(), -1), ("second".into(), 1), ("add".into(), 0)]);
+}
+
+#[test]
+fn login_account_picker_requires_confirmation_before_deleting_an_account() {
+    let _kb = setup();
+    let deleted = Calls::new();
+    let mut record = deleted.recorder();
+    let mut selector = LoginAccountSelector::new(
+        "Google Antigravity",
+        AuthType::OAuth,
+        ["google-antigravity", "dusk-login/google-antigravity/second"]
+            .into_iter()
+            .enumerate()
+            .map(|(idx, id)| LoginAccount {
+                id: id.into(),
+                label: format!("Account ({}x)", idx + 1),
+                cooling_down: false,
+            })
+            .collect(),
+        false,
+        move |action| {
+            if let LoginAccountAction::Delete(id) = action {
+                record(id);
+            }
+        },
+    );
+    // Del on an account prompts for confirmation without deleting yet.
+    selector.handle_input(keys::DELETE);
+    let prompt = render_text(&mut selector, 80);
+    assert!(prompt.contains("Remove Account (1x)? Enter confirm"), "{prompt}");
+    assert!(deleted.get().is_empty());
+
+    // Esc cancels the confirmation and keeps the account.
+    selector.handle_input(keys::ESCAPE);
+    let after_cancel = render_text(&mut selector, 80);
+    assert!(after_cancel.contains("Account (1x)"), "{after_cancel}");
+    assert!(deleted.get().is_empty());
+
+    // Del then Enter removes the selected account and emits Delete.
+    selector.handle_input(keys::DOWN);
+    selector.handle_input(keys::DELETE);
+    selector.handle_input(keys::ENTER);
+    let after_delete = render_text(&mut selector, 80);
+    assert!(!after_delete.contains("Account (2x)"), "{after_delete}");
+    assert!(after_delete.contains("Account (1x)"), "{after_delete}");
+    assert_eq!(deleted.get(), &["dusk-login/google-antigravity/second".to_string()]);
+
+    // Del on "+ Add account" does nothing.
+    selector.handle_input(keys::DOWN);
+    selector.handle_input(keys::DELETE);
+    let on_add = render_text(&mut selector, 80);
+    assert!(!on_add.contains("Remove "), "{on_add}");
 }
 
 #[test]
@@ -228,7 +328,7 @@ fn ambient_dialog_explains_and_closes() {
     });
     let screen = harness.screen();
     assert!(screen.contains("Google Vertex AI setup"), "{screen}");
-    assert!(screen.contains("Google Cloud credentials is configured outside pi."));
+    assert!(screen.contains("Google Cloud credentials is configured outside dusk."));
     assert!(screen.contains("(escape/ctrl+c to close)"));
     harness.send(keys::ESCAPE);
     assert_eq!(closed.len(), 1);

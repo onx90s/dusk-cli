@@ -11,10 +11,10 @@ use pi_tui::program_status::{BlockedKind, ProgramState, ProgramStatus};
 
 use super::bridge::UiEvent;
 use super::components::{IdleStatus, SharedIndicator, StatusIndicator, StatusKind};
-use super::mode::{DEFAULT_WORKING_MESSAGE, InteractiveMode};
+use super::mode::InteractiveMode;
 use crate::agent_session::CompactionReason;
 use crate::extension_ui::{EditorBorderColor, PromptLayout};
-use crate::resources::brand::APP_NAME;
+use crate::resources::brand::{APP_NAME, app_title};
 use crate::settings::schema::TuiMode;
 use crate::theme::{StyleFg, ThemeColor, ThemeStyle, theme};
 
@@ -206,11 +206,11 @@ impl InteractiveMode {
         }
     }
 
-    /// `π - <session name> - <cwd name>` (upstream `updateTerminalTitle`).
+    /// `Dusk CLI - <session name> - <cwd name>` (upstream `updateTerminalTitle`).
     pub(super) fn update_terminal_title(&self) {
         let session = self.session();
         let cwd = session.cwd().file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default();
-        let app = if APP_NAME == "pi" { "π" } else { APP_NAME };
+        let app = app_title();
         let title = match session.session_name() {
             Some(name) => format!("{app} - {name} - {cwd}"),
             None => format!("{app} - {cwd}"),
@@ -276,15 +276,18 @@ impl InteractiveMode {
         })
     }
 
-    /// The spinner for an agent run, colored like the editor border.
+    /// The spinner for an agent run. Working stays in the normal text color; effort colors remain
+    /// on the editor border and footer.
     pub(super) fn show_working_status_indicator(&self) {
-        let color = self.embedded_status_color();
+        let color: Option<StyleFn> = Some(Rc::new(move |text: &str| theme().fg(ThemeColor::Text, text)));
         let (message, indicator) = {
-            let state = &self.state.borrow().extensions;
-            (state.working_message.clone(), state.working_indicator.clone())
+            let state = self.state.borrow();
+            let message =
+                state.extensions.working_message.clone().unwrap_or_else(|| state.main_activity.label().into());
+            let indicator = state.extensions.working_indicator.clone().or_else(|| state.main_activity.indicator());
+            (message, indicator)
         };
-        let message = message.as_deref().unwrap_or(DEFAULT_WORKING_MESSAGE);
-        let indicator = StatusIndicator::working(&self.tui(), message, indicator, color);
+        let indicator = StatusIndicator::working(&self.tui(), &message, indicator, color);
         self.show_status_indicator(indicator);
     }
 

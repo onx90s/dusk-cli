@@ -117,6 +117,9 @@ struct Scan {
 fn scan<'a>(entries: impl IntoIterator<Item = &'a Entry>, prices: &dyn ModelPriceSource) -> Scan {
     let mut result = Scan { last: None, totals: CacheWasteTotals::default(), misses: HashMap::new() };
     for entry in entries {
+        if entry.is_stored_tool_result() {
+            continue;
+        }
         match entry.data() {
             // The context changed on purpose; model switches are not exempt.
             EntryData::Compaction(_) | EntryData::BranchSummary(_) => result.last = None,

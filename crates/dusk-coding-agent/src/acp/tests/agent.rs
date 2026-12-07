@@ -30,7 +30,7 @@ fn initialize_advertises_capabilities_and_terminal_auth() {
     let plain: InitializeRequest = serde_json::from_value(json!({"protocolVersion": 1})).unwrap();
     let response = serde_json::to_value(agent.initialize(plain)).unwrap();
     assert_eq!(response["protocolVersion"], 1);
-    assert_eq!(response["agentInfo"], json!({"name": "pi", "title": "pi", "version": "1.2.3"}));
+    assert_eq!(response["agentInfo"], json!({"name": "pi", "title": "Dusk CLI", "version": "1.2.3"}));
     let capabilities = &response["agentCapabilities"];
     assert_eq!(capabilities["loadSession"], true);
     assert_eq!(capabilities["promptCapabilities"], json!({"image": true, "audio": false, "embeddedContext": false}));
@@ -413,7 +413,7 @@ async fn startup_info_lists_resources_unless_quiet() {
     let agent = env.agent(client.clone(), FakeFactory::returning(backend));
     let handled = agent.new_session(new_request(&env.work())).await.unwrap();
     let info = startup_info(&handled.response);
-    assert!(info.starts_with("pi v1.2.3\n---\n"), "{info}");
+    assert!(info.starts_with("Dusk CLI v1.2.3\n---\n"), "{info}");
     let skill = std::path::Path::new("skills").join("demo").join("SKILL.md");
     for expected in [
         "## Context",
@@ -443,7 +443,7 @@ fn update_notices_need_a_newer_release() {
     let release = |version: &str| LatestPiRelease { version: version.into(), package_name: None, note: None };
     assert_eq!(
         update_notice(Some(&release("v0.74.0")), "0.73.1").as_deref(),
-        Some("New version available: v0.74.0 (installed v0.73.1). Run: `pi update`")
+        Some("New version available: v0.74.0 (installed v0.73.1). Run: `dusk update`")
     );
     assert_eq!(update_notice(Some(&release("0.73.1")), "0.73.1"), None);
     assert_eq!(update_notice(None, "0.73.1"), None);

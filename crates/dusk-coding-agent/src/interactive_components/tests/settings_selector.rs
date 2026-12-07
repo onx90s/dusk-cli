@@ -195,15 +195,19 @@ fn ids(selector: &SettingsSelector) -> Vec<String> {
 }
 
 #[test]
-fn orders_settings_like_upstream_with_and_without_image_support() {
+fn orders_settings_with_and_without_image_support() {
     let _kb = setup();
     let with_images =
         SettingsSelector::with_image_support(SettingsConfig::default(), SettingsCallbacks::default(), true);
     let ids = ids(&with_images);
     assert_eq!(
-        ids[..13],
+        ids[..17],
         [
             "autocompact",
+            "confirm-each-action",
+            "native-memory",
+            "clarify-project-requests",
+            "subagent-cheapest-model",
             "show-images",
             "image-width-cells",
             "auto-resize-images",
@@ -218,7 +222,7 @@ fn orders_settings_like_upstream_with_and_without_image_support() {
             "steering-mode",
         ]
     );
-    assert_eq!(ids.len(), 44);
+    assert_eq!(ids.len(), 48);
     let network = ids.iter().position(|id| id == "http-idle-timeout").unwrap();
     assert_eq!(
         &ids[network..network + 10],
@@ -238,8 +242,18 @@ fn orders_settings_like_upstream_with_and_without_image_support() {
     assert_eq!(ids.last().map(String::as_str), Some("theme"));
     let without = SettingsSelector::with_image_support(SettingsConfig::default(), SettingsCallbacks::default(), false);
     let without = self::ids(&without);
-    assert_eq!(without[..2], ["autocompact", "auto-resize-images"]);
-    assert_eq!(without.len(), 42);
+    assert_eq!(
+        without[..6],
+        [
+            "autocompact",
+            "confirm-each-action",
+            "native-memory",
+            "clarify-project-requests",
+            "subagent-cheapest-model",
+            "auto-resize-images",
+        ]
+    );
+    assert_eq!(without.len(), 46);
 }
 
 #[test]
@@ -256,11 +270,11 @@ fn renders_between_borders_and_navigates_with_a_terminal() {
     assert!(screen.contains("→ Auto-compact"), "{screen}");
     assert!(screen.contains("Automatically compact context when it gets too large"), "{screen}");
     assert!(screen.contains("Type to search · Enter/Space to change · Esc to cancel"), "{screen}");
-    assert!(screen.contains("(1/42)"), "{screen}");
+    assert!(screen.contains("(1/46)"), "{screen}");
     harness.send(keys::DOWN);
     let screen = harness.screen();
-    assert!(screen.contains("→ Auto-resize images"), "{screen}");
-    assert!(screen.contains("Resize large images to 2000x2000 max"), "{screen}");
+    assert!(screen.contains("→ Confirm each action"), "{screen}");
+    assert!(screen.contains("Ask before each tool call in the interactive chat"), "{screen}");
     harness.send(keys::UP);
     harness.send(keys::UP);
     assert!(harness.screen().contains("→ Theme"), "{}", harness.screen());
@@ -354,6 +368,7 @@ fn persisting_callbacks_write_settings_and_config_reads_them() {
         "quietStartup": "header",
         "defaultProjectTrust": "never",
         "sessionShareDestination": "radius",
+        "editorPaddingX": 0,
         "warnings": {"anthropicExtraUsage": false},
     })));
     let config = SettingsConfig::from_settings(&settings);
@@ -362,6 +377,9 @@ fn persisting_callbacks_write_settings_and_config_reads_them() {
     assert_eq!(config.quiet_startup, QuietStartup::Header);
     assert_eq!(config.default_project_trust, DefaultProjectTrust::Never);
     assert_eq!(config.session_share_destination, crate::settings::schema::SessionShareDestination::Radius);
+    assert!(!config.confirm_each_action);
+    assert!(!config.clarify_project_requests);
+    assert!(config.native_memory);
     // The removed warnings setting stays in the file as an unknown key.
     assert!(settings.settings().extra.contains_key("warnings"));
     assert!(config.available_themes.iter().any(|theme| theme == "dark"));
@@ -372,17 +390,85 @@ fn persisting_callbacks_write_settings_and_config_reads_them() {
         "fullscreen-wheel-scroll-lines",
         "default-project-trust",
         "hide-thinking",
+        "confirm-each-action",
+        "clarify-project-requests",
+        "subagent-cheapest-model",
         "editor-padding",
         "share-destination",
     ] {
         list.borrow_mut().select_item(id);
         selector.handle_input(keys::ENTER);
     }
+    // Memory opens a submenu with Enable and Reset.
+    list.borrow_mut().select_item("native-memory");
+    selector.handle_input(keys::ENTER);
+    selector.handle_input(keys::ENTER); // toggle Enable -> disabled
+    selector.handle_input(keys::ESCAPE);
     assert_eq!(settings.fullscreen_wheel_scroll_lines(), Some(10));
     assert_eq!(settings.default_project_trust(), "ask");
     assert!(settings.hide_thinking_block());
+    assert!(settings.confirm_each_action());
+    assert!(settings.clarify_project_requests());
+    assert!(!settings.subagent_use_cheapest_model());
+    assert_eq!(settings.global_settings().subagent_use_cheapest_model, Some(false));
+    assert!(!settings.native_memory());
+    assert_eq!(settings.global_settings().native_memory, Some(false));
+    list.borrow_mut().select_item("native-memory");
+    selector.handle_input(keys::ENTER);
+    selector.handle_input(keys::ENTER); // toggle Enable -> enabled
+    selector.handle_input(keys::ESCAPE);
+    assert!(settings.native_memory());
     assert_eq!(settings.editor_padding_x(), 1);
     assert_eq!(settings.session_share_destination(), crate::settings::schema::SessionShareDestination::Auto);
     let invalid = SettingsManager::in_memory(json!({"sessionShareDestination": "dropbox"}));
     assert_eq!(invalid.session_share_destination(), crate::settings::schema::SessionShareDestination::Auto);
+}
+
+#[test]
+fn memory_submenu_toggles_and_confirms_reset() {
+    let _theme = crate::theme::tests::global_state();
+    let _kb = setup();
+    let toggled: Rc<RefCell<Vec<bool>>> = Rc::default();
+    let toggled_cb = toggled.clone();
+    let reset_count = Calls::new();
+    let on_reset = reset_count.counter();
+    let callbacks = SettingsCallbacks {
+        on_native_memory_change: Box::new(move |enabled| toggled_cb.borrow_mut().push(enabled)),
+        on_native_memory_reset: Box::new(on_reset),
+        ..SettingsCallbacks::default()
+    };
+    let mut selector = SettingsSelector::with_image_support(SettingsConfig::default(), callbacks, false);
+    selector.settings_list().borrow_mut().select_item("native-memory");
+
+    // Open Memory submenu: should show Enable and Reset.
+    selector.handle_input(keys::ENTER);
+    let menu = selector.render(90).join("\n");
+    assert!(menu.contains("Enable") && menu.contains("enabled"), "{menu}");
+    assert!(menu.contains("Reset") && menu.contains("all agents"), "{menu}");
+
+    // Toggle Enable -> disabled.
+    selector.handle_input(keys::ENTER);
+    assert_eq!(*toggled.borrow(), vec![false]);
+
+    // Move to Reset, open confirmation, cancel first (no wipe).
+    selector.handle_input(keys::DOWN);
+    selector.handle_input(keys::ENTER);
+    let confirm = selector.render(90).join("\n");
+    assert!(confirm.contains("Cancel") && confirm.contains("Confirm reset"), "{confirm}");
+    selector.handle_input(keys::ENTER); // Cancel
+    assert_eq!(reset_count.len(), 0);
+
+    // Re-open Reset confirmation and choose Confirm reset.
+    selector.handle_input(keys::ENTER);
+    selector.handle_input(keys::DOWN);
+    selector.handle_input(keys::ENTER);
+    assert_eq!(reset_count.len(), 1);
+    let after_reset = selector.render(90).join("\n");
+    assert!(after_reset.contains("cleared"), "{after_reset}");
+
+    // Escape back to main list: Memory item reflects disabled state without firing extra callback.
+    selector.handle_input(keys::ESCAPE);
+    assert_eq!(*toggled.borrow(), vec![false]);
+    let item = selector.settings_list().borrow().items().iter().find(|item| item.id == "native-memory").cloned();
+    assert_eq!(item.map(|item| item.current_value).as_deref(), Some("disabled"));
 }

@@ -2,7 +2,7 @@
 
 Created: 2026-11-04. Last updated: 2026-11-04.
 
-pi-rust can keep skills and extension context entries, such as subagent configs, out of the system prompt. The model finds them with the built-in `tool_search` tool, as it finds deferred tools. Upstream pi has no such feature: it lists every skill in the system prompt.
+Dusk CLI can keep skills and extension context entries, such as subagent configs, out of the system prompt. The model finds them with the built-in `tool_search` tool, as it finds deferred tools. Upstream pi has no such feature: it lists every skill in the system prompt.
 
 ## Settings
 
@@ -66,9 +66,9 @@ pi.on("resources_discover", () => ({
 | `path` | Optional. A file that the model reads to load the entry. pi adds "Read `<path>` to load it." to the usage. |
 | `exposure` | Optional. `"direct"` or `"deferred"`. It wins over `contextExposure`. Set it only when the user chose it for this item, for example in the item's own frontmatter. |
 
-pi drops an entry that has an invalid kind, no name, no description, or an invalid `exposure`. Each discovery (at startup and after `/reload`) replaces the entries of the previous one.
+dusk drops an entry that has an invalid kind, no name, no description, or an invalid `exposure`. Each discovery (at startup and after `/reload`) replaces the entries of the previous one.
 
-pi lists direct entries in the `context_entries` system prompt section, in an `<available_context>` block that has the kind, name, description, usage, and location of each entry. pi counts deferred entries in `deferred_context`. `before_agent_start` handlers do not see the entries in `systemPromptOptions`. Their edits do not change the entries.
+dusk lists direct entries in the `context_entries` system prompt section, in an `<available_context>` block that has the kind, name, description, usage, and location of each entry. pi counts deferred entries in `deferred_context`. `before_agent_start` handlers do not see the entries in `systemPromptOptions`. Their edits do not change the entries.
 
 ### Subagents extension
 

@@ -8,6 +8,7 @@ pub mod prepare;
 pub mod recovery;
 pub mod summarize;
 pub mod utils;
+pub(crate) mod verification;
 
 use pi_ai::{ContentBlock, Message, StopReason, SystemMessage, Usage, UserContent};
 use serde_json::Value;
@@ -35,6 +36,7 @@ pub use self::utils::{
     FileOperations, SUMMARIZATION_SYSTEM_PROMPT, compute_file_lists, extract_file_ops_from_message,
     format_file_operations, serialize_conversation,
 };
+pub use self::verification::VerificationCheck;
 
 /// The plan `prepare_compaction` returns, under its older name.
 pub type CompactionPlan = CompactionPreparation;
@@ -46,11 +48,13 @@ pub struct CompactionSettings {
     pub reserve_tokens: u64,
     /// Approximate size of recent history kept verbatim.
     pub keep_recent_tokens: u64,
+    /// Optional percentage ceiling (1-100) of the model context window that triggers compaction.
+    pub max_context_percent: Option<u8>,
 }
 
 impl Default for CompactionSettings {
     fn default() -> Self {
-        Self { enabled: true, reserve_tokens: 16_384, keep_recent_tokens: 20_000 }
+        Self { enabled: true, reserve_tokens: 16_384, keep_recent_tokens: 20_000, max_context_percent: None }
     }
 }
 
@@ -103,9 +107,33 @@ fn content_chars(content: &UserContent) -> usize {
 
 fn system_chars(system: &SystemMessage) -> usize {
     let sections: usize = system.sections.iter().flatten().filter_map(|(_, value)| value.as_str()).map(js_len).sum();
-    let tools =
-        system.tools_added.as_ref().map_or(0, |tools| js_len(&serde_json::to_string(tools).unwrap_or_default()));
+    let tools = system.tools_added.as_ref().map_or(0, js_len_counting);
     content_chars(&system.content) + sections + tools
+}
+
+/// The UTF-16 length of `value` as JSON, without materializing the JSON string.
+fn js_len_counting<T: serde::Serialize + ?Sized>(value: &T) -> usize {
+    let mut counter = Utf16Counter(0);
+    serde_json::to_writer(&mut counter, value).ok();
+    counter.0
+}
+
+/// Counts UTF-16 code units written, matching `js_len` of the serialized text.
+struct Utf16Counter(usize);
+
+impl std::io::Write for Utf16Counter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        // `serde_json` writes whole `str` slices and ASCII tokens; count without copying.
+        self.0 += match std::str::from_utf8(bytes) {
+            Ok(text) => text.encode_utf16().count(),
+            Err(_) => bytes.iter().filter(|byte| (**byte & 0xC0) != 0x80).count(),
+        };
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 fn custom_chars(custom: &pi_ai::CustomMessage) -> usize {
@@ -133,9 +161,7 @@ pub fn estimate_tokens(message: &Message) -> u64 {
             .map(|block| match block {
                 ContentBlock::Text { text, .. } => js_len(text),
                 ContentBlock::Thinking { thinking, .. } => js_len(thinking),
-                ContentBlock::ToolCall(call) => {
-                    js_len(&call.name) + js_len(&serde_json::to_string(&call.arguments).unwrap_or_default())
-                }
+                ContentBlock::ToolCall(call) => js_len(&call.name) + js_len_counting(&call.arguments),
                 ContentBlock::Image { .. } => 0,
             })
             .sum(),
@@ -212,12 +238,29 @@ pub fn estimate_projected_context_tokens(projection: &SessionProjection, branch:
     ContextUsageEstimate { tokens, usage_tokens: 0, trailing_tokens: tokens, last_usage_index: None }
 }
 
-/// Whether `context_tokens` crosses `context_window - reserve_tokens`. A window of 0 is unknown
-/// and never crosses.
+/// Token limit at which auto-compaction triggers: the tighter of `context_window - reserve_tokens`
+/// and `floor(context_window * max_context_percent / 100)`.
+pub fn compaction_threshold(context_window: u64, settings: &CompactionSettings) -> u64 {
+    let reserve_limit = context_window.saturating_sub(settings.reserve_tokens);
+    match settings.max_context_percent.filter(|&percent| percent > 0) {
+        Some(percent) => {
+            let pct_limit = ((u128::from(context_window) * u128::from(percent.min(100))) / 100) as u64;
+            reserve_limit.min(pct_limit)
+        }
+        None => reserve_limit,
+    }
+}
+
+/// Whether `context_tokens` crosses [`compaction_threshold`]. A window of 0 is unknown and never
+/// crosses.
 pub fn should_compact(context_tokens: u64, context_window: u64, settings: &CompactionSettings) -> bool {
-    settings.enabled
-        && context_window > 0
-        && (context_tokens as i128) > context_window as i128 - settings.reserve_tokens as i128
+    if !settings.enabled || context_window == 0 {
+        return false;
+    }
+    if settings.reserve_tokens >= context_window {
+        return context_tokens > 0 || settings.reserve_tokens > context_window;
+    }
+    context_tokens > compaction_threshold(context_window, settings)
 }
 
 /// Context use for status displays. `tokens` is `None` right after a compaction, until a

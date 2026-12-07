@@ -124,6 +124,8 @@ pub async fn select_session_on(
                 Ok(())
             })),
             show_rename_hint: Some(false),
+            live_status: None,
+            live_spinner: None,
         },
         None,
     );

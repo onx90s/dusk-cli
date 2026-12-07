@@ -14,6 +14,7 @@ members = [
     "crates/dusk-evals",
     "crates/dusk-js",
     "crates/dusk-mcp",
+    "crates/dusk-memory",
     "crates/dusk-protocol",
     "crates/dusk-schema",
     "crates/dusk-server",
@@ -21,13 +22,14 @@ members = [
     "crates/dusk-tui",
     "xtask",
 ]
+default-members = ["crates/dusk-coding-agent"]
 
 [workspace.package]
 version = "0.12.26"
 edition = "2024"
 license = "MIT"
-repository = "https://github.com/yannelli/pi-rust"
-rust-version = "1.85"
+repository = "https://github.com/yannelli/dusk-cli"
+rust-version = "1.97"
 publish = false
 
 [workspace.dependencies]
@@ -54,17 +56,29 @@ tokio-tungstenite = { version = "0.30", default-features = false, features = ["c
 tokio-rustls = { version = "0.26", default-features = false }
 webpki-roots = "1"
 icu_segmenter = { version = "2.1", default-features = false, features = ["compiled_data"] }
+mimalloc = { version = "0.1.52", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
+# Keep these style migrations independent of the compiler minimum required by the lockfile.
+chunks_exact_to_as_chunks = "allow"
+collapsible_if = "allow"
+manual_is_multiple_of = "allow"
 
 [profile.release]
+opt-level = 3
 lto = "thin"
 codegen-units = 1
 strip = true
+
+# Fast local release profile for daily iteration (~4-5x faster builds without full LTO).
+[profile.release-fast]
+inherits = "release"
+lto = false
+codegen-units = 16
 
 # Line tables keep backtraces readable while cutting debug-build disk use.
 [profile.dev]

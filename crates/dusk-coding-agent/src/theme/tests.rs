@@ -32,7 +32,10 @@ fn reset_globals() {
     set_terminal_colors(Default::default());
     set_terminal_color_scheme(None);
     set_theme_environment(Some(std::sync::Arc::new(pi_tui::env::MapEnv::default())));
-    set_custom_themes_dir(None);
+    // Keep the user's themes out of the assertions; tests that add themes set their own directory.
+    let empty_themes = std::env::temp_dir().join("dusk-theme-tests-empty");
+    let _ = std::fs::create_dir_all(&empty_themes);
+    set_custom_themes_dir(Some(empty_themes));
     let _ = set_registered_themes(Vec::new());
     stop_theme_watcher();
     init_theme(Some("dark"), false);

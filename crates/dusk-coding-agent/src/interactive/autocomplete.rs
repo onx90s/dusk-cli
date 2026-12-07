@@ -1,5 +1,5 @@
-//! Slash command and `@` file completion for the editor (upstream `createBaseAutocompleteProvider`
-//! and `core/slash-commands.ts`).
+//! Slash command and `@` mention completion for the editor. The ONX profile lists skills and
+//! `@agent` only; other profiles retain `@` file search.
 
 use std::rc::{Rc, Weak};
 
@@ -11,45 +11,70 @@ use super::mode::InteractiveMode;
 use crate::interactive_components::model_selector::model_search_text;
 use crate::resources::source_info::{SourceInfo, SourceScope};
 
+#[cfg(feature = "onx-native")]
+const PRIMARY_COMMANDS: &[&str] =
+    &["model", "thinking", "goal", "agents", "login", "usage", "resume", "new", "settings", "context", "diff", "undo"];
+
 /// Built-in commands: name, description, and argument hint. `{app}` stands for the CLI name.
 pub const BUILTIN_SLASH_COMMANDS: &[(&str, &str, Option<&str>)] = &[
-    ("settings", "Open settings menu", None),
-    ("extensions", "Browse installed extensions and the marketplace", None),
-    ("acp", "Manage ACP agents: add custom, edit, install, log in, enable, set default, mode", None),
-    ("model", "Select model (opens selector UI)", Some("<provider/model>")),
-    ("tree", "Navigate session tree (switch branches)", None),
-    ("thinking", "Set thinking level", Some("<level>")),
-    ("fast", "Toggle fast mode for models that support it", Some("[on|off]")),
-    ("scoped-models", "Enable/disable models for Ctrl+P cycling", None),
-    ("export", "Export session (HTML default, or specify path: .html/.jsonl/.md)", None),
-    ("import", "Import a JSONL session, preserving its ID and working directory", None),
-    ("share", "Share session via a Radius artifact or a GitHub gist", None),
-    ("bug", "Report a bug to the pi-rust developers", Some("<description>")),
-    ("copy", "Copy last agent message to clipboard", None),
-    ("name", "Set session display name", None),
-    ("session", "Show session info and stats", None),
-    ("changelog", "Show changelog entries", None),
-    ("hotkeys", "Show all keyboard shortcuts", None),
-    ("widgets", "Show extension widgets in full, or collapse or expand them", Some("[collapse|expand|auto]")),
-    ("diff", "Show uncommitted git changes in the working directory", Some("[--stat] [path]")),
-    ("review", "Ask the agent to review the uncommitted git changes", Some("<instructions>")),
-    ("context", "Show how the model's context window is used", None),
-    ("usage", "Show subscription limits (5-hour, weekly) of logged-in providers", Some("[provider]")),
-    ("fork", "Create a new fork from a previous user message", None),
-    ("clone", "Duplicate the current session at the current position", None),
-    ("trust", "Save project trust decision for future sessions", None),
-    ("login", "Configure provider authentication", Some("<provider>")),
-    ("logout", "Remove provider authentication", None),
-    ("new", "Start a new session", None),
-    ("compact", "Manually compact the session context", None),
-    ("init", "Write or improve the project's AGENTS.md", Some("<instructions>")),
-    ("resume", "Resume another session", None),
-    ("undo", "Restore files the agent's edit and write tools changed in the last prompt", None),
-    ("retry", "Run the last prompt again on a new branch", None),
-    ("mcp", "Manage MCP servers: sign in, reconnect, enable or disable, and change exposure", None),
-    ("llama", "Manage llama.cpp router models", None),
-    ("reload", "Reload keybindings, extensions, skills, prompts, themes, and context files", None),
-    ("quit", "Quit {app}", None),
+    ("settings", "Preferences", None),
+    #[cfg(not(feature = "onx-native"))]
+    ("extensions", "Manage extensions", None),
+    ("acp", "Manage ACP agents", None),
+    ("model", "Select model", None),
+    #[cfg(not(feature = "onx-native"))]
+    ("models", "Browse models", None),
+    ("tree", "Session branches", None),
+    ("thinking", "Thinking level", None),
+    ("fast", "Toggle fast mode", None),
+    ("goal", "Session objective", None),
+    #[cfg(not(feature = "onx-native"))]
+    ("multi-session", "Background sessions", None),
+    #[cfg(feature = "onx-native")]
+    ("agents", "Manage subagents", None),
+    #[cfg(feature = "onx-native")]
+    ("swarm", "Agent team board", None),
+    #[cfg(not(feature = "onx-native"))]
+    ("scoped-models", "Scoped models", None),
+    #[cfg(not(feature = "onx-native"))]
+    ("export", "Export session", None),
+    #[cfg(not(feature = "onx-native"))]
+    ("import", "Import session", None),
+    #[cfg(not(feature = "onx-native"))]
+    ("share", "Share session", None),
+    #[cfg(not(feature = "onx-native"))]
+    ("bug", "Report a bug", None),
+    ("copy", "Copy last response", None),
+    #[cfg(not(feature = "onx-native"))]
+    ("name", "Rename session", None),
+    #[cfg(not(feature = "onx-native"))]
+    ("session", "Session details", None),
+    #[cfg(not(feature = "onx-native"))]
+    ("changelog", "Release notes", None),
+    #[cfg(not(feature = "onx-native"))]
+    ("hotkeys", "Keyboard shortcuts", None),
+    #[cfg(not(feature = "onx-native"))]
+    ("widgets", "Toggle widgets", None),
+    ("diff", "Git changes", None),
+    ("review", "Review git changes", None),
+    ("context", "Context usage", None),
+    ("usage", "Subscription limits", None),
+    ("fork", "Fork session", None),
+    #[cfg(not(feature = "onx-native"))]
+    ("trust", "Project trust", None),
+    ("login", "Sign in to a provider", None),
+    ("logout", "Sign out of a provider", None),
+    ("new", "New session", None),
+    ("compact", "Compact context", None),
+    ("init", "Generate AGENTS.md", None),
+    ("resume", "Resume session", None),
+    ("undo", "Revert last edits", None),
+    ("retry", "Retry last prompt", None),
+    ("continue", "Continue interrupted task", None),
+    ("mcp", "Manage MCP servers", None),
+    ("llama", "Local router models", None),
+    ("reload", "Reload workspace configuration", None),
+    ("quit", "Exit {app}", None),
 ];
 
 /// `[u]`, `[p:npm:pkg]`, or `[t:git:host/path@ref]` before a description; nothing for built-ins.
@@ -109,6 +134,11 @@ fn model_completions(weak: &Weak<InteractiveMode>, prefix: &str) -> Option<Vec<A
     })
 }
 
+#[cfg(feature = "onx-native")]
+fn agent_mention() -> AutocompleteItem {
+    AutocompleteItem::new("@agent", "agent").with_description("Run a subagent, repeat @agent for more")
+}
+
 fn fast_completions(prefix: &str) -> Option<Vec<AutocompleteItem>> {
     let filtered = fuzzy_filter(vec!["on", "off"], prefix, |value: &&str| value);
     (!filtered.is_empty()).then(|| filtered.into_iter().map(|value| AutocompleteItem::new(value, value)).collect())
@@ -128,7 +158,7 @@ fn thinking_completions(weak: &Weak<InteractiveMode>, prefix: &str) -> Option<Ve
 }
 
 impl InteractiveMode {
-    /// Commands, templates, and skills for the editor, plus `@` file search without `fd`.
+    /// Commands, templates, skills, and the native `@agent` mention for the editor.
     pub(super) fn setup_autocomplete_provider(&self) {
         let mut commands: Vec<CommandEntry> = Vec::new();
         // `/mcp` and `/llama` belong to built-in extensions; an extension may replace them.
@@ -163,28 +193,58 @@ impl InteractiveMode {
         let resources = services.resources().resources().clone();
         for template in &resources.prompts {
             let mut command = SlashCommand::new(&template.name, None);
-            command.description = prefixed_description(&template.description, &template.source_info);
-            if let Some(hint) = &template.argument_hint {
-                command = command.with_argument_hint(hint.clone());
+            #[cfg(feature = "onx-native")]
+            {
+                let trimmed = template.description.trim();
+                command.description = (!trimmed.is_empty()).then(|| trimmed.to_string());
+            }
+            #[cfg(not(feature = "onx-native"))]
+            {
+                command.description = prefixed_description(&template.description, &template.source_info);
+                if let Some(hint) = &template.argument_hint {
+                    command = command.with_argument_hint(hint.clone());
+                }
             }
             commands.push(command.into());
         }
         commands.extend(self.extension_slash_commands());
         let mut skills = std::collections::HashMap::new();
+        let mut mentions: Vec<AutocompleteItem> = Vec::new();
+        #[cfg(feature = "onx-native")]
+        if session.builtin_extension_enabled("subagents") {
+            mentions.push(agent_mention());
+        }
         if session.settings().enable_skill_commands() {
             for skill in &resources.skills {
                 let name = format!("skill:{}", skill.name);
                 skills.insert(name.clone(), skill.file_path.clone());
-                let mut command = SlashCommand::new(name, None);
-                command.description = prefixed_description(&skill.description, &skill.source_info);
+                #[cfg(feature = "onx-native")]
+                let description = {
+                    let trimmed = skill.description.trim();
+                    (!trimmed.is_empty()).then(|| trimmed.to_string())
+                };
+                #[cfg(not(feature = "onx-native"))]
+                let description = prefixed_description(&skill.description, &skill.source_info);
+                let mut command = SlashCommand::new(name.clone(), None);
+                command.description = description.clone();
                 commands.push(command.into());
+                // `@` completion inserts the explicit form, which expansion always reads as a skill.
+                let mut mention =
+                    AutocompleteItem::new(format!("@{name}"), name).with_description(skill.description.clone());
+                if let Some(description) = description {
+                    mention.description = Some(description);
+                }
+                mentions.push(mention);
             }
         }
         self.state.borrow_mut().skill_commands = skills;
         let agent_commands = self.acp_slash_commands(&commands);
         commands.extend(agent_commands);
+        self.state.borrow_mut().slash_commands = commands.iter().map(|entry| entry.name().to_string()).collect();
         let cwd = session.cwd().display().to_string();
-        let provider = CombinedAutocompleteProvider::new(commands, cwd, None);
+        let provider = CombinedAutocompleteProvider::new(commands, cwd, None).with_mentions(mentions);
+        #[cfg(feature = "onx-native")]
+        let provider = provider.without_at_files().with_primary_commands(PRIMARY_COMMANDS);
         let provider = self.wrap_extension_autocomplete(Rc::new(provider));
         self.editor.set_autocomplete_provider(provider);
     }
@@ -197,6 +257,15 @@ mod tests {
 
     fn source(origin: &str, scope: SourceScope) -> SourceInfo {
         SourceInfo { path: String::new(), source: origin.into(), scope, origin: SourceOrigin::TopLevel, base_dir: None }
+    }
+
+    #[cfg(feature = "onx-native")]
+    #[test]
+    fn agent_is_a_first_class_mention() {
+        let item = agent_mention();
+        assert_eq!(item.value, "@agent");
+        assert_eq!(item.label, "agent");
+        assert!(item.description.as_deref().is_some_and(|text| text.contains("repeat @agent")));
     }
 
     #[test]

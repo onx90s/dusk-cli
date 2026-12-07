@@ -1,4 +1,4 @@
-//! `pi --mode rpc` as a subprocess with a local mock server (upstream `rpc.test.ts`).
+//! `dusk --mode rpc` as a subprocess with a local mock server (upstream `rpc.test.ts`).
 
 use std::path::Path;
 use std::process::Stdio;
@@ -12,7 +12,7 @@ use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use crate::cli_support::{isolate, mock_server, setup, text_body};
 
 pub fn pi_command(root: &Path, args: &[&str]) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_pi"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_dusk"));
     isolate(command.as_std_mut(), root);
     command.args(args).current_dir(root.join("work")).stdin(Stdio::null()).kill_on_drop(true);
     command

@@ -1,7 +1,7 @@
 //! ACP agent controls on the virtual terminal before the first prompt: discovery at startup, `/model`,
 //! `/acp mode`, and `/thinking`, against the local fake agent with numeric effort values.
 
-#[path = "../../../pi-ai/tests/support/fake_acp_agent.rs"]
+#[path = "../../../dusk-ai/tests/support/fake_acp_agent.rs"]
 mod fake_agent;
 #[path = "acp_controls_support.rs"]
 mod support;

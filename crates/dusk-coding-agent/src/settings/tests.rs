@@ -196,7 +196,8 @@ fn migrations_and_defaults_follow_upstream() {
     assert_eq!(defaults.transport(), Transport::Auto);
     assert_eq!(defaults.http_idle_timeout_ms(), Ok(300_000));
     assert_eq!(defaults.default_project_trust(), "ask");
-    assert_eq!(defaults.quiet_startup(), QuietStartup::Off);
+    let expected_quiet = if cfg!(feature = "onx-native") { QuietStartup::On } else { QuietStartup::Off };
+    assert_eq!(defaults.quiet_startup(), expected_quiet);
     assert_eq!((defaults.output_pad(), defaults.autocomplete_max_visible(), defaults.image_width_cells()), (1, 5, 60));
     assert!(defaults.default_tools().is_none());
     assert_eq!(DEFAULT_THINKING_LEVEL, ThinkingLevel::Medium);
@@ -358,4 +359,35 @@ fn extension_namespaces_refuse_pi_keys_and_keep_other_keys() {
     assert_eq!(global.extra.get("myExtension"), Some(&json!({"on": true})));
     assert_eq!(global.extra.get("acpRegistryUrl"), Some(&json!("https://registry.example")));
     assert_eq!(global.default_model.as_deref(), Some("tiny"));
+}
+
+#[test]
+fn compaction_max_context_percent_and_global_swarm_settings() {
+    let dirs = Dirs::new();
+    write(
+        &dirs.global(),
+        json!({
+            "compaction": {
+                "maxContextPercent": 80,
+                "modelOverrides": {
+                    "openai/gpt": { "maxContextPercent": 65 },
+                    "openai/invalid": { "maxContextPercent": 0 },
+                    "openai/capped": { "maxContextPercent": 150 }
+                }
+            },
+            "swarmModel": "anthropic/claude-sonnet-4-6",
+            "swarmThinkingLevel": "high"
+        }),
+    );
+    write(&dirs.project(), json!({ "swarmModel": "project/ignored", "swarmThinkingLevel": "low" }));
+    let settings = dirs.manager(true);
+    assert_eq!(settings.compaction_settings(None).max_context_percent, Some(80));
+    let gpt = Model { provider: "openai".into(), id: "gpt".into(), ..Model::default() };
+    assert_eq!(settings.compaction_settings(Some(&gpt)).max_context_percent, Some(65));
+    let invalid = Model { provider: "openai".into(), id: "invalid".into(), ..Model::default() };
+    assert_eq!(settings.compaction_settings(Some(&invalid)).max_context_percent, None);
+    let capped = Model { provider: "openai".into(), id: "capped".into(), ..Model::default() };
+    assert_eq!(settings.compaction_settings(Some(&capped)).max_context_percent, Some(100));
+    assert_eq!(settings.swarm_model().as_deref(), Some("anthropic/claude-sonnet-4-6"));
+    assert_eq!(settings.swarm_thinking_level(), Some(ThinkingLevel::High));
 }

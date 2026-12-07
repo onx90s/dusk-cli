@@ -210,10 +210,13 @@ fn split_provider_prefix<'a>(text: &'a str, models: &[Model]) -> Option<(String,
         if prefix.is_empty() || best.as_ref().is_some_and(|(best, _)| best.len() >= provider.len()) {
             continue;
         }
-        let Some((slash, _)) = text.match_indices('/').find(|(index, _)| *index >= prefix.len()) else { continue };
-        if text[..slash].trim().to_lowercase() != prefix {
-            continue;
-        }
+        // The native build lists `openai-codex` as `openai`, so that name selects it too.
+        let label = crate::onx_defaults::provider_label(provider);
+        let named = |slash: usize| {
+            let head = text[..slash].trim().to_lowercase();
+            head == prefix || (label != provider && head == label)
+        };
+        let Some((slash, _)) = text.match_indices('/').find(|(index, _)| named(*index)) else { continue };
         let model_text = text[slash + 1..].trim();
         if !model_text.is_empty() {
             best = Some((provider.clone(), model_text));

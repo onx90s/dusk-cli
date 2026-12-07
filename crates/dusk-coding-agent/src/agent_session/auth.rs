@@ -9,11 +9,13 @@ use pi_agent::StreamFn;
 use pi_ai::auth::{AuthOverrides, Credential, ModelAuth, ProviderEnv};
 use pi_ai::http::{HttpSettings, configure_http};
 use pi_ai::identity::opencode_session_header;
+use pi_ai::retry::is_account_quota_error;
 use pi_ai::{
-    ClientIdentity, Model, StopReason, StreamOptions, ThinkingBudgets, ThinkingLevel, UserAgentMode, error_stream,
-    event_channel, pi_attribution,
+    AssistantMessageEvent, ClientIdentity, Model, StopReason, StreamOptions, ThinkingBudgets, ThinkingLevel,
+    UserAgentMode, error_stream, event_channel, pi_attribution,
 };
 
+use super::login_accounts::account_provider;
 use super::model_runtime::ModelRuntime;
 use super::runtime_virtual::RouteOptions;
 use crate::app::{format_no_api_key_found_message, oauth_failed_message};
@@ -31,7 +33,8 @@ pub struct RequestAuth {
 
 /// Resolve request auth for `model`, failing with upstream messages when nothing usable is set.
 pub async fn request_auth(runtime: &ModelRuntime, model: &Model) -> Result<RequestAuth, String> {
-    request_auth_as(runtime, model, None).await
+    let accounts = request_accounts(runtime, &model.provider, None)?;
+    request_auth_as(runtime, model, accounts.first().map(String::as_str)).await
 }
 
 /// [`request_auth`] with the credential of `account` (pi-rust `before_provider_auth`): an extension
@@ -42,7 +45,9 @@ pub async fn request_auth_as(
     account: Option<&str>,
 ) -> Result<RequestAuth, String> {
     let account = account.filter(|account| *account != model.provider);
+    let native = account.and_then(account_provider) == Some(model.provider.as_str());
     if let Some(account) = account
+        && !native
         && runtime.account_base(account).as_deref() != Some(model.provider.as_str())
     {
         return Err(format!("{account} is not an account of provider {}", model.provider));
@@ -55,6 +60,10 @@ pub async fn request_auth_as(
     };
     let resolved = match custom {
         Some(resolved) => resolved?,
+        None if native => resolver
+            .resolve_login_account(auth_id, &model.provider, &model.id)
+            .await
+            .map_err(|error| error.to_string())?,
         None => resolver
             .resolve_account_for_model(auth_id, &model.provider, &model.id, &AuthOverrides::default())
             .await
@@ -72,21 +81,69 @@ pub async fn request_auth_as(
             {
                 model.base_url = base_url.clone();
             }
-            Ok(RequestAuth { model, auth: resolved.auth, env: resolved.env })
+            let mut auth = resolved.auth;
+            if resolved.source.as_deref() == Some("OAuth")
+                && matches!(model.provider.as_str(), "openai" | "openai-codex")
+            {
+                let expected = if model.provider == "openai" { "openai-responses" } else { "openai-codex-responses" };
+                if model.api != expected {
+                    return Err(format!(
+                        "{} OAuth requires the {expected} API. Select a model from /model.",
+                        model.provider
+                    ));
+                }
+                model.headers.retain(|name, _| !name.eq_ignore_ascii_case("authorization"));
+                auth.headers.retain(|name, _| !name.eq_ignore_ascii_case("authorization"));
+            }
+            Ok(RequestAuth { model, auth, env: resolved.env })
         }
         _ => {
             let stored = resolver.store().read(auth_id).await.ok().flatten();
             Err(match stored {
-                Some(Credential::OAuth(_)) => oauth_failed_message(auth_id),
-                _ => format_no_api_key_found_message(auth_id),
+                Some(Credential::OAuth(_)) => oauth_failed_message(&model.provider),
+                _ => format_no_api_key_found_message(&model.provider),
             })
         }
     }
 }
 
+pub(super) fn request_accounts(
+    runtime: &ModelRuntime,
+    provider: &str,
+    explicit: Option<String>,
+) -> Result<Vec<String>, String> {
+    if let Some(account) = explicit {
+        return Ok(vec![account]);
+    }
+    if runtime.has_runtime_api_key(provider) {
+        return Ok(vec![provider.into()]);
+    }
+    let mut candidates = runtime.login_accounts.candidates(provider);
+    if candidates.len() > 1 {
+        let mut next_reset = None;
+        candidates.retain(|id| match runtime.login_accounts.waiting(id) {
+            None => true,
+            Some(wait) => {
+                next_reset = Some(next_reset.map_or(wait, |earliest: std::time::Duration| earliest.min(wait)));
+                false
+            }
+        });
+        if let Some(wait) = next_reset.filter(|_| candidates.is_empty()) {
+            return Err(format!(
+                "{provider} account quota exceeded. Next account check in {} min. Manage accounts with /login {provider}.",
+                wait.as_secs().div_ceil(60).max(1),
+            ));
+        }
+    }
+    Ok(candidates)
+}
+
 #[cfg(test)]
 #[path = "auth_kimi_tests.rs"]
 mod kimi_tests;
+#[cfg(test)]
+#[path = "auth_quota_tests.rs"]
+mod quota_tests;
 
 /// Install telemetry: `PI_TELEMETRY` when set, else the `enableInstallTelemetry` setting.
 pub fn install_telemetry_enabled(settings: &SettingsManager) -> bool {
@@ -137,7 +194,10 @@ pub fn apply_request_settings(options: &mut StreamOptions, request: &RequestAuth
     let provider = settings.provider_retry_settings();
     let idle = settings.http_idle_timeout_ms().ok().filter(|timeout| *timeout > 0);
     options.timeout_ms = options.timeout_ms.or(provider.timeout_ms).or(idle);
-    options.max_retries = options.max_retries.or(provider.max_retries);
+    options.max_retries = options
+        .max_retries
+        .or(provider.max_retries)
+        .or_else(|| (cfg!(feature = "onx-native") && request.model.provider == "opencode-go").then_some(4));
     options.max_retry_delay_ms = options.max_retry_delay_ms.or(Some(provider.max_retry_delay_ms));
     if let Ok(Some(timeout)) = settings.websocket_connect_timeout_ms() {
         options.websocket_connect_timeout_ms = options.websocket_connect_timeout_ms.or(Some(timeout));
@@ -195,25 +255,102 @@ pub fn auth_stream_fn(
                     }
                 }
             }
-            let mut observers = None;
-            let account = super::extension_hooks::request_account(&hooks, &model).await;
-            let mut upstream = match request_auth_as(&runtime, &model, account.as_deref()).await {
-                Ok(request) => {
-                    apply_request_settings(&mut options, &request, &settings);
-                    super::extension_hooks::apply_header_hooks(&hooks, &mut options).await;
-                    observers = super::extension_hooks::install_request_observers(&hooks, &mut options);
-                    match &inner {
-                        Some(stream_fn) => stream_fn(&request.model, &context, options),
-                        None => pi_ai::stream(&request.model, &context, options),
+            let explicit = super::extension_hooks::request_account(&hooks, &model).await;
+            let track_quota = explicit.is_none()
+                && !runtime.has_runtime_api_key(&model.provider)
+                && runtime.login_accounts.has_additional(&model.provider);
+            let accounts = match request_accounts(&runtime, &model.provider, explicit) {
+                Ok(accounts) => accounts,
+                Err(message) => {
+                    let mut error = error_stream(&model, StopReason::Error, message);
+                    while let Some(event) = error.next().await {
+                        sender.push(event);
+                    }
+                    return;
+                }
+            };
+            let recover = matches!(model.provider.as_str(), "openai" | "openai-codex");
+            let mut accounts = accounts.into_iter().peekable();
+            'accounts: while let Some(auth_id) = accounts.next() {
+                for attempt in 0..=1 {
+                    let request = match request_auth_as(&runtime, &model, Some(&auth_id)).await {
+                        Ok(request) => request,
+                        Err(message) => {
+                            sender.push(AssistantMessageEvent::Error {
+                                reason: StopReason::Error,
+                                error: pi_ai::AssistantMessage {
+                                    stop_reason: StopReason::Error,
+                                    error_message: Some(message),
+                                    ..pi_ai::AssistantMessage::empty(&model)
+                                },
+                            });
+                            return;
+                        }
+                    };
+                    let mut attempt_options = options.clone();
+                    apply_request_settings(&mut attempt_options, &request, &settings);
+                    super::extension_hooks::apply_header_hooks(&hooks, &mut attempt_options).await;
+                    let observers = super::extension_hooks::install_request_observers(&hooks, &mut attempt_options);
+                    let mut upstream = match &inner {
+                        Some(stream_fn) => stream_fn(&request.model, &context, attempt_options),
+                        None => pi_ai::stream(&request.model, &context, attempt_options),
+                    };
+                    let mut first = true;
+                    let mut retry = false;
+                    let mut start = None;
+                    while let Some(mut event) = upstream.next().await {
+                        if let Some(observers) = &observers {
+                            observers.settled().await;
+                        }
+                        if track_quota && first && matches!(event, AssistantMessageEvent::Start { .. }) {
+                            start = Some(event);
+                            continue;
+                        }
+                        if let AssistantMessageEvent::Error { error, .. } = &mut event
+                            && let Some(message) = &mut error.error_message
+                        {
+                            if track_quota && error.stop_reason == StopReason::Error && is_account_quota_error(message)
+                            {
+                                runtime.login_accounts.exhaust(&auth_id, message);
+                                // Cool down partial responses too, but never replay their published output.
+                                if first
+                                    && error.content.is_empty()
+                                    && error.usage == pi_ai::Usage::default()
+                                    && accounts.peek().is_some()
+                                    && !options.cancel.is_cancelled()
+                                {
+                                    continue 'accounts;
+                                }
+                            }
+                            if first
+                                && recover
+                                && (message == "Provider HTTP 401" || message.starts_with("Provider HTTP 401:"))
+                                && let Some(key) = request.auth.api_key.as_deref()
+                            {
+                                let provider = account_provider(&auth_id).unwrap_or(&auth_id);
+                                if attempt == 0 && !options.cancel.is_cancelled() {
+                                    retry = tokio::select! {
+                                        biased;
+                                        () = options.cancel.cancelled() => false,
+                                        result = runtime.resolver().refresh_rejected_login(&auth_id, provider, key) => result.unwrap_or(false),
+                                    };
+                                }
+                                if retry {
+                                    break;
+                                }
+                                message.push_str(&format!(" Reconnect this provider with /login {}.", model.provider));
+                            }
+                        }
+                        first = false;
+                        if let Some(event) = start.take() {
+                            sender.push(event);
+                        }
+                        sender.push(event);
+                    }
+                    if !retry {
+                        break 'accounts;
                     }
                 }
-                Err(message) => error_stream(&model, StopReason::Error, message),
-            };
-            while let Some(event) = upstream.next().await {
-                if let Some(observers) = &observers {
-                    observers.settled().await;
-                }
-                sender.push(event);
             }
         });
         stream
@@ -299,6 +436,24 @@ mod request_settings_tests {
         let off = captured(&nim, false, &[]).identity;
         assert_eq!(off, Some(ClientIdentity { attribution: Some(None), ..expected }));
         assert!(attribution_headers(&nim, off.as_ref()).is_empty());
+    }
+
+    #[cfg(feature = "onx-native")]
+    #[test]
+    fn opencode_go_requests_retry_transient_failures_by_default() {
+        let go = captured(&model("opencode-go", "https://opencode.ai/inference/go/openai/v1"), false, &[]);
+        assert_eq!(go.max_retries, Some(4));
+        assert_eq!(go.headers.get("x-opencode-session").map(String::as_str), Some("s-1"));
+
+        let auth = ModelAuth { api_key: Some("test-api-key".into()), ..ModelAuth::default() };
+        let settings = SettingsManager::in_memory(json!({"retry":{"provider":{"maxRetries":0}}}));
+        let mut explicit = StreamOptions::default();
+        apply_request_settings(
+            &mut explicit,
+            &RequestAuth { model: model("opencode-go", "https://opencode.ai/inference/go/openai/v1"), auth, env: None },
+            &settings,
+        );
+        assert_eq!(explicit.max_retries, Some(0));
     }
 
     #[test]

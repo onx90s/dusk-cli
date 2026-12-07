@@ -111,13 +111,16 @@ fn two_sessions() -> Vec<SessionInfo> {
 }
 
 #[test]
-fn ctrl_backspace_is_not_delete_when_the_query_is_not_empty() {
+fn ctrl_backspace_confirms_delete_of_the_filtered_selection() {
     let _kb = setup();
-    let selector = build(ready(two_sessions()), ready(Vec::new()), SessionSelectorOptions::default(), None);
+    let sessions = vec![named("a", "Alpha", "2026-01-01T00:00:00Z"), named("b", "Beta", "2026-01-01T00:00:00Z")];
+    let selector = build(ready(sessions.clone()), ready(Vec::new()), SessionSelectorOptions::default(), None);
     let changes = confirmation_recorder(&selector);
-    send(&selector, "a");
+    send(&selector, "Beta");
     send(&selector, keys::CTRL_BACKSPACE);
-    assert!(changes.is_empty());
+    assert_eq!(changes.get(), [Some(sessions[1].path.clone())]);
+    send(&selector, keys::ESCAPE);
+    assert_eq!(changes.get(), [Some(sessions[1].path.clone()), None]);
 }
 
 #[test]
@@ -252,6 +255,65 @@ fn threaded_sessions_sort_by_latest_activity_in_the_subtree() {
     assert!(position("└─ Child two") < position("Parent one"));
 }
 
+#[test]
+fn retained_running_session_shows_activity_and_cannot_be_deleted() {
+    let _kb = setup();
+    let session = make_session("running");
+    let path = session.path.clone();
+    let options = SessionSelectorOptions {
+        live_status: Some(Rc::new(move || [(path.clone(), "Running command…".into())].into())),
+        ..SessionSelectorOptions::default()
+    };
+    let selector = build(ready(vec![session.clone()]), ready(Vec::new()), options, None);
+    let errors = Calls::new();
+    {
+        let list = selector.borrow().session_list();
+        let mut list = list.borrow_mut();
+        list.on_error = Some(Box::new(errors.recorder()));
+    }
+    let output = text(&selector, 120);
+    assert!(output.contains(pi_tui::Loader::FIRST_FRAME) && output.contains("Running command…"), "{output}");
+    send(&selector, CTRL_D);
+    assert_eq!(errors.get(), ["Cannot delete a running session; stop it with /multi-session first".to_string()]);
+}
+
+#[test]
+fn live_activity_uses_the_configured_spinner_frames() {
+    let _kb = setup();
+    let session = make_session("running");
+    let path = session.path.clone();
+    let busy = Rc::new(std::cell::Cell::new(false));
+    let live = busy.clone();
+    let started = Calls::new();
+    let starts = started.clone();
+    let options = SessionSelectorOptions {
+        live_status: Some(Rc::new(move || live.get().then(|| (path.clone(), "Working".into())).into_iter().collect())),
+        live_spinner: Some(Rc::new(move || {
+            starts.push(());
+            pi_tui::Loader::new(
+                None,
+                Rc::new(str::to_owned),
+                Rc::new(str::to_owned),
+                "",
+                Some(pi_tui::components::LoaderIndicatorOptions { frames: Some(vec!["|".into()]), interval_ms: None }),
+            )
+        })),
+        ..SessionSelectorOptions::default()
+    };
+    let selector = build(ready(vec![session]), ready(Vec::new()), options, None);
+    assert!(!text(&selector, 120).contains("Working"));
+    assert!(started.get().is_empty());
+    busy.set(true);
+    let output = text(&selector, 120);
+    assert!(output.contains("› | hello") && output.contains("Working"), "{output}");
+    assert_eq!(started.get().len(), 1);
+    busy.set(false);
+    assert!(!text(&selector, 120).contains("Working"));
+    busy.set(true);
+    assert!(text(&selector, 120).contains("Working"));
+    assert_eq!(started.get().len(), 2);
+}
+
 #[cfg(unix)]
 #[test]
 fn current_session_is_active_across_symlink_aliases() {
@@ -279,6 +341,8 @@ fn rename_options(show_rename_hint: bool, renames: Option<&Calls<(PathBuf, Strin
             }) as RenameSessionFn
         }),
         show_rename_hint: Some(show_rename_hint),
+        live_status: None,
+        live_spinner: None,
     }
 }
 

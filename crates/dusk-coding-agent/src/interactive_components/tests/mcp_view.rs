@@ -236,9 +236,9 @@ fn menus_describe_servers_actions_tools_and_exposures() {
     assert_eq!(
         labels(&menu),
         [
-            pair("issues", Some("needs sign-in · codemode · global")),
-            pair("docs", Some("connected · 2 tools · resources · codemode · project")),
-            pair("old", Some("disabled · codemode · global")),
+            pair("issues", Some("? needs sign-in · codemode · global")),
+            pair("docs", Some("✓ connected · 2 tools · resources · codemode · project")),
+            pair("old", Some("○ disabled · codemode · global")),
         ]
     );
     assert_eq!((menu.confirm_label.as_str(), menu.cancel_label.as_str(), menu.error), ("manage", "close", None));
@@ -251,7 +251,7 @@ fn menus_describe_servers_actions_tools_and_exposures() {
     assert_eq!(menu.title, "MCP server docs");
     assert_eq!(
         menu.details.as_deref(),
-        Some("docs-server --stdio\nproject: /cfg/project/mcp.json\nState: connected · 2 tools · resources")
+        Some("docs-server --stdio\nproject: /cfg/project/mcp.json\nState: ✓ connected · 2 tools · resources")
     );
     let saved = Some("saved to the project mcp.json");
     let expected = [
@@ -438,7 +438,7 @@ async fn shows_idle_lazy_servers_and_toggles_the_lifecycle() {
             (status.lifecycle, status.state, status.tools) = (McpLifecycle::Lazy, None, Vec::new());
         });
         let menu = servers_menu(&*servers);
-        assert_eq!(menu.items[1].description.as_deref(), Some("idle, connects on first use · codemode · project"));
+        assert_eq!(menu.items[1].description.as_deref(), Some("· idle, connects on first use · codemode · project"));
         let saved = Some("saved to the project mcp.json");
         let expected = [
             pair("Connect", None),

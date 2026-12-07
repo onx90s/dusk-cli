@@ -8,11 +8,11 @@ const PLAIN = new Set([Object.prototype, Array.prototype, null]);
 export function plain(value, member, seen = new Set()) {
 	const type = typeof value;
 	if (type === "function" || type === "symbol" || type === "bigint") {
-		throw new TypeError(`${member} must be JSON data in pi-rust`);
+		throw new TypeError(`${member} must be JSON data in Dusk CLI`);
 	}
 	if (value === null || type !== "object") return value;
 	if (seen.has(value) || !PLAIN.has(Object.getPrototypeOf(value))) {
-		throw new TypeError(`${member} must be JSON data in pi-rust`);
+		throw new TypeError(`${member} must be JSON data in Dusk CLI`);
 	}
 	seen.add(value);
 	for (const item of Object.values(value)) plain(item, member, seen);

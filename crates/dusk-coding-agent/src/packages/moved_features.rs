@@ -90,7 +90,7 @@ pub fn missing_features(settings: &SettingsManager, marketplace: &Marketplace) -
         .collect()
 }
 
-/// `pi doctor` warnings for [`missing_features`].
+/// `dusk doctor` warnings for [`missing_features`].
 pub fn doctor_warnings(settings: &SettingsManager, marketplace: &Marketplace) -> Vec<String> {
     missing_features(settings, marketplace)
         .into_iter()
@@ -172,7 +172,7 @@ mod tests {
         assert_eq!(MovedFeature::from_slash_command("/terminal-setup"), Some(MovedFeature::ITerm2));
         assert_eq!(MovedFeature::from_slash_command("/statuslines"), None);
         assert_eq!(MovedFeature::from_slash_command("statusline"), None);
-        assert!(MovedFeature::StatusLine.hint().contains("`pi install marketplace:statusline`"));
+        assert!(MovedFeature::StatusLine.hint().contains("`dusk install marketplace:statusline`"));
     }
 
     #[test]
@@ -195,7 +195,7 @@ mod tests {
         let settings = SettingsManager::in_memory(json!({"statusLine": {}, "terminal": {"iterm2": true}}));
         let warnings = doctor_warnings(&settings, &marketplace);
         assert_eq!(warnings.len(), 2);
-        assert!(warnings[0].contains("Run `pi install marketplace:statusline`"));
+        assert!(warnings[0].contains("Run `dusk install marketplace:statusline`"));
         assert!(doctor_warnings(&SettingsManager::in_memory(json!({})), &marketplace).is_empty());
     }
 }

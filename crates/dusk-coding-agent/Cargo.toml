@@ -1,16 +1,24 @@
 [package]
 name = "pi-coding-agent"
-description = "Interactive coding agent CLI for the pi agent harness"
+description = "Dusk CLI, an interactive coding agent"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 repository.workspace = true
 rust-version.workspace = true
+default-run = "dusk"
+autobins = false
 autotests = false
 
+[features]
+# Compile the Dusk native customization into the executable, with no plugin host at startup.
+onx-native = []
+# Optional local microphone capture and CPU speech recognition.
+voice = ["dep:cpal", "dep:sherpa-onnx"]
+
 [[bin]]
-name = "pi"
+name = "dusk"
 path = "src/main.rs"
 
 [[test]]
@@ -37,10 +45,14 @@ name = "experimental_radius"
 [[test]]
 name = "interactive_keybindings"
 
+[[test]]
+name = "native_memory"
+
 [dependencies]
 anyhow.workspace = true
 async-trait.workspace = true
 futures.workspace = true
+dusk-memory = { path = "../dusk-memory" }
 pi-agent.workspace = true
 pi-ai.workspace = true
 pi-chord = { path = "../dusk-chord", features = ["js"] }
@@ -80,7 +92,12 @@ unicode-normalization = "0.1.24"
 url = "2.5.8"
 zip = { version = "7", default-features = false, features = ["deflate-flate2"] }
 semver = "1.0.26"
+mimalloc.workspace = true
 agent-client-protocol-schema = { version = "=0.13.7", features = ["unstable_auth_methods", "unstable_end_turn_token_usage"] }
+
+[target.'cfg(any(target_os = "linux", windows))'.dependencies]
+cpal = { version = "0.17.3", optional = true }
+sherpa-onnx = { version = "=2.0.3", optional = true }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1.5", features = ["stdio", "process"] }

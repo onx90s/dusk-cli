@@ -9,6 +9,7 @@ use pi_tui::components::{LoaderIndicatorOptions, StyleFn};
 use pi_tui::utils::truncate_to_width_with;
 use pi_tui::{Component, Loader, Tui};
 
+use super::super::activity::ActivityMotion;
 use crate::agent_session::CompactionReason;
 use crate::interactive_components::{CountdownTimer, key_text};
 use crate::theme::{ThemeColor, theme};
@@ -56,8 +57,8 @@ impl StatusIndicator {
         indicator: Option<LoaderIndicatorOptions>,
         color: Option<StyleFn>,
     ) -> SharedIndicator {
-        let spinner = color.clone().unwrap_or_else(|| style(ThemeColor::Accent));
-        let text = color.unwrap_or_else(|| style(ThemeColor::Muted));
+        let spinner = color.clone().unwrap_or_else(|| style(ThemeColor::Text));
+        let text = color.unwrap_or_else(|| style(ThemeColor::Text));
         Self::shared(StatusKind::Working, tui, spinner, text, message, indicator)
     }
 
@@ -96,8 +97,10 @@ impl StatusIndicator {
             CompactionReason::Threshold => format!("Auto-compacting... {cancel}"),
         };
         let spinner = color.clone().unwrap_or_else(|| style(ThemeColor::Accent));
-        let text = color.unwrap_or_else(|| style(ThemeColor::Muted));
-        Self::shared(StatusKind::Compaction, tui, spinner, text, &label, None)
+        let text = color.clone().unwrap_or_else(|| style(ThemeColor::Muted));
+        // The motion frames carry the accent color, so they would replace a caller's style.
+        let motion = color.is_none().then(|| ActivityMotion::Compact.indicator(ThemeColor::Accent));
+        Self::shared(StatusKind::Compaction, tui, spinner, text, &label, motion)
     }
 
     /// Summarizing the abandoned branch during tree navigation.
@@ -168,6 +171,15 @@ mod tests {
     use pi_tui::testing::VirtualTerminal;
 
     use super::*;
+
+    #[test]
+    fn working_defaults_to_the_normal_text_color() {
+        let tui = Tui::new_main_screen(VirtualTerminal::shared(80, 24), TuiOptions::default());
+        let indicator = StatusIndicator::working(&tui, "Working…", None, None);
+        let line = indicator.borrow_mut().render_in_border(60);
+        assert!(line.contains(&theme().fg(ThemeColor::Text, "Working…")), "{line}");
+        indicator.borrow_mut().dispose();
+    }
 
     #[test]
     fn compaction_color_override_styles_spinner_and_message() {

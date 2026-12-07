@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use pi_ai::auth::{ApiKeyCredential, Credential};
+use pi_ai::auth::{ApiKeyCredential, AuthResolver, Credential, InMemoryCredentialStore};
 use serde_json::json;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -81,6 +81,19 @@ async fn offline_refresh_restores_from_the_store_without_requests() {
     assert_eq!(result, RefreshResult::default());
     assert_eq!(ids(&a.overlay_models()), ["cached"]);
     assert!(server.requests().is_empty());
+}
+
+#[tokio::test]
+async fn catalog_restore_defers_stored_key_commands_until_network_resolution() {
+    let stored = Credential::ApiKey(ApiKeyCredential { key: Some("!printf offline-test".into()), env: None });
+    let store = Arc::new(InMemoryCredentialStore::new([("opencode-go".into(), stored.clone())].into()));
+    let credentials = ResolverCredentials::new(Arc::new(AuthResolver::without_oauth(store)));
+    assert_eq!(credentials.stored("opencode-go").await.unwrap(), Some(stored.clone()));
+    #[cfg(unix)]
+    assert_eq!(
+        credentials.resolve("opencode-go", Some(&stored)).await.unwrap(),
+        Some(Credential::ApiKey(ApiKeyCredential { key: Some("offline-test".into()), env: None }))
+    );
 }
 
 #[tokio::test]

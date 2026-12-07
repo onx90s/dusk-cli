@@ -16,26 +16,26 @@ pub struct TerminalLaunch {
     pub args: Vec<String>,
 }
 
-/// This executable with `--terminal-login`, or `pi` from `PATH` when its path is unknown.
+/// This executable with `--terminal-login`, or `dusk` from `PATH` when its path is unknown.
 pub fn default_launch() -> TerminalLaunch {
     let command = std::env::current_exe()
         .ok()
         .map(|path| path.display().to_string())
         .filter(|path| !path.is_empty())
-        .unwrap_or_else(|| "pi".into());
+        .unwrap_or_else(|| crate::resources::brand::APP_NAME.into());
     TerminalLaunch { command, args: vec![TERMINAL_LOGIN_FLAG.into()] }
 }
 
 /// The advertised methods: the registry `type: terminal` shape, plus Zed's
 /// `_meta["terminal-auth"]` launch spec when the client supports it.
 pub fn auth_methods(supports_terminal_auth_meta: bool, launch: &TerminalLaunch) -> Vec<AuthMethod> {
-    let mut method = AuthMethodTerminal::new(PI_SETUP_METHOD_ID, "Launch pi in the terminal")
-        .description("Start pi in an interactive terminal to configure API keys or login")
+    let mut method = AuthMethodTerminal::new(PI_SETUP_METHOD_ID, "Launch Dusk in the terminal")
+        .description("Start Dusk in an interactive terminal to configure API keys or login")
         .args(vec![TERMINAL_LOGIN_FLAG.into()])
         .env(HashMap::new());
     if supports_terminal_auth_meta {
         let mut meta = Map::new();
-        let spec = json!({"command": launch.command, "args": launch.args, "label": "Launch pi"});
+        let spec = json!({"command": launch.command, "args": launch.args, "label": "Launch Dusk"});
         meta.insert("terminal-auth".into(), spec);
         method = method.meta(meta);
     }

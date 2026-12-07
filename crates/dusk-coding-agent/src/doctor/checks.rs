@@ -1,4 +1,4 @@
-//! The install, `PATH`, MCP, and terminal parts of `pi doctor`.
+//! The install, `PATH`, MCP, and terminal parts of `dusk doctor`.
 
 use std::ffi::OsStr;
 use std::io::IsTerminal;

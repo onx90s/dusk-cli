@@ -57,9 +57,13 @@ async fn native_entries_resolve_toggle_and_load_with_their_package() {
     let entries = crate::extensions::load_entries(&loader.resources().extensions);
     let native: Vec<(&str, &serde_json::Value)> =
         entries.iter().filter_map(|entry| Some((entry.path.as_str(), entry.native.as_ref()?))).collect();
-    assert_eq!(native.len(), 1);
-    assert_eq!(native[0].0, "native:@x/tools/todo");
-    let program = crate::packages::manifest::native_program(&pkg, "bin/ext");
-    assert_eq!(native[0].1["command"], program.display().to_string());
-    assert_eq!(native[0].1["args"], json!(["todo"]));
+    if cfg!(feature = "onx-native") {
+        assert!(native.is_empty());
+    } else {
+        assert_eq!(native.len(), 1);
+        assert_eq!(native[0].0, "native:@x/tools/todo");
+        let program = crate::packages::manifest::native_program(&pkg, "bin/ext");
+        assert_eq!(native[0].1["command"], program.display().to_string());
+        assert_eq!(native[0].1["args"], json!(["todo"]));
+    }
 }

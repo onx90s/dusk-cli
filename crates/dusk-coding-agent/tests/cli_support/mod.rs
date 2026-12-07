@@ -142,14 +142,18 @@ pub fn isolate<'a>(command: &'a mut Command, root: &Path) -> &'a mut Command {
 /// What [`isolate`] sets, as pairs for APIs that can only add variables, such as
 /// `RpcClientOptions::env`: removed credential variables become blank, which pi treats as unset.
 pub fn isolated_env(root: &Path) -> Vec<(String, String)> {
-    let mut command = Command::new("pi");
+    let mut command = Command::new("dusk");
     isolate(&mut command, root);
     let text = |value: &std::ffi::OsStr| value.to_string_lossy().into_owned();
     command.get_envs().map(|(name, value)| (text(name), value.map(text).unwrap_or_default())).collect()
 }
 
 pub fn pi(root: &Path, args: &[&str], stdin: Option<&str>) -> Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_pi"));
+    dusk_with_input(root, args, stdin.map(str::as_bytes))
+}
+
+pub fn dusk_with_input(root: &Path, args: &[&str], stdin: Option<&[u8]>) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_dusk"));
     let mut child = isolate(&mut command, root)
         .args(args)
         .current_dir(root.join("work"))
@@ -160,7 +164,7 @@ pub fn pi(root: &Path, args: &[&str], stdin: Option<&str>) -> Output {
         .unwrap();
     if let Some(input) = stdin {
         use std::io::Write;
-        child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+        child.stdin.take().unwrap().write_all(input).unwrap();
     }
     child.wait_with_output().unwrap()
 }

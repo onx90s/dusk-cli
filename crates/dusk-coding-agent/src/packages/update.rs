@@ -1,4 +1,4 @@
-//! `pi update` for packages and background update checks. Unpinned npm packages update in
+//! `dusk update` for packages and background update checks. Unpinned npm packages update in
 //! one install per scope, git checkouts reconcile in parallel, and URL archives download
 //! again only when the server reports a change.
 

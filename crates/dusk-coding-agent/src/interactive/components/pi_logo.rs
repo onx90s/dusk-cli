@@ -1,39 +1,39 @@
-//! The pi logo: 4 cells wide and 2 lines tall, drawn with half blocks in fixed brand colors that
-//! follow the terminal's color mode (upstream `components/pi-logo.ts`). pi-rust draws the same
-//! glyph in rust tones instead of upstream's coral, blue, and yellow.
+//! Dusk's horizon mark, drawn in half blocks. The internal `pi_logo` names keep the
+//! existing layout and animation hooks.
 
 use pi_tui::colors::{Color, background_ansi, foreground_ansi, rgb_color};
 use pi_tui::is_apple_terminal_session;
 
-use crate::theme::theme;
+use crate::resources::brand::app_title;
+use crate::theme::{ThemeColor, theme};
 
 const RESET: &str = "\x1b[0m";
 
-/// The logo's top bar (rust orange), left leg (oxide), and right leg (copper).
-pub const PI_LOGO_COLORS: [[f64; 3]; 3] = [[222.0, 94.0, 40.0], [163.0, 59.0, 26.0], [230.0, 152.0, 79.0]];
+/// The sunset, horizon, and last light.
+pub const PI_LOGO_COLORS: [[f64; 3]; 3] = [[190.0, 158.0, 215.0], [101.0, 84.0, 137.0], [236.0, 186.0, 177.0]];
 
 /// Width of the logo in cells.
 pub const PI_LOGO_WIDTH: usize = 4;
 /// Height of the logo in lines.
 pub const PI_LOGO_HEIGHT: usize = 2;
 
-/// The glyph's pixels: `t` top bar, `l` left leg, `r` right leg.
-const PI_PIXELS: [&str; 4] = ["ttt.", "l.t.", "ll.r", "l..r"];
+/// The full-block version of the same 4×4 pixel mark.
+const PI_PIXELS: [&str; 4] = [".ss.", "spps", "hhhh", ".hh."];
 
 fn brand(index: usize) -> Color {
     let [r, g, b] = PI_LOGO_COLORS[index];
     rgb_color(r, g, b).unwrap_or(Color::Indexed(7))
 }
 
-fn rust() -> Color {
+fn sunset() -> Color {
     brand(0)
 }
 
-fn oxide() -> Color {
+fn horizon() -> Color {
     brand(1)
 }
 
-fn copper() -> Color {
+fn last_light() -> Color {
     brand(2)
 }
 
@@ -41,8 +41,11 @@ fn copper() -> Color {
 pub fn pi_logo_lines() -> [String; PI_LOGO_HEIGHT] {
     let mode = theme().get_color_mode();
     let fg = |color: Color| foreground_ansi(&color, mode);
-    let top = format!("{}{}▀{RESET}{}▀█{RESET} ", fg(rust()), background_ansi(&oxide(), mode), fg(rust()));
-    let bottom = format!("{}█▀{RESET} {}█{RESET}", fg(oxide()), fg(copper()));
+    let sunset = fg(sunset());
+    let horizon = fg(horizon());
+    let light = background_ansi(&last_light(), mode);
+    let top = format!("{sunset}▄{light}▀▀{RESET}{sunset}▄{RESET}");
+    let bottom = format!("{horizon}▀██▀{RESET}");
     [top, bottom]
 }
 
@@ -54,9 +57,9 @@ pub fn pi_logo_large_lines() -> [String; 4] {
         let cells: Vec<String> = row
             .bytes()
             .map(|pixel| match pixel {
-                b't' => format!("{}██{RESET}", foreground_ansi(&rust(), mode)),
-                b'l' => format!("{}██{RESET}", foreground_ansi(&oxide(), mode)),
-                b'r' => format!("{}██{RESET}", foreground_ansi(&copper(), mode)),
+                b's' => format!("{}██{RESET}", foreground_ansi(&sunset(), mode)),
+                b'h' => format!("{}██{RESET}", foreground_ansi(&horizon(), mode)),
+                b'p' => format!("{}██{RESET}", foreground_ansi(&last_light(), mode)),
                 _ => "  ".to_string(),
             })
             .collect();
@@ -69,10 +72,10 @@ pub fn supports_pi_logo() -> bool {
     !is_apple_terminal_session()
 }
 
-/// Text fallback for the logo: "Pi" in the logo's rust orange and copper.
+/// Text wordmark in the current theme.
 pub fn pi_wordmark() -> String {
-    let mode = theme().get_color_mode();
-    format!("{}P{RESET}{}i{RESET}", foreground_ansi(&rust(), mode), foreground_ansi(&copper(), mode))
+    let theme = theme();
+    theme.fg(ThemeColor::Accent, &theme.bold(app_title()))
 }
 
 #[cfg(test)]
@@ -82,10 +85,10 @@ mod tests {
     use crate::theme::tests::global_state;
 
     #[test]
-    fn draws_the_pi_glyph_in_rust_tones() {
+    fn draws_the_dusk_horizon_and_wordmark() {
         let _theme = global_state();
-        assert_eq!(plain(&pi_logo_lines()), ["▀▀█ ", "█▀ █"]);
-        assert!(pi_logo_lines()[0].contains("\x1b[38;2;222;94;40m") || pi_logo_lines()[0].contains("\x1b[38;5;"));
-        assert_eq!(plain(&pi_logo_large_lines()), ["██████", "██  ██", "████  ██", "██    ██"]);
+        assert_eq!(plain(&pi_logo_lines()), ["▄▀▀▄", "▀██▀"]);
+        assert_eq!(plain(&pi_logo_large_lines()), ["  ████", "████████", "████████", "  ████"]);
+        assert_eq!(plain(&[pi_wordmark()]), [app_title()]);
     }
 }

@@ -60,13 +60,14 @@ const BOOL: &[&str] = &["true", "false"];
 
 /// Submenu factories of the items that open one.
 pub(super) struct Submenus {
+    pub memory: SubmenuFactory,
     pub model_thinking: SubmenuFactory,
     pub model_thinking_summary: String,
     pub theme: SubmenuFactory,
     pub providers: SubmenuFactory,
 }
 
-/// Every setting in upstream order; image settings follow auto-compact.
+/// Root settings in display order.
 pub(super) fn build_items(config: &SettingsConfig, supports_images: bool, submenus: Submenus) -> Vec<SettingItem> {
     let follow_up_key = key_display_text("app.message.followUp");
     let cycle_thinking_key = key_display_text("app.thinking.cycle");
@@ -75,13 +76,53 @@ pub(super) fn build_items(config: &SettingsConfig, supports_images: bool, submen
     let http_values: Vec<&str> = HTTP_IDLE_TIMEOUT_CHOICES.iter().map(|(label, _)| *label).collect();
     let trust_values: Vec<&str> = DefaultProjectTrust::ALL.iter().map(|trust| trust.label()).collect();
 
-    let mut items = vec![item(
-        "autocompact",
-        "Auto-compact",
-        "Automatically compact context when it gets too large",
-        bool_str(config.auto_compact),
-        BOOL,
-    )];
+    let mut items = vec![
+        item(
+            "autocompact",
+            "Auto-compact",
+            "Automatically compact context when it gets too large",
+            bool_str(config.auto_compact),
+            BOOL,
+        ),
+        item(
+            "confirm-each-action",
+            "Confirm each action",
+            "Ask before each tool call in the interactive chat",
+            bool_str(config.confirm_each_action),
+            BOOL,
+        ),
+        submenu_item(
+            "native-memory",
+            "Memory",
+            "Enable or reset local AI memory across all workspaces and agents",
+            super::memory::summary(config.native_memory),
+            submenus.memory,
+        ),
+        item(
+            "clarify-project-requests",
+            "Clarify project requests",
+            "Ask when a missing project detail would change the implementation",
+            bool_str(config.clarify_project_requests),
+            BOOL,
+        ),
+        item(
+            "subagent-cheapest-model",
+            "Subagent cheapest model",
+            "Use the cheapest configured subscription model for subagents (e.g. opencode-go/deepseek-v4.1-flash)",
+            bool_str(config.subagent_use_cheapest_model),
+            BOOL,
+        ),
+    ];
+    #[cfg(all(feature = "voice", any(target_os = "linux", windows)))]
+    if let Some(enabled) = config.voice_enabled {
+        items.push(item(
+            "voice",
+            "Voice dictation",
+            "Listen for ‘OK Dusk’ on this CLI only and insert Portuguese speech into the draft",
+            bool_str(enabled),
+            BOOL,
+        ));
+    }
     if supports_images {
         items.push(item(
             "show-images",
@@ -107,11 +148,11 @@ pub(super) fn build_items(config: &SettingsConfig, supports_images: bool, submen
             BOOL,
         ),
         item("block-images", "Block images", "Prevent images from being sent to LLM providers", bool_str(config.block_images), BOOL),
-        item("skill-commands", "Skill commands", "Register skills as /skill:name commands", bool_str(config.enable_skill_commands), BOOL),
+        item("skill-commands", "Skill commands", "Invoke skills as /skill:name commands and @skill:name mentions", bool_str(config.enable_skill_commands), BOOL),
         item(
             "show-hardware-cursor",
             "Show hardware cursor",
-            "Use the terminal cursor instead of Pi's drawn cursor",
+            "Use the terminal cursor instead of Dusk's drawn cursor",
             bool_str(config.show_hardware_cursor),
             BOOL,
         ),
@@ -334,6 +375,11 @@ pub(super) fn dispatch_change(callbacks: &mut SettingsCallbacks, id: &str, value
     let number = value.parse::<u64>().ok();
     match id {
         "autocompact" => (callbacks.on_auto_compact_change)(flag),
+        "confirm-each-action" => (callbacks.on_confirm_each_action_change)(flag),
+        #[cfg(all(feature = "voice", any(target_os = "linux", windows)))]
+        "voice" => (callbacks.on_voice_change)(flag),
+        "clarify-project-requests" => (callbacks.on_clarify_project_requests_change)(flag),
+        "subagent-cheapest-model" => (callbacks.on_subagent_use_cheapest_model_change)(flag),
         "show-images" => (callbacks.on_show_images_change)(flag),
         "image-width-cells" => number.into_iter().for_each(&mut callbacks.on_image_width_cells_change),
         "auto-resize-images" => (callbacks.on_auto_resize_images_change)(flag),

@@ -81,6 +81,13 @@ fn ansi_converts_styles_to_spans() {
 }
 
 #[test]
+fn ansi_ignores_out_of_range_palette_indices() {
+    assert_eq!(ansi_to_html("\x1b[38;5;99999999999999999999mx"), "x");
+    assert_eq!(ansi_to_html("\x1b[48;5;256;1mx"), "<span style=\"font-weight:bold\">x</span>");
+    assert_eq!(ansi_to_html("\x1b[38;5;255mx"), "<span style=\"color:#eeeeee\">x</span>");
+}
+
+#[test]
 fn theme_backgrounds_prefer_export_colors_then_derive() {
     let dark = ExportTheme::dark();
     assert_eq!(dark.backgrounds(), ["#21252c".to_string(), "#282c34".into(), "#4e2f1b".into()]);

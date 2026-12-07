@@ -6,9 +6,9 @@ pub(super) async fn run(action: &str, args: &[String], options: &PackageCommandO
     let valid = args.len() <= 1 && (action != "info" || args.len() == 1);
     if !valid || args.first().is_some_and(|arg| arg.starts_with('-')) {
         io.error(if action == "info" {
-            "Usage: pi extensions info <name>"
+            "Usage: dusk extensions info <name>"
         } else {
-            "Usage: pi extensions search [query]"
+            "Usage: dusk extensions search [query]"
         });
         return 1;
     }
@@ -41,7 +41,7 @@ async fn browse(marketplace: &Marketplace, action: &str, query: Option<&str>) ->
             .find(|entry| entry.name == name)
             .ok_or_else(|| anyhow::anyhow!("Marketplace extension not found: {name}"))?;
         return Ok(format!(
-            "{} ({})\n{}\nVersion: {}\nRelease: {}\nInstalled: {}\nPlatforms: {}\nTags: {}\nInstall: pi install marketplace:{}",
+            "{} ({})\n{}\nVersion: {}\nRelease: {}\nInstalled: {}\nPlatforms: {}\nTags: {}\nInstall: dusk install marketplace:{}",
             entry.display_name,
             entry.name,
             entry.description,

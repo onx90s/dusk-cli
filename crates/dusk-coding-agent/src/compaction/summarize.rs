@@ -244,7 +244,13 @@ pub async fn summarize_compaction(
     };
     let (read_files, modified_files) = compute_file_lists(&preparation.file_ops);
     summary.push_str(&format_file_operations(&read_files, &modified_files));
-    let details = serde_json::to_value(CompactionDetails { read_files, modified_files }).ok();
+    let mut details = serde_json::to_value(CompactionDetails { read_files, modified_files }).ok();
+    if !preparation.verification.is_empty() {
+        super::verification::append_to(&mut summary, &preparation.verification);
+        if let Some(details) = details.as_mut() {
+            details["verification"] = serde_json::json!(preparation.verification);
+        }
+    }
     Ok(CompactionResult {
         summary,
         first_kept_entry_id: preparation.first_kept_entry_id.clone(),

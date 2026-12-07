@@ -44,7 +44,8 @@ async fn first_time_setup_saves_theme_and_analytics() {
         let terminal = VirtualTerminal::shared(90, 30);
         feed(&terminal, &["\x1b"]);
         assert!(!show_first_time_setup_on(terminal, &skipped).await);
-        assert_eq!(skipped.theme_setting(), None);
+        let expected_skipped_theme = cfg!(feature = "onx-native").then_some("mono");
+        assert_eq!(skipped.theme_setting().as_deref(), expected_skipped_theme);
     })
     .await;
 }

@@ -11,7 +11,7 @@ use crate::resources::SourceScope;
 use crate::settings::SettingsScope;
 use crate::settings::schema::PackageSource;
 
-const NATIVE_PATH: &str = "native:@pi-rust-extensions/todo/todo";
+const NATIVE_PATH: &str = "native:@dusk-cli-extensions/todo/todo";
 
 fn backend(ui: &Ui, mock: &MockMarketplace) -> BrowserBackend {
     BrowserBackend {

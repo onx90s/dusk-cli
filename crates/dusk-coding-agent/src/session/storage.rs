@@ -1,23 +1,25 @@
 //! Reading session files: JSONL parsing, header discovery, and v1/v2 migration.
 
 use std::collections::HashSet;
-use std::io::{Read, Write};
+use std::fs::{File, OpenOptions};
+use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
 use super::entry::{CURRENT_SESSION_VERSION, FileEntry, SessionHeader};
-use super::ids::{generate_entry_id, resolve_path};
+use super::ids::{generate_entry_id, resolve_path, uuid_v4};
 
 /// Header discovery reads at most this much before giving up on a file.
 pub const MAX_SESSION_HEADER_SCAN_BYTES: u64 = 1024 * 1024;
 
 fn parse_line(line: &[u8]) -> Option<FileEntry> {
-    let text = String::from_utf8_lossy(line);
-    if text.trim().is_empty() {
+    // Parse the bytes directly: a 52 MB session is thousands of lines, and every avoided copy of
+    // a line is avoided twice (the text and the parsed value).
+    if line.iter().all(|byte| byte.is_ascii_whitespace()) {
         return None;
     }
-    match serde_json::from_str::<Value>(&text) {
+    match serde_json::from_slice::<Value>(line) {
         Ok(Value::Object(object)) => Some(object),
         _ => None,
     }
@@ -40,7 +42,9 @@ pub fn header_from_raw(raw: &FileEntry) -> Option<SessionHeader> {
     let text = |key: &str| raw.get(key).and_then(Value::as_str).map(String::from);
     Some(SessionHeader {
         kind: "session".into(),
-        version: raw.get("version").and_then(Value::as_u64).map(|version| version as u32),
+        version: raw.get("version").and_then(session_version).and_then(|version| {
+            (version.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&version)).then_some(version as u32)
+        }),
         id: text("id").unwrap_or_default(),
         timestamp: text("timestamp").unwrap_or_default(),
         cwd: text("cwd").unwrap_or_default(),
@@ -51,20 +55,59 @@ pub fn header_from_raw(raw: &FileEntry) -> Option<SessionHeader> {
 /// All lines of a session file. Empty when the file is missing or its first parsed line is not
 /// a session header. A valid file missing its final newline gets one appended.
 pub fn load_entries_from_file(path: &Path) -> Vec<FileEntry> {
-    let Ok(bytes) = std::fs::read(path) else { return Vec::new() };
-    let mut lines: Vec<&[u8]> = bytes.split(|byte| *byte == b'\n').collect();
-    let pending = lines.pop().unwrap_or_default();
-    let mut entries: Vec<FileEntry> = lines.into_iter().filter_map(parse_line).collect();
-    entries.extend(parse_line(pending));
-    if entries.first().is_none_or(|first| !is_header(first)) {
-        return Vec::new();
-    }
-    if !pending.is_empty()
-        && let Ok(mut file) = std::fs::OpenOptions::new().append(true).open(path)
-    {
-        let _ = file.write_all(b"\n");
+    let Ok(file) = File::open(path) else { return Vec::new() };
+    let mut reader = BufReader::with_capacity(64 * 1024, file);
+    let mut entries = Vec::new();
+    let mut line = Vec::new();
+    let mut bytes_read = 0;
+    loop {
+        line.clear();
+        let Ok(count) = reader.read_until(b'\n', &mut line) else { return Vec::new() };
+        if count == 0 {
+            break;
+        }
+        bytes_read += count as u64;
+        let terminated = line.last() == Some(&b'\n');
+        if terminated {
+            line.pop();
+        }
+        if let Some(entry) = parse_line(&line) {
+            if entries.is_empty() && !is_header(&entry) {
+                return Vec::new();
+            }
+            entries.push(entry);
+        }
+        if !terminated {
+            if !entries.is_empty() {
+                repair_missing_newline(path, reader.get_ref(), bytes_read);
+            }
+            break;
+        }
     }
     entries
+}
+
+fn repair_missing_newline(path: &Path, source: &File, bytes_read: u64) {
+    let Ok(mut writer) = OpenOptions::new().append(true).open(path) else { return };
+    if writer.lock().is_err() {
+        return;
+    }
+    let (Ok(original), Ok(current)) = (source.metadata(), writer.metadata()) else { return };
+    if original.len() != bytes_read
+        || current.len() != bytes_read
+        || original.modified().ok() != current.modified().ok()
+    {
+        return;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (original.dev(), original.ino()) != (current.dev(), current.ino()) {
+            return;
+        }
+    }
+    // Best effort: don't append after an observed change, and never overwrite another writer's bytes.
+    let _ = writer.write_all(b"\n");
 }
 
 /// Error for headers beyond [`MAX_SESSION_HEADER_SCAN_BYTES`].
@@ -85,21 +128,24 @@ impl std::error::Error for HeaderScanLimit {}
 
 /// The header from the first parsed line, reading at most the scan limit.
 pub fn read_session_header(path: &Path) -> anyhow::Result<Option<SessionHeader>> {
-    let file = std::fs::File::open(path)?;
-    let mut buffer = Vec::new();
-    file.take(MAX_SESSION_HEADER_SCAN_BYTES + 1).read_to_end(&mut buffer)?;
-    let complete = buffer.len() as u64 <= MAX_SESSION_HEADER_SCAN_BYTES;
-    let mut lines: Vec<&[u8]> = buffer.split(|byte| *byte == b'\n').collect();
-    let pending = lines.pop().unwrap_or_default();
-    for line in lines {
-        if let Some(entry) = parse_line(line) {
+    let file = File::open(path)?;
+    let mut reader = BufReader::new(file.take(MAX_SESSION_HEADER_SCAN_BYTES + 1));
+    let mut line = Vec::new();
+    let mut remaining = MAX_SESSION_HEADER_SCAN_BYTES;
+    loop {
+        line.clear();
+        let count = reader.read_until(b'\n', &mut line)? as u64;
+        if count == 0 {
+            return Ok(None);
+        }
+        if count > remaining {
+            return Err(HeaderScanLimit(path.to_path_buf()).into());
+        }
+        if let Some(entry) = parse_line(&line) {
             return Ok(header_from_raw(&entry));
         }
+        remaining -= count;
     }
-    if !complete {
-        return Err(HeaderScanLimit(path.to_path_buf()).into());
-    }
-    Ok(parse_line(pending).and_then(|entry| header_from_raw(&entry)))
 }
 
 /// Best-effort header discovery: unreadable or oversized files are not sessions.
@@ -178,14 +224,19 @@ fn migrate_v2_to_v3(entries: &mut [FileEntry]) {
     }
 }
 
+/// Read a numeric version without mistaking a decimal or a numeric string for v1.
+pub(crate) fn session_version(version: &Value) -> Option<f64> {
+    version.as_f64().or_else(|| version.as_str()?.trim().parse::<f64>().ok()).filter(|v| v.is_finite())
+}
+
 /// Bring entries to the current version in place. Returns whether anything changed.
 pub fn migrate_session_entries(entries: &mut [FileEntry]) -> bool {
     let header = entries.iter().find(|entry| entry.get("type").and_then(Value::as_str) == Some("session"));
-    let version = header.and_then(|header| header.get("version")).and_then(Value::as_u64).unwrap_or(1);
-    if version >= u64::from(CURRENT_SESSION_VERSION) {
+    let version = header.and_then(|header| header.get("version")).and_then(session_version).unwrap_or(1.0);
+    if version >= f64::from(CURRENT_SESSION_VERSION) {
         return false;
     }
-    if version < 2 {
+    if version < 2.0 {
         migrate_v1_to_v2(entries);
     }
     migrate_v2_to_v3(entries);
@@ -193,29 +244,92 @@ pub fn migrate_session_entries(entries: &mut [FileEntry]) -> bool {
 }
 
 /// Write `lines` as JSONL, replacing the file (or failing if `create_new` and it exists).
+/// The lines go out through a `BufWriter`, so nothing holds a second copy of the file in memory,
+/// and a replacement lands through a sibling temp file plus `rename` so a crash cannot leave a
+/// half-written session.
 pub(crate) fn write_lines(path: &Path, lines: &[String], create_new: bool) -> anyhow::Result<()> {
+    write_lines_iter(path, lines.iter().cloned(), create_new)
+}
+
+/// Write any line iterator as JSONL without collecting it first.
+pub(crate) fn write_lines_iter(
+    path: &Path,
+    lines: impl Iterator<Item = String>,
+    create_new: bool,
+) -> anyhow::Result<()> {
     if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir)?;
     }
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true);
     if create_new {
-        options.create_new(true);
-    } else {
-        options.create(true).truncate(true);
+        return write_lines_to(File::create_new(path)?, lines);
     }
-    let mut file = options.open(path)?;
-    let mut text = String::new();
+    let temp = path.with_file_name(format!(".dusk-session-{}.tmp", uuid_v4()));
+    let file = File::create_new(&temp)?;
+    let result = write_lines_to(file, lines).and_then(|()| Ok(std::fs::rename(&temp, path)?));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    result
+}
+
+fn write_lines_to(file: File, lines: impl Iterator<Item = String>) -> anyhow::Result<()> {
+    let mut writer = BufWriter::with_capacity(64 * 1024, file);
     for line in lines {
-        text.push_str(line);
-        text.push('\n');
+        writer.write_all(line.as_bytes())?;
+        writer.write_all(b"\n")?;
     }
-    file.write_all(text.as_bytes())?;
+    writer.flush()?;
     Ok(())
 }
 
 pub(crate) fn append_line(path: &Path, line: &str) -> anyhow::Result<()> {
-    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
-    file.write_all(format!("{line}\n").as_bytes())?;
+    let mut file = OpenOptions::new().create(true).append(true).open(path)?;
+    // Serialize concurrent process/thread appends so JSONL records never interleave.
+    file.lock()?;
+    let bytes = line.as_bytes();
+    if bytes.len() < 4096 {
+        let mut stack = [0u8; 4096];
+        stack[..bytes.len()].copy_from_slice(bytes);
+        stack[bytes.len()] = b'\n';
+        file.write_all(&stack[..=bytes.len()])?;
+    } else {
+        let mut record = Vec::with_capacity(bytes.len() + 1);
+        record.extend_from_slice(bytes);
+        record.push(b'\n');
+        file.write_all(&record)?;
+    }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn concurrent_append_line_keeps_every_jsonl_record_intact() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("concurrent.jsonl");
+        let threads = 6usize;
+        let per_thread = 40usize;
+        let payload = "x".repeat(5000);
+        std::thread::scope(|scope| {
+            for t in 0..threads {
+                let path = path.clone();
+                let payload = payload.clone();
+                scope.spawn(move || {
+                    for i in 0..per_thread {
+                        let line = if i % 2 == 0 {
+                            format!(r#"{{"type":"message","t":{t},"i":{i}}}"#)
+                        } else {
+                            format!(r#"{{"type":"message","t":{t},"i":{i},"pad":"{payload}"}}"#)
+                        };
+                        append_line(&path, &line).unwrap();
+                    }
+                });
+            }
+        });
+        let content = std::fs::read_to_string(&path).unwrap();
+        let entries = parse_session_entries(&content);
+        assert_eq!(entries.len(), threads * per_thread);
+    }
 }

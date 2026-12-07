@@ -35,6 +35,35 @@ pub enum SummarizationSource {
 }
 
 /// One event of an [`super::AgentSession`], borrowed for the duration of a listener call.
+#[cfg(feature = "onx-native")]
+#[derive(Clone, Copy, Debug)]
+pub enum SubagentEventKind {
+    Created,
+    Started,
+    Named,
+    Completed,
+    Failed,
+    Steered,
+    Stopped,
+    Usage,
+}
+
+#[cfg(feature = "onx-native")]
+impl SubagentEventKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Created => "subagents:created",
+            Self::Started => "subagents:started",
+            Self::Named => "subagents:named",
+            Self::Completed => "subagents:completed",
+            Self::Failed => "subagents:failed",
+            Self::Steered => "subagents:steered",
+            Self::Stopped => "subagents:stopped",
+            Self::Usage => "subagents:usage",
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum AgentSessionEvent<'a> {
     /// Any agent event other than `agent_end`.
@@ -119,6 +148,11 @@ pub enum AgentSessionEvent<'a> {
     },
     /// `--max-turns` or `--max-cost` stopped the run, or kept a prompt from starting one (pi-rust).
     RunLimit(super::RunLimitStop),
+    #[cfg(feature = "onx-native")]
+    Subagent {
+        kind: SubagentEventKind,
+        agent: &'a Value,
+    },
 }
 
 impl AgentSessionEvent<'_> {
@@ -145,6 +179,8 @@ impl AgentSessionEvent<'_> {
             Self::ModelRouted { .. } => "model_routed",
             Self::CacheMiss { .. } => "cache_miss",
             Self::RunLimit(_) => "run_limit",
+            #[cfg(feature = "onx-native")]
+            Self::Subagent { kind, .. } => kind.as_str(),
         }
     }
 
@@ -259,6 +295,8 @@ impl AgentSessionEvent<'_> {
                 "notice": notice,
             }),
             Self::RunLimit(stop) => stop.to_json(),
+            #[cfg(feature = "onx-native")]
+            Self::Subagent { kind, agent } => json!({"type":kind.as_str(),"agent":agent}),
         }
     }
 }

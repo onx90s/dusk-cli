@@ -32,7 +32,14 @@ pub(super) struct Layout {
     pub status: Rc<RefCell<Container>>,
     /// Extension widgets above and below the editor.
     pub widgets_above: Rc<RefCell<Container>>,
+    #[cfg(feature = "onx-native")]
+    pub subagents: Rc<RefCell<Container>>,
     pub editor: Rc<RefCell<Container>>,
+    #[cfg(all(feature = "voice", any(target_os = "linux", windows)))]
+    pub voice: Rc<RefCell<Container>>,
+    /// The live `/swarm` row, below the prompt (Antigravity's swarm status line).
+    #[cfg(feature = "onx-native")]
+    pub swarm: Rc<RefCell<Container>>,
     pub widgets_below: Rc<RefCell<Container>>,
     pub footer: Rc<RefCell<Container>>,
     /// Fullscreen layout: the transcript scroll view above the fixed input dock.
@@ -58,6 +65,12 @@ impl Layout {
         let document = Rc::new(RefCell::new(document));
         let (pending, status, footer) = (shared_container(), shared_container(), shared_container());
         let (widgets_above, widgets_below) = (shared_container(), shared_container());
+        #[cfg(feature = "onx-native")]
+        let subagents = shared_container();
+        #[cfg(feature = "onx-native")]
+        let swarm = shared_container();
+        #[cfg(all(feature = "voice", any(target_os = "linux", windows)))]
+        let voice = shared_container();
         let transcript = ScrollView::new(
             document.clone(),
             ScrollViewOptions {
@@ -78,7 +91,13 @@ impl Layout {
                 entry(pending.clone(), dock_options(0)),
                 entry(status.clone(), dock_options(0)),
                 entry(widgets_above.clone(), dock_options(0)),
+                #[cfg(feature = "onx-native")]
+                entry(subagents.clone(), dock_options(0)),
                 entry(editor.clone(), dock_options(3)),
+                #[cfg(all(feature = "voice", any(target_os = "linux", windows)))]
+                entry(voice.clone(), dock_options(0)),
+                #[cfg(feature = "onx-native")]
+                entry(swarm.clone(), dock_options(0)),
                 entry(widgets_below.clone(), dock_options(0)),
                 entry(footer.clone(), dock_options(0)),
             ],
@@ -110,7 +129,13 @@ impl Layout {
             pending,
             status,
             widgets_above,
+            #[cfg(feature = "onx-native")]
+            subagents,
             editor,
+            #[cfg(all(feature = "voice", any(target_os = "linux", windows)))]
+            voice,
+            #[cfg(feature = "onx-native")]
+            swarm,
             widgets_below,
             footer,
             root: component(root),
@@ -125,7 +150,13 @@ impl Layout {
             self.pending.clone(),
             self.status.clone(),
             self.widgets_above.clone(),
+            #[cfg(feature = "onx-native")]
+            self.subagents.clone(),
             self.editor.clone(),
+            #[cfg(all(feature = "voice", any(target_os = "linux", windows)))]
+            self.voice.clone(),
+            #[cfg(feature = "onx-native")]
+            self.swarm.clone(),
             self.widgets_below.clone(),
             self.footer.clone(),
         ]

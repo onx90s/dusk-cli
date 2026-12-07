@@ -4,18 +4,24 @@
 use std::sync::Arc;
 
 use pi_ai::retry::{RetryEvent, RetryPolicy};
-use pi_ai::{AssistantMessage, Message, Model};
+use pi_ai::{AssistantMessage, Message, Model, UserContent};
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
-use super::{AgentSession, AgentSessionEvent, CompactionReason, SummarizationSource, lock};
+use super::{AgentSession, AgentSessionEvent, CompactionReason, StreamingBehavior, SummarizationSource, lock};
 use crate::compaction::{
     CompactionCheck, CompactionCheckInput, CompactionPreparation, CompactionResult, CompactionSettings, RetryEventFn,
     SummarizationOptions, check_compaction, estimate_tokens, exceeds_compaction_threshold, find_message_entry_id,
     prepare_compaction, summarize_compaction,
 };
+use crate::messages::{CustomMessage, CustomRole};
 use crate::session::NewCompaction;
 use crate::virtual_models::is_virtual_model;
+
+/// Hidden prompts that resume a task after compaction, per run.
+const MAX_COMPACTION_CONTINUATIONS: u32 = 2;
+const COMPACTION_CONTINUE_TYPE: &str = "dusk-compaction-continue";
+const COMPACTION_CONTINUE_PROMPT: &str = "The context was compacted because it reached the model's limit. Continue the task from where you left off, using the summary above; do not repeat finished work. If the task is already complete, reply with a one-line confirmation.";
 
 /// What `session_before_compact` handlers decided.
 enum BeforeCompact {
@@ -54,6 +60,7 @@ impl AgentSession {
             enabled: config.enabled,
             reserve_tokens: config.reserve_tokens,
             keep_recent_tokens: config.keep_recent_tokens,
+            max_context_percent: config.max_context_percent,
         }
     }
 
@@ -355,17 +362,33 @@ impl AgentSession {
             CompactionCheck::Nothing => false,
             CompactionCheck::Threshold => self.run_auto_compaction(CompactionReason::Threshold, false).await,
             CompactionCheck::Overflow { will_retry: false } => {
-                self.run_auto_compaction(CompactionReason::Overflow, false).await
+                // The provider dropped context silently and the model answered from what was
+                // left, so the task may be unfinished: continue it once compacted (Dusk CLI).
+                // Only when compaction made room: another request over the window fails again.
+                let compacted = self.auto_compact(CompactionReason::Overflow, false).await;
+                compacted
+                    && ((!self.context_over_threshold() && self.queue_compaction_continuation())
+                        || self.agent.has_queued_messages())
             }
             CompactionCheck::Overflow { will_retry: true } => {
+                self.compact_and_retry(CompactionReason::Overflow, assistant, entry_id, tool_results).await
+            }
+            // A virtual model's own window says nothing about the routed request, and its errors
+            // are routing errors: compact as before without retrying.
+            CompactionCheck::ThresholdRetry if is_virtual_model(&current) => {
+                self.run_auto_compaction(CompactionReason::Threshold, false).await
+            }
+            CompactionCheck::ThresholdRetry => {
+                // The error may be unrelated to the context, so keep the failed response visible
+                // unless the compaction actually happened.
                 lock(&self.state).overflow_recovery_attempted = true;
+                if !self.auto_compact(CompactionReason::Threshold, true).await {
+                    return self.agent.has_queued_messages();
+                }
                 let targets = entry_id.into_iter().chain(tool_results.iter().cloned()).collect();
                 self.omit_recovery_attempt(targets);
-                let retry = self.run_auto_compaction(CompactionReason::Overflow, true).await;
-                if retry {
-                    lock(&self.state).failed_response = Some(assistant.clone());
-                }
-                retry
+                lock(&self.state).failed_response = Some(assistant.clone());
+                true
             }
             CompactionCheck::RecoveryExhausted { error_message } => {
                 self.emit(&AgentSessionEvent::CompactionEnd {
@@ -381,8 +404,51 @@ impl AgentSession {
         }
     }
 
+    /// Omit the failed response and its tool results, compact, and retry the turn once.
+    async fn compact_and_retry(
+        &self,
+        reason: CompactionReason,
+        assistant: &AssistantMessage,
+        entry_id: Option<String>,
+        tool_results: &[String],
+    ) -> bool {
+        lock(&self.state).overflow_recovery_attempted = true;
+        let targets = entry_id.into_iter().chain(tool_results.iter().cloned()).collect();
+        self.omit_recovery_attempt(targets);
+        let retry = self.run_auto_compaction(reason, true).await;
+        if retry {
+            lock(&self.state).failed_response = Some(assistant.clone());
+        }
+        retry
+    }
+
+    /// Queue a hidden prompt that resumes the task after compaction, at most
+    /// [`MAX_COMPACTION_CONTINUATIONS`] times per run. False when the run cannot take it.
+    fn queue_compaction_continuation(&self) -> bool {
+        {
+            let mut state = lock(&self.state);
+            if state.abort_requested || state.compaction_continuations >= MAX_COMPACTION_CONTINUATIONS {
+                return false;
+            }
+            state.compaction_continuations += 1;
+        }
+        let message = CustomMessage {
+            custom_type: COMPACTION_CONTINUE_TYPE.into(),
+            content: UserContent::Text(COMPACTION_CONTINUE_PROMPT.into()),
+            display: Some(false),
+            details: None,
+            timestamp: pi_ai::now_ms(),
+        };
+        self.queue_if_running(&message.into_message(), Some(StreamingBehavior::FollowUp))
+    }
+
     /// Threshold or overflow compaction. Returns whether the run should continue.
     pub(crate) async fn run_auto_compaction(&self, reason: CompactionReason, will_retry: bool) -> bool {
+        self.auto_compact(reason, will_retry).await && (will_retry || self.agent.has_queued_messages())
+    }
+
+    /// Run automatic compaction; true when it compacted the session.
+    async fn auto_compact(&self, reason: CompactionReason, will_retry: bool) -> bool {
         let Some(model) = self.model() else { return false };
         let settings = self.compaction_settings(Some(&model));
         let Some(preparation) = prepare_compaction(&self.session_manager(), &settings) else { return false };
@@ -405,7 +471,7 @@ impl AgentSession {
                     will_retry,
                     error_message: None,
                 });
-                will_retry || self.agent.has_queued_messages()
+                true
             }
             Err(error) => {
                 let aborted = cancel.is_cancelled() || lock(&self.state).compaction_cancelled_by_extension;
@@ -424,6 +490,13 @@ impl AgentSession {
                 false
             }
         }
+    }
+
+    /// Whether automatic compaction is on and the projected context crosses the threshold.
+    pub(crate) fn context_over_threshold(&self) -> bool {
+        let Some(model) = self.model().filter(|model| !is_virtual_model(model)) else { return false };
+        let settings = self.compaction_settings(Some(&model));
+        settings.enabled && exceeds_compaction_threshold(&self.session_manager(), &model, &settings)
     }
 
     /// Compact between turns of one run when the projected context crosses the threshold.

@@ -139,7 +139,7 @@ impl AgentSession {
     /// connects, and add resources from `resources_discover` (upstream `bindExtensions`).
     pub async fn bind_extensions(&self, bindings: ExtensionBindings) {
         *lock(&self.extensions.bindings) = Some(bindings.clone());
-        crate::acp_client::host::set_ui(bindings.ui.clone(), bindings.mode);
+        crate::acp_client::host::set_ui(&self.session_id(), bindings.ui.clone(), bindings.mode);
         let Some(runner) = self.extension_runner() else { return };
         runner.set_bindings(bindings);
         if self.extensions.started.swap(true, std::sync::atomic::Ordering::SeqCst) {
@@ -518,7 +518,8 @@ impl AgentSession {
         edited.context_entries = options.context_entries.clone();
         edited.context_exposure = options.context_exposure.clone();
         // An explicit edit of `selectedTools` wins; otherwise the live loadout stays.
-        if edited.selected_tools == options.selected_tools {
+        let inherit_tools = edited.selected_tools == options.selected_tools;
+        if inherit_tools {
             edited.selected_tools = self.active_tool_names();
         }
         let messages = result["messages"]

@@ -1,4 +1,4 @@
-//! Port of upstream `cli/experimental`: the `server` and `client` commands of `pi experimental`, their
+//! Port of upstream `cli/experimental`: the `server` and `client` commands of `dusk experimental`, their
 //! options (`command-options.ts`), and the command group (`cli.ts`).
 
 pub mod command;
@@ -20,7 +20,7 @@ pub enum TransportAddress {
     Radius { server_id: String },
 }
 
-/// Options of `pi experimental server`.
+/// Options of `dusk experimental server`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ServerCommand {
     pub server_id: Option<String>,
@@ -32,7 +32,7 @@ pub struct ServerCommand {
     pub auth: Option<AuthInput>,
 }
 
-/// Options of `pi experimental client`.
+/// Options of `dusk experimental client`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ClientCommand {
     pub auth: Option<AuthInput>,
@@ -241,7 +241,7 @@ fn parse_client(argv: &[String]) -> Result<ClientCommand, Vec<String>> {
     finish(scan_errors, errors, command)
 }
 
-/// Upstream `cli.parse`: the arguments after `pi experimental`.
+/// Upstream `cli.parse`: the arguments after `dusk experimental`.
 pub fn parse(argv: &[String]) -> Result<ExperimentalCommand, Vec<String>> {
     match argv.first().map(String::as_str) {
         Some("server") => parse_server(&argv[1..]).map(ExperimentalCommand::Server),

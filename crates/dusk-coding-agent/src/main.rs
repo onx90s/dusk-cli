@@ -9,6 +9,7 @@ use pi_coding_agent::agent_session::auth::configure_http_from_settings;
 use pi_coding_agent::agent_session::{BUILTIN_EXTENSIONS, DiagnosticLevel, RuntimeDiagnostic};
 use pi_coding_agent::app::{
     AppOptions, create_app_runtime, format_no_models_available_message, package_trust_extensions,
+    startup_trust_without_ui,
 };
 use pi_coding_agent::auth_cli::run_auth_command;
 use pi_coding_agent::cli::help_text_with_flags;
@@ -30,6 +31,8 @@ use pi_coding_agent::mcp_cli::run_mcp_cli;
 use pi_coding_agent::output_schema::OutputSchema;
 use pi_coding_agent::packages::{PackageCommandOptions, run_config_command, run_package_command};
 use pi_coding_agent::print_mode::run_print_mode;
+use pi_coding_agent::resources::brand::CLI_VERSION;
+use pi_coding_agent::resources::trust::stored_project_trust;
 use pi_coding_agent::rpc::{RpcModeOptions, run_rpc_mode};
 use pi_coding_agent::session::branching::missing_session_cwd;
 use pi_coding_agent::session::ids::assert_valid_session_id;
@@ -371,6 +374,9 @@ async fn start(raw: Vec<String>) -> anyhow::Result<i32> {
     if let Some(output) = pi_coding_agent::sessions_cli::run_command(&raw, &cwd, &agent_dir) {
         return Ok(print_output(output));
     }
+    if let Some(output) = pi_coding_agent::memory_cli::run_memory_command(&raw, &cwd, &agent_dir).await {
+        return Ok(print_output(output));
+    }
     let bootstrap_settings = SettingsManager::create(&cwd, &agent_dir, SettingsOptions { project_trusted: false });
     configure_http_from_settings(&bootstrap_settings);
     let mut package_options = PackageCommandOptions::from_env(cwd.clone(), agent_dir.clone());
@@ -400,18 +406,31 @@ async fn start(raw: Vec<String>) -> anyhow::Result<i32> {
     }
     time("parseArgs");
     if args.version {
-        println!("{}", env!("CARGO_PKG_VERSION"));
+        say_stdout(CLI_VERSION);
         return Ok(0);
     }
-    let startup_settings = SettingsManager::create(
-        &cwd,
-        &agent_dir,
-        SettingsOptions { project_trusted: args.project_trust_override.unwrap_or(true) },
-    );
-    configure_http_from_settings(&startup_settings);
+    if !pi_coding_agent::build_profile::ALLOW_EXTERNAL_EXTENSIONS
+        && (args.extension_runtime.is_some() || args.extensions.iter().any(|path| !path.starts_with("builtin:")))
+    {
+        return Err(
+            fail("This build uses embedded features; external extension files and runtimes are disabled.").into()
+        );
+    }
+    let startup_settings = bootstrap_settings;
+    let stored_trust =
+        stored_project_trust(&cwd, &agent_dir, args.project_trust_override, startup_settings.default_project_trust());
+    startup_settings.set_project_trusted(stored_trust);
     if let Some(input) = &args.export {
-        let theme =
-            startup_settings.theme().and_then(|name| ExportTheme::builtin(&name)).unwrap_or_else(ExportTheme::dark);
+        let theme = startup_settings
+            .theme()
+            .and_then(|name| {
+                if cfg!(feature = "onx-native") && name == "mono" {
+                    pi_coding_agent::theme::export_theme(Some(&name)).ok()
+                } else {
+                    ExportTheme::builtin(&name)
+                }
+            })
+            .unwrap_or_else(ExportTheme::dark);
         let result = match args.messages.first().map(String::as_str) {
             Some(output) if is_markdown_path(output) => export_markdown_from_file(input, output),
             output => export_from_file(input, output, &theme),
@@ -469,6 +488,29 @@ async fn start(raw: Vec<String>) -> anyhow::Result<i32> {
     if startup_benchmark_enabled() && mode != AppMode::Interactive {
         return Err(fail("PI_STARTUP_BENCHMARK only supports interactive mode").into());
     }
+    let interactive = mode == AppMode::Interactive && std::io::stdin().is_terminal();
+    let mut options = AppOptions {
+        oauth: Some(oauth_lookup()),
+        output_schema: output_schema.clone(),
+        bind_mode: Some(match mode {
+            _ if interactive => ExtensionMode::Tui,
+            AppMode::Rpc => ExtensionMode::Rpc,
+            AppMode::Json => ExtensionMode::Json,
+            _ => ExtensionMode::Print,
+        }),
+        ..AppOptions::from_args(&args, &cwd, &agent_dir)
+    };
+    let (trusted, mut trust_diagnostics) = if interactive {
+        let local = tokio::task::LocalSet::new();
+        let (decision, diagnostics) = local.run_until(startup_project_trust(&options, &cwd, &startup_settings)).await;
+        (decision.unwrap_or(stored_trust), diagnostics)
+    } else {
+        startup_trust_without_ui(&options, &cwd).await
+    };
+    startup_settings.set_project_trusted(trusted);
+    configure_http_from_settings(&startup_settings);
+    options.project_trust_decisions.push((cwd.clone(), trusted));
+
     let startup_diagnostics: Vec<RuntimeDiagnostic> = startup_settings
         .drain_diagnostics()
         .iter()
@@ -483,7 +525,6 @@ async fn start(raw: Vec<String>) -> anyhow::Result<i32> {
         .or(env_session_dir.as_deref())
         .map(expand_tilde)
         .or_else(|| startup_settings.session_dir());
-    let interactive = mode == AppMode::Interactive && std::io::stdin().is_terminal();
     let settings = &startup_settings;
     let place =
         SessionPlace { cwd: &cwd, agent_dir: &agent_dir, dir_override: dir_override.as_deref(), interactive, settings };
@@ -495,26 +536,14 @@ async fn start(raw: Vec<String>) -> anyhow::Result<i32> {
         session_manager.append_session_info(&name)?;
     }
 
-    let mut options = AppOptions {
-        oauth: Some(oauth_lookup()),
-        output_schema: output_schema.clone(),
-        bind_mode: Some(match mode {
-            _ if interactive => ExtensionMode::Tui,
-            AppMode::Rpc => ExtensionMode::Rpc,
-            AppMode::Json => ExtensionMode::Json,
-            _ => ExtensionMode::Print,
-        }),
-        ..AppOptions::from_args(&args, &cwd, &agent_dir)
-    };
     time("createSessionManager");
-    let mut trust_diagnostics = Vec::new();
     let home = pi_coding_agent::config::home_dir();
     let auto_trust_cwd = auto_trust_on_reload_cwd(session_manager.cwd(), args.project_trust_override, &home);
-    if interactive {
+    if interactive && session_manager.cwd() != cwd {
         let session_cwd = session_manager.cwd().to_path_buf();
         let local = tokio::task::LocalSet::new();
         let (trusted, diagnostics) = local.run_until(startup_project_trust(&options, &session_cwd, settings)).await;
-        trust_diagnostics = diagnostics;
+        trust_diagnostics.extend(diagnostics);
         if let Some(trusted) = trusted {
             options.project_trust_decisions.push((session_cwd, trusted));
         }
@@ -527,9 +556,14 @@ async fn start(raw: Vec<String>) -> anyhow::Result<i32> {
     configure_http_from_settings(session.settings());
     let mut stdin_content = None;
     if mode != AppMode::Rpc && !std::io::stdin().is_terminal() {
-        let mut piped = String::new();
-        std::io::stdin().read_to_string(&mut piped)?;
-        stdin_content = Some(piped.trim().to_string()).filter(|text| !text.is_empty());
+        let mut piped = Vec::new();
+        if let Err(error) = std::io::stdin().read_to_end(&mut piped) {
+            runtime.dispose().await;
+            return Err(error.into());
+        }
+        let piped = String::from_utf8_lossy(&piped);
+        let trimmed = piped.trim();
+        stdin_content = (!trimmed.is_empty()).then(|| trimmed.to_owned());
         if stdin_content.is_some() && mode == AppMode::Interactive {
             mode = AppMode::Print;
         }
@@ -590,7 +624,8 @@ async fn start(raw: Vec<String>) -> anyhow::Result<i32> {
         }
         _ => {
             session.model_runtime().refresh_in_background();
-            let changelog = startup_changelog_once(session.settings(), !session.messages().is_empty());
+            let has_messages = session.with_state(|state| !state.messages.is_empty());
+            let changelog = startup_changelog_once(session.settings(), has_messages);
             let mut diagnostics = startup_diagnostics;
             diagnostics.extend(trust_diagnostics);
             diagnostics.extend(runtime_diagnostics);
@@ -633,22 +668,51 @@ async fn start(raw: Vec<String>) -> anyhow::Result<i32> {
     }
 }
 
-/// Stack for the thread that drives `run` and for runtime workers. Windows gives the main thread
-/// only 1 MiB, which deep debug-build futures overflow.
+/// Stack for the thread that drives `run` and for runtime workers. Debug builds and Windows need
+/// 8 MiB for deep unoptimized futures; release Unix builds stay lean at 2 MiB per thread.
+#[cfg(any(debug_assertions, windows))]
 const STACK_SIZE: usize = 8 * 1024 * 1024;
+#[cfg(not(any(debug_assertions, windows)))]
+const STACK_SIZE: usize = 2 * 1024 * 1024;
+
+/// mimalloc returns freed memory to the OS and keeps per-thread heaps small; glibc's per-arena
+/// 64 MiB heaps otherwise stay resident after the streaming/render churn of a long session.
+#[global_allocator]
+static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() {
+    pi_coding_agent::diagnostics::install_broken_pipe_guard();
     // child_process.fork in an extension starts this binary to run a script like node.
-    if let Some(code) = pi_js::runner::child_main() {
+    if !cfg!(feature = "onx-native")
+        && let Some(code) = pi_js::runner::child_main()
+    {
         std::process::exit(code);
     }
+    if let Some(result) = dusk_memory::run_host() {
+        if let Err(error) = result {
+            eprintln!("Memory host: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    if let Ok(executable) = std::env::current_exe() {
+        dusk_memory::enable_cli(executable);
+    }
     let raw: Vec<String> = std::env::args().skip(1).collect();
+    if cfg!(feature = "onx-native") && matches!(raw.as_slice(), [flag] if flag == "--version" || flag == "-v") {
+        say_stdout(CLI_VERSION);
+        return;
+    }
     let driver = std::thread::Builder::new().name("main".into()).stack_size(STACK_SIZE).spawn(move || {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .enable_all()
-            .thread_stack_size(STACK_SIZE)
-            .build()
-            .expect("tokio runtime");
+        let mut builder = tokio::runtime::Builder::new_multi_thread();
+        if cfg!(feature = "onx-native") {
+            let workers = std::thread::available_parallelism().map_or(1, usize::from).min(2);
+            builder
+                .worker_threads(workers)
+                .max_blocking_threads(4)
+                .thread_keep_alive(std::time::Duration::from_secs(10));
+        }
+        let runtime = builder.enable_all().thread_stack_size(STACK_SIZE).build().expect("tokio runtime");
         let code = match runtime.block_on(run(raw)) {
             Ok(code) => code,
             Err(error) => {

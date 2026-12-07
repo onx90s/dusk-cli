@@ -190,7 +190,7 @@ fn long_transcripts_keep_the_newest_messages() {
 }
 
 #[test]
-fn issue_url_prefills_the_pi_rust_issue_form_without_private_report_files() {
+fn issue_url_prefills_the_dusk_cli_issue_form_without_private_report_files() {
     let bundle = BugReportBundle {
         metadata: json!({
             "id": "r1",
@@ -205,7 +205,7 @@ fn issue_url_prefills_the_pi_rust_issue_form_without_private_report_files() {
         summary: Some("private summary".into()),
     };
     let url = url::Url::parse(&bug_report_issue_url(&bundle, "pi-bug-report-r1.zip")).unwrap();
-    assert_eq!(url.as_str().split('?').next(), Some("https://github.com/yannelli/pi-rust/issues/new"));
+    assert_eq!(url.as_str().split('?').next(), Some("https://github.com/yannelli/dusk-cli/issues/new"));
     let query: BTreeMap<String, String> = url.query_pairs().into_owned().collect();
     assert_eq!(query["title"], "Crash on /tree");
     let body = &query["body"];

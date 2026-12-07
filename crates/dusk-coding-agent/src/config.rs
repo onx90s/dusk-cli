@@ -1,5 +1,5 @@
-//! Agent directory, settings, and context files. Paths and file names match the
-//! TypeScript pi, so both implementations share `~/.pi/agent`.
+//! Agent directory, settings, and context files. The Dusk native build defaults to a separate
+//! agent directory while keeping the same formats and environment override.
 
 use std::path::{Path, PathBuf};
 
@@ -22,12 +22,27 @@ pub fn expand_tilde(path: &str) -> PathBuf {
     }
 }
 
-/// `$PI_CODING_AGENT_DIR` or `~/.pi/agent`, with the brand's variable and directory names.
+/// The native Dusk profile prefers `DUSK_CODING_AGENT_DIR` and `~/.dusk/agent`.
 pub fn agent_dir() -> PathBuf {
-    match std::env::var(agent_dir_env_var()) {
-        Ok(dir) if !dir.is_empty() => expand_tilde(&dir),
-        _ => default_agent_dir(&home_dir()),
+    if cfg!(feature = "onx-native")
+        && let Ok(dir) = std::env::var("DUSK_CODING_AGENT_DIR")
+        && !dir.is_empty()
+    {
+        return expand_tilde(&dir);
     }
+    if let Ok(dir) = std::env::var(agent_dir_env_var())
+        && !dir.is_empty()
+    {
+        return expand_tilde(&dir);
+    }
+    let home = home_dir();
+    if cfg!(feature = "onx-native") {
+        let dusk = home.join(".dusk").join("agent");
+        let legacy = home.join(".pi-onx").join("agent");
+        // Existing profiles keep working without copying credentials or session files.
+        return if dusk.exists() || !legacy.is_dir() { dusk } else { legacy };
+    }
+    default_agent_dir(&home)
 }
 
 pub fn models_path(agent_dir: &Path) -> PathBuf {

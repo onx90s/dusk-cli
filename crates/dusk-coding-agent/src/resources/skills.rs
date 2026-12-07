@@ -2,9 +2,7 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
 
-use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -330,6 +328,31 @@ pub fn load_skills(options: &LoadSkillsOptions) -> LoadSkillsResult {
     set.result
 }
 
+/// The `<skill>` prefix a block opens with; also what [`split_skill_blocks`] scans for.
+const SKILL_OPEN: &str = "<skill name=\"";
+
+/// Prefix that names a skill explicitly in a mention: `@skill:pdf`.
+pub const SKILL_MENTION_PREFIX: &str = "skill:";
+
+/// Characters that may sit directly before a `@` mention.
+const MENTION_LEAD: [char; 7] = ['(', '[', '{', '"', '\'', '`', '>'];
+
+/// Characters that end a `@` mention token.
+const MENTION_TAIL: [char; 8] = [',', ';', '!', '?', ')', ']', '}', '"'];
+
+/// The prompt text of a skill as a `<skill>` block the agent can read.
+fn skill_block(skill: &Skill) -> anyhow::Result<String> {
+    let content = std::fs::read_to_string(&skill.file_path)?;
+    let body = parse_frontmatter(&content)?.body;
+    Ok(format!(
+        "<skill name=\"{}\" location=\"{}\">\nReferences are relative to {}.\n\n{}\n</skill>",
+        skill.name,
+        skill.file_path.display(),
+        skill.base_dir.display(),
+        body.trim()
+    ))
+}
+
 /// Expand `/skill:name args` into a `<skill>` block followed by the arguments. Other text,
 /// and unknown skill names, come back unchanged; a read or parse failure is an error.
 pub fn expand_skill_command(text: &str, skills: &[Skill]) -> anyhow::Result<String> {
@@ -339,16 +362,64 @@ pub fn expand_skill_command(text: &str, skills: &[Skill]) -> anyhow::Result<Stri
         None => (rest, ""),
     };
     let Some(skill) = skills.iter().find(|skill| skill.name == name) else { return Ok(text.to_string()) };
-    let content = std::fs::read_to_string(&skill.file_path)?;
-    let body = parse_frontmatter(&content)?.body;
-    let block = format!(
-        "<skill name=\"{}\" location=\"{}\">\nReferences are relative to {}.\n\n{}\n</skill>",
-        skill.name,
-        skill.file_path.display(),
-        skill.base_dir.display(),
-        body.trim()
-    );
+    let block = skill_block(skill)?;
     Ok(if args.is_empty() { block } else { format!("{block}\n\n{args}") })
+}
+
+/// True when the `@` at `index` opens a mention rather than sitting inside a word.
+fn is_mention_start(text: &str, index: usize) -> bool {
+    text[..index].chars().next_back().is_none_or(|c| c.is_whitespace() || MENTION_LEAD.contains(&c))
+}
+
+/// The mention token after the `@` at `index`, without trailing punctuation, and where it ends.
+fn mention_token(text: &str, index: usize) -> Option<(&str, usize)> {
+    let start = index + 1;
+    let mut end = text.len();
+    for (offset, c) in text[start..].char_indices() {
+        if c.is_whitespace() || MENTION_TAIL.contains(&c) {
+            end = start + offset;
+            break;
+        }
+    }
+    let raw = &text[start..end];
+    let trimmed = raw.trim_end_matches('.');
+    (!trimmed.is_empty()).then_some((trimmed, start + trimmed.len()))
+}
+
+/// The skill a mention names: `skill:name` matches case-insensitively, a bare `name` exactly.
+fn resolve_mention<'a>(token: &str, skills: &'a [Skill]) -> Option<&'a Skill> {
+    let (name, explicit) = match token.strip_prefix(SKILL_MENTION_PREFIX) {
+        Some(name) => (name, true),
+        None => (token, false),
+    };
+    if name.is_empty() {
+        return None;
+    }
+    skills.iter().find(|skill| if explicit { skill.name.eq_ignore_ascii_case(name) } else { skill.name == name })
+}
+
+/// Expand `@skill:name` (or a bare `@name` that names a loaded skill) anywhere in `text`, leaving
+/// the surrounding prose in place. Unknown mentions stay as typed; a read or parse failure errors.
+pub fn expand_skill_mentions(text: &str, skills: &[Skill]) -> anyhow::Result<String> {
+    if skills.is_empty() || !text.contains('@') {
+        return Ok(text.to_string());
+    }
+    let mut expanded = String::with_capacity(text.len());
+    let mut copied = 0;
+    for (index, _) in text.match_indices('@') {
+        if index < copied || !is_mention_start(text, index) {
+            continue;
+        }
+        let Some((token, end)) = mention_token(text, index) else { continue };
+        let Some(skill) = resolve_mention(token, skills) else { continue };
+        expanded.push_str(&text[copied..index]);
+        expanded.push_str("\n\n");
+        expanded.push_str(&skill_block(skill)?);
+        expanded.push_str("\n\n");
+        copied = end;
+    }
+    expanded.push_str(&text[copied..]);
+    Ok(expanded)
 }
 
 /// A `<skill>` block from [`expand_skill_command`], split back into its parts.
@@ -360,16 +431,86 @@ pub struct ParsedSkillBlock {
     pub user_message: Option<String>,
 }
 
-static SKILL_BLOCK: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?s)\A<skill name="([^"]+)" location="([^"]+)">\n(.*?)\n</skill>(?:\n\n(.+))?\z"#).unwrap()
-});
+/// One piece of a prompt: prose, or a `<skill>` block expanded into it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PromptSegment {
+    Text(String),
+    Skill(ParsedSkillBlock),
+}
 
+impl PromptSegment {
+    /// The block, when this segment is one.
+    pub fn as_skill(&self) -> Option<&ParsedSkillBlock> {
+        match self {
+            Self::Skill(block) => Some(block),
+            Self::Text(_) => None,
+        }
+    }
+
+    /// The segment's text, empty for a block.
+    pub fn as_text(&self) -> &str {
+        match self {
+            Self::Text(text) => text,
+            Self::Skill(_) => "",
+        }
+    }
+}
+
+/// Parses one `<skill>` block at the start of `text` (`start`), returning it and where it ends.
+fn parse_skill_at(text: &str, start: usize) -> Option<(ParsedSkillBlock, usize)> {
+    let rest = text.get(start..)?.strip_prefix(SKILL_OPEN)?;
+    let (name, rest) = rest.split_once("\" location=\"")?;
+    let (location, rest) = rest.split_once("\">\n")?;
+    let (content, rest) = rest.split_once("\n</skill>")?;
+    if name.is_empty() || location.is_empty() {
+        return None;
+    }
+    Some((
+        ParsedSkillBlock {
+            name: name.to_string(),
+            location: location.to_string(),
+            content: content.to_string(),
+            user_message: None,
+        },
+        text.len() - rest.len(),
+    ))
+}
+
+/// A prompt split into prose and the `<skill>` blocks expanded into it, in order.
+pub fn split_skill_blocks(text: &str) -> Vec<PromptSegment> {
+    let mut segments = Vec::new();
+    let mut text_start = 0;
+    let mut scan = 0;
+    while let Some(offset) = text[scan..].find(SKILL_OPEN) {
+        let start = scan + offset;
+        match parse_skill_at(text, start) {
+            Some((block, end)) => {
+                if start > text_start {
+                    segments.push(PromptSegment::Text(text[text_start..start].to_string()));
+                }
+                segments.push(PromptSegment::Skill(block));
+                text_start = end;
+                scan = end;
+            }
+            None => scan = start + SKILL_OPEN.len(),
+        }
+    }
+    if text_start < text.len() {
+        segments.push(PromptSegment::Text(text[text_start..].to_string()));
+    }
+    segments
+}
+
+/// The whole text as one `<skill>` block, with the rest of the prompt as `user_message`.
 pub fn parse_skill_block(text: &str) -> Option<ParsedSkillBlock> {
-    let captures = SKILL_BLOCK.captures(text)?;
-    Some(ParsedSkillBlock {
-        name: captures[1].to_string(),
-        location: captures[2].to_string(),
-        content: captures[3].to_string(),
-        user_message: captures.get(4).map(|m| m.as_str().trim().to_string()).filter(|message| !message.is_empty()),
-    })
+    let mut segments = split_skill_blocks(text).into_iter();
+    let PromptSegment::Skill(mut block) = segments.next()? else { return None };
+    match segments.next() {
+        None => Some(block),
+        Some(PromptSegment::Text(tail)) if segments.next().is_none() => {
+            block.user_message = Some(tail.trim().to_string()).filter(|message| !message.is_empty());
+            Some(block)
+        }
+        Some(_) => None,
+    }
 }

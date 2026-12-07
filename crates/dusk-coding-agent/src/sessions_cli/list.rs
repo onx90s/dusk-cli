@@ -1,4 +1,4 @@
-//! `pi sessions list`: the sessions of this project or of every project, newest first.
+//! `dusk sessions list`: the sessions of this project or of every project, newest first.
 
 use jiff::tz::TimeZone;
 use serde::Serialize;
@@ -14,7 +14,7 @@ pub const MIN_SHORT_ID: usize = 8;
 /// Names and first prompts are cut to this many cells.
 pub const TITLE_WIDTH: usize = 60;
 
-/// One row of `pi sessions list --json`.
+/// One row of `dusk sessions list --json`.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ListedSession {

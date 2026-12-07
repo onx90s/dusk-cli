@@ -1,4 +1,4 @@
-//! Data of `pi config`, ported from upstream
+//! Data of `dusk config`, ported from upstream
 //! `modes/interactive/components/config-selector.ts`: resolved resources grouped by
 //! package or settings location. [`super::ConfigEditor`] holds the toggle rules.
 

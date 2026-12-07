@@ -158,7 +158,7 @@ impl AgentSession {
     }
 
     /// Loop events in upstream extension form; `message_end` handlers may replace the message.
-    async fn emit_agent_event(&self, event: AgentEvent) -> Option<Message> {
+    pub(crate) async fn emit_agent_event(&self, event: AgentEvent) -> Option<Message> {
         let runner = self.extension_runner()?;
         let state = &self.extensions;
         let event = match event {

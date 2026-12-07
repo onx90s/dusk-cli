@@ -1,4 +1,4 @@
-//! `pi config [-l]`, ported from upstream `handleConfigCommand`. It resolves resources for
+//! `dusk config [-l]`, ported from upstream `handleConfigCommand`. It resolves resources for
 //! global and project mode and hands a [`ConfigEditor`] to the TUI selector; without a
 //! selector (no terminal) it prints the resource list with its enabled state.
 
@@ -14,10 +14,10 @@ use super::{PackageManager, PackageManagerOptions};
 use crate::resources::brand::{APP_NAME, CONFIG_DIR_NAME};
 use crate::settings::{SettingsManager, SettingsOptions};
 
-/// Ends the message of `pi extensions enable|disable`.
-pub(crate) const APPLY_HINT: &str = " Restart Pi or run /reload to apply.";
+/// Ends the message of `dusk extensions enable|disable`.
+pub(crate) const APPLY_HINT: &str = " Restart Dusk or run /reload to apply.";
 
-/// What the `pi config` selector edits; `project_mode_available` enables Tab switching.
+/// What the `dusk config` selector edits; `project_mode_available` enables Tab switching.
 pub struct ConfigSelectorRequest {
     pub editor: ConfigEditor,
     pub project_mode_available: bool,
@@ -70,7 +70,7 @@ pub fn render_config_text(editor: &ConfigEditor) -> String {
 }
 
 fn extensions_help() -> &'static str {
-    "Usage:\n  pi extensions list [-l]\n  pi extensions search [query]\n  pi extensions info <name>\n  pi extensions install <marketplace:name|npm:package|git:url|path> [-l]\n  pi extensions remove <source> [-l]\n  pi extensions enable <name-or-path> [-l]\n  pi extensions disable <name-or-path> [-l]\n\nLists built-in and installed extensions, including disabled ones.\nSearch the marketplace for native Rust extensions.\nUse pi config for the resource configuration TUI. Restart Pi or run /reload after changes.\n"
+    "Usage:\n  dusk extensions list [-l]\n  dusk extensions search [query]\n  dusk extensions info <name>\n  dusk extensions install <marketplace:name|npm:package|git:url|path> [-l]\n  dusk extensions remove <source> [-l]\n  dusk extensions enable <name-or-path> [-l]\n  dusk extensions disable <name-or-path> [-l]\n\nLists built-in and installed extensions, including disabled ones.\nSearch the marketplace for native Rust extensions.\nUse dusk config for the resource configuration TUI. Restart Dusk or run /reload after changes.\n"
 }
 
 fn render_extensions(editor: &ConfigEditor) -> String {
@@ -90,12 +90,12 @@ fn render_extensions(editor: &ConfigEditor) -> String {
         ));
     }
     if lines.len() == 1 {
-        lines.push("No extensions found. Install one with pi extensions install <source>.".into());
+        lines.push("No extensions found. Install one with dusk extensions install <source>.".into());
     }
     lines.join("\n")
 }
 
-/// Run `pi config` or `pi extensions`; returns the exit code.
+/// Run `dusk config` or `dusk extensions`; returns the exit code.
 pub async fn run_config_command(
     args: &[String],
     options: &PackageCommandOptions,

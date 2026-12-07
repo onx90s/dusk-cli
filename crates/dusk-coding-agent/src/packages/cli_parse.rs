@@ -1,4 +1,4 @@
-//! Argument parsing and help text of `pi install`, `pi remove`, `pi update`, and `pi list`
+//! Argument parsing and help text of `dusk install`, `dusk remove`, `dusk update`, and `dusk list`
 //! (upstream `parsePackageCommand` and `printPackageCommandHelp`).
 
 use crate::resources::brand::{APP_NAME, CONFIG_DIR_NAME};
@@ -26,7 +26,7 @@ impl Command {
             Self::Install => format!("{APP_NAME} install <source> [-l] [--approve|--no-approve]"),
             Self::Remove => format!("{APP_NAME} remove <source> [-l] [--approve|--no-approve]"),
             Self::Update => format!(
-                "{APP_NAME} update [source|self|pi] [--self|--extensions|--models|--all] [--extension <source>] [--approve|--no-approve] [--force]"
+                "{APP_NAME} update [source|self|{APP_NAME}] [--self|--extensions|--models|--all] [--extension <source>] [--approve|--no-approve] [--force]"
             ),
             Self::List => format!("{APP_NAME} list [--approve|--no-approve]"),
         }
@@ -150,7 +150,7 @@ pub(crate) fn parse_package_command(args: &[String]) -> Option<Parsed> {
             }
             UpdateTarget::Extensions(Some(extension))
         } else if let Some(source) = source {
-            if source == "self" || source == "pi" {
+            if matches!(source.as_str(), "self" | "pi") || source == APP_NAME {
                 if extensions_flag { UpdateTarget::All } else { UpdateTarget::SelfOnly }
             } else {
                 if extensions_flag || self_flag || all_flag {
@@ -185,7 +185,7 @@ pub(crate) fn help_text(command: Command) -> String {
             "Usage:\n  {usage}\n\nRemove a package and its source from settings.\nAlias: {APP_NAME} uninstall <source> [-l]\n\nOptions:\n  -l, --local       Remove from project settings ({CONFIG_DIR_NAME}/settings.json)\n{trust}\n\nExamples:\n  {APP_NAME} remove npm:@foo/bar\n  {APP_NAME} uninstall npm:@foo/bar\n"
         ),
         Command::Update => format!(
-            "Usage:\n  {usage}\n\nUpdate pi, installed packages, or model catalogs.\n\nOptions:\n  --self                  Update pi only (default when no target is given)\n  --extensions            Update installed packages only\n  --models                Refresh model catalogs only\n  --all                   Update pi and installed packages\n  --extension <source>    Update one package only\n  -a, --approve           Trust project-local files for this command\n  -na, --no-approve       Ignore project-local files for this command\n  --force                 Reinstall pi even if the current version is latest\n\nShort forms:\n  {APP_NAME} update                Update pi only\n  {APP_NAME} update --all          Update pi and all extensions\n  {APP_NAME} update --models       Refresh model catalogs only\n  {APP_NAME} update <source>       Update one package\n  {APP_NAME} update pi             Update pi only (self works as alias to pi)\n"
+            "Usage:\n  {usage}\n\nUpdate Dusk CLI, installed packages, or model catalogs.\n\nOptions:\n  --self                  Update Dusk CLI only (default when no target is given)\n  --extensions            Update installed packages only\n  --models                Refresh model catalogs only\n  --all                   Update Dusk CLI and installed packages\n  --extension <source>    Update one package only\n  -a, --approve           Trust project-local files for this command\n  -na, --no-approve       Ignore project-local files for this command\n  --force                 Reinstall pi even if the current version is latest\n\nShort forms:\n  {APP_NAME} update                Update Dusk CLI only\n  {APP_NAME} update --all          Update Dusk CLI and all extensions\n  {APP_NAME} update --models       Refresh model catalogs only\n  {APP_NAME} update <source>       Update one package\n  {APP_NAME} update pi             Update Dusk CLI only (self works as alias to pi)\n"
         ),
         Command::List => format!(
             "Usage:\n  {usage}\n\nList installed packages from user and project settings.\n\nOptions:\n  -a, --approve      Trust project-local files for this command\n  -na, --no-approve  Ignore project-local files for this command\n"

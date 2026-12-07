@@ -98,7 +98,7 @@ pub async fn start_with(agent_files: &[(&str, &str)], extra: Value) -> Ui {
     });
     let ui = Ui { root, agent_dir, terminal, mode };
     ui.wait_until("startup", |ui| ui.mode.is_ready()).await;
-    ui.wait_for("tiny").await;
+    ui.wait_until("footer", |ui| ui.screen().contains(&ui.cwd().display().to_string())).await;
     ui
 }
 
@@ -144,6 +144,7 @@ impl Ui {
     }
 
     /// Paths of the extensions the current session loaded.
+    #[cfg(not(feature = "onx-native"))]
     pub fn loaded_extensions(&self) -> Vec<String> {
         self.session().extension_runner().map(|runner| runner.extension_paths()).unwrap_or_default()
     }
@@ -217,7 +218,7 @@ impl MockMarketplace {
             })
             .collect();
         json!({
-            "schemaVersion": 1, "repository": "yannelli/pi-rust-extensions", "tag": tag, "protocolVersion": 1,
+            "schemaVersion": 1, "repository": "yannelli/dusk-cli-extensions", "tag": tag, "protocolVersion": 1,
             "minPiVersion": "0.1.0", "binaries": { BINARY: { target: asset } }, "extensions": entries,
         })
     }

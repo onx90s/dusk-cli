@@ -177,7 +177,16 @@ fn choose_thinking_level(
     {
         thinking = settings.model_thinking_level(&model.provider, &model.id);
     }
-    let thinking = thinking.or(settings.default_thinking_level()).unwrap_or(DEFAULT_THINKING_LEVEL);
+    let thinking = thinking
+        .or(settings.default_thinking_level())
+        .or_else(|| {
+            if crate::onx_defaults::ENABLED && !has_existing {
+                crate::onx_defaults::startup_thinking_level(model)
+            } else {
+                None
+            }
+        })
+        .unwrap_or(DEFAULT_THINKING_LEVEL);
     model.map_or(ThinkingLevel::Off, |model| clamp_thinking_level(model, thinking))
 }
 
@@ -186,6 +195,7 @@ fn choose_thinking_level(
 pub async fn create_agent_session(options: CreateAgentSessionOptions) -> anyhow::Result<CreateAgentSessionResult> {
     let services = options.services.clone();
     let settings = services.settings.clone();
+    pi_ai::providers::antigravity_acp::set_ai_credits_enabled(settings.antigravity_credits());
     let existing = options.session_manager.build_session_context();
     let has_existing = !existing.messages.is_empty();
     let has_thinking_entry =
@@ -245,6 +255,10 @@ pub async fn create_agent_session(options: CreateAgentSessionOptions) -> anyhow:
             tools: Mutex::new(tools),
             tool_authorizer: Mutex::new(None),
             builtins: Mutex::new(builtins),
+            #[cfg(feature = "onx-native")]
+            subagents: Arc::default(),
+            #[cfg(feature = "onx-native")]
+            swarm: Arc::default(),
             stream_fn,
             model_selected: AtomicBool::new(model.is_some()),
             scoped_models: Mutex::new(options.scoped_models),
@@ -257,10 +271,15 @@ pub async fn create_agent_session(options: CreateAgentSessionOptions) -> anyhow:
             request_hooks,
             file_checkpoints: Default::default(),
             context_usage_cache: Default::default(),
+            background_commands: Default::default(),
             weak: weak.clone(),
         }
     });
     crate::acp_client::host::track_session(&session);
+    #[cfg(feature = "onx-native")]
+    if has_existing {
+        session.recover_subagent_usage();
+    }
     session.install_builtin_tools();
     session.refresh_tools(ActiveSelection { names: Some(active), include_all_registered: true });
     // A resumed session that uses the default tools gets the loadout its transcript records.

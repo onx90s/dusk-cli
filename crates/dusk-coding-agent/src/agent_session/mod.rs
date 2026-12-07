@@ -2,8 +2,10 @@
 //! system prompt, queues, persistence, auto retry, compaction, tree navigation, and bash
 //! execution. Every mode (print, JSON, RPC, interactive) drives a session through this API.
 
+pub(crate) mod activity_feed;
 mod antigravity;
 pub mod auth;
+mod background_commands;
 pub mod bash;
 mod boundary;
 pub mod builtins;
@@ -19,7 +21,9 @@ mod hooks;
 mod listener;
 mod llama_api;
 pub mod login;
+pub(crate) mod login_accounts;
 mod login_flows;
+pub(crate) mod memory;
 mod model;
 pub mod model_runtime;
 pub(crate) mod output_file;
@@ -32,8 +36,11 @@ mod runtime_catalog;
 mod runtime_extension_ops;
 mod runtime_extensions;
 mod runtime_virtual;
+mod scoped_instructions;
 pub mod sdk;
 pub mod services;
+#[cfg(feature = "onx-native")]
+pub(crate) mod swarm;
 mod tool_api;
 mod tools;
 mod tree;
@@ -62,7 +69,8 @@ pub use self::prompt::{BranchPrompt, PromptDisposition, PromptOptions, Streaming
 pub use self::run_limits::{RUN_LIMIT_EXIT_CODE, RunLimitKind, RunLimitStop, RunLimits};
 pub use self::runtime::{
     AgentSessionRuntime, AsyncSetupFn, ForkPosition, ForkResult, InvalidateFn, RuntimeFactory, RuntimeParts,
-    RuntimeTarget, SessionImportFileNotFound, SwitchResult, TrustPromptFn, TrustUi,
+    RuntimeTarget, SessionImportFileNotFound, SessionRuntimeChange, SessionSummary, SwitchResult, TrustPromptFn,
+    TrustUi,
 };
 pub use self::runtime_catalog::{CachedFileModelsStore, CatalogSetup, LlamaAuth, ProviderAuth, catalog_base_url};
 pub use self::runtime_extensions::{ExtensionProviderHooks, RefreshModelsContext};
@@ -115,9 +123,15 @@ pub(crate) struct RunState {
     /// Runs started so far.
     pub runs_started: u64,
     pub abort_requested: bool,
+    /// A UI-owned automation loop, such as `/goal`, is active even between agent rounds.
+    pub automation_active: bool,
+    /// Covers native work started before the agent loop, such as `@agent` mentions.
+    pub run_cancel: CancellationToken,
     pub retry_attempt: u32,
     pub retry_sleep: Option<CancellationToken>,
     pub overflow_recovery_attempted: bool,
+    /// Hidden prompts that resumed the task after compaction in this run (pi-rust).
+    pub compaction_continuations: u32,
     /// The latest assistant message of the run and its session entry.
     pub last_assistant: Option<(AssistantMessage, Option<String>)>,
     pub turn_tool_results: Vec<String>,
@@ -129,6 +143,8 @@ pub(crate) struct RunState {
     pub next_bash: u64,
     /// Prompt options of the active run.
     pub run_prompt: Option<BuildSystemPromptOptions>,
+    /// Ephemeral memory lookup for the latest user message of this run.
+    recalled_memory: Option<(i64, String)>,
     /// The failed response the next request retries (upstream `_failedResponse`).
     pub failed_response: Option<AssistantMessage>,
     /// Why routing the current request failed; its stream ends with this error.
@@ -151,6 +167,11 @@ pub struct AgentSession {
     pub(crate) tools: Mutex<tools::ToolState>,
     pub(crate) tool_authorizer: Mutex<Option<pi_agent::BeforeToolCallFn>>,
     pub(crate) builtins: Mutex<builtins::BuiltinState>,
+    #[cfg(feature = "onx-native")]
+    subagents: Arc<builtins::subagents::Manager>,
+    /// The `/swarm` run active in this conversation, if any.
+    #[cfg(feature = "onx-native")]
+    pub(crate) swarm: Arc<swarm::SwarmSlot>,
     /// The auth-wrapped stream function, shared by session and summarization requests.
     stream_fn: StreamFn,
     model_selected: AtomicBool,
@@ -168,6 +189,7 @@ pub struct AgentSession {
     /// The last [`Self::context_usage`] and what it depends on (pi-rust): native extensions read
     /// it with every event.
     context_usage_cache: Mutex<Option<(tree::UsageKey, Option<crate::compaction::ContextUsage>)>>,
+    background_commands: background_commands::BackgroundCommands,
     weak: Weak<AgentSession>,
 }
 
@@ -187,6 +209,41 @@ impl AgentSession {
 
     pub fn model_runtime(&self) -> &Arc<ModelRuntime> {
         &self.services.model_runtime
+    }
+
+    #[cfg(feature = "onx-native")]
+    pub(crate) async fn wait_for_subagent_delivery(&self) {
+        self.subagents.wait_for_delivery().await;
+    }
+
+    #[cfg(feature = "onx-native")]
+    pub(crate) fn has_running_subagent(&self) -> bool {
+        self.subagents.has_running(&self.session_id())
+    }
+
+    #[cfg(feature = "onx-native")]
+    pub(crate) fn subagent_activity(&self, selected: Option<&str>) -> Vec<activity_feed::SubagentActivity> {
+        self.subagents.active_list(&self.session_id(), selected)
+    }
+
+    #[cfg(feature = "onx-native")]
+    pub(crate) fn subagent_history(&self) -> Vec<serde_json::Value> {
+        self.subagents.history(self)
+    }
+
+    #[cfg(feature = "onx-native")]
+    pub(crate) fn stop_subagent(&self, id: &str) -> anyhow::Result<()> {
+        self.subagents.stop(&self.session_id(), id)
+    }
+
+    #[cfg(feature = "onx-native")]
+    pub(crate) fn background_subagent(&self, id: &str) -> anyhow::Result<()> {
+        self.subagents.background(self, id)
+    }
+
+    #[cfg(feature = "onx-native")]
+    pub(crate) fn steer_subagent(&self, id: &str, text: String) -> anyhow::Result<()> {
+        self.subagents.steer(self, id, text)
     }
 
     pub fn cwd(&self) -> &Path {
@@ -281,6 +338,24 @@ impl AgentSession {
         lock(&self.state).runs_started
     }
 
+    pub(crate) fn set_automation_active(&self, active: bool) {
+        lock(&self.state).automation_active = active;
+    }
+
+    /// Whether an agent run, compaction, shell command, worker, or automation loop is active.
+    pub fn has_active_work(&self) -> bool {
+        !self.is_idle() || lock(&self.state).automation_active || self.is_bash_running() || {
+            #[cfg(feature = "onx-native")]
+            {
+                self.has_running_subagent()
+            }
+            #[cfg(not(feature = "onx-native"))]
+            {
+                false
+            }
+        }
+    }
+
     /// Wait until no extension prompt is pending; one that starts a run counts until it ends.
     pub(crate) async fn wait_for_extension_prompts(&self) {
         let mut receiver = self.idle.subscribe();
@@ -369,10 +444,15 @@ impl AgentSession {
 
     /// Abort all work, detach from the agent, and drop every listener.
     pub fn dispose(&self) {
+        self.cancel_background_commands();
         if self.disposed.swap(true, Ordering::SeqCst) {
             return;
         }
         self.request_abort();
+        #[cfg(feature = "onx-native")]
+        self.subagents.cancel_all();
+        #[cfg(feature = "onx-native")]
+        self.cancel_swarm();
         self.abort_bash();
         self.cache_warmer.cancel();
         if let Some(manager) = self.stop_mcp()
@@ -388,13 +468,15 @@ impl AgentSession {
 
     /// Stop the active run, retry, compaction, and branch summary without waiting.
     pub fn request_abort(&self) {
-        {
+        let cancel = {
             let mut state = lock(&self.state);
             if state.run_active {
                 state.abort_requested = true;
             }
             state.abort_epoch += 1;
-        }
+            state.run_cancel.clone()
+        };
+        cancel.cancel();
         // Wakes the waits that watch for aborts, such as running `agent_settled` handlers.
         self.notify_idle();
         self.abort_retry();

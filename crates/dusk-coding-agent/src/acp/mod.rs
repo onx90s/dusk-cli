@@ -1,5 +1,5 @@
 //! ACP mode, ported from pi-acp by Sergii Kozak (MIT; see `LICENSE-pi-acp`).
-//! `pi --mode acp` speaks the Agent Client Protocol (JSON-RPC 2.0 over stdio) so editors such
+//! `dusk --mode acp` speaks the Agent Client Protocol (JSON-RPC 2.0 over stdio) so editors such
 //! as Zed can run pi as an agent server. Each ACP session drives an in-process pi session.
 
 mod agent;
@@ -90,7 +90,7 @@ impl AcpModeOptions {
         Self { app, session_dir, agent, handle_signals: false, version_check: false, extension_host: None }
     }
 
-    /// Options from the command line, as `pi --mode acp` uses them.
+    /// Options from the command line, as `dusk --mode acp` uses them.
     pub fn from_args(args: &Args, cwd: &Path, agent_dir: &Path, oauth: pi_ai::auth::OAuthLookup) -> Self {
         let app = AppOptions { oauth: Some(oauth), ..AppOptions::from_args(args, cwd, agent_dir) };
         Self { handle_signals: true, version_check: true, ..Self::new(app, args.session_dir.as_deref()) }
@@ -134,7 +134,7 @@ pub async fn serve_acp(options: AcpModeOptions, input: impl AsyncRead + Unpin, o
     code
 }
 
-/// `pi --mode acp`: reserve stdout for protocol records and serve stdin.
+/// `dusk --mode acp`: reserve stdout for protocol records and serve stdin.
 pub async fn run_acp_mode(options: AcpModeOptions) -> i32 {
     if let Err(failure) = crate::diagnostics::take_over_stdout() {
         eprintln!("Error: could not reserve stdout for ACP mode: {failure}");

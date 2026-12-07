@@ -98,7 +98,7 @@ export function createSurfaces(state) {
 
 	const custom = async ({ surface: id, lines, overlay, overlayOptions }, signal) => {
 		const ctx = state.currentCtx();
-		if (!ctx.hasUI) throw rpcError(-32001, "pi has no UI in this mode");
+		if (!ctx.hasUI) throw rpcError(-32001, "Dusk has no UI in this mode");
 		if (typeof id !== "string" || id === "" || surfaces.has(id)) throw rpcError(-32602, `Surface "${id}" is missing or open`);
 		const surface = { kind: "panel", lines: lineList(lines) };
 		surfaces.set(id, surface);

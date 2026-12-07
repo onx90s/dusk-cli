@@ -7,6 +7,8 @@ use pi_ai::retry::{is_retryable_assistant_error, retry_delay_ms};
 use pi_ai::{AssistantMessage, Message, StopReason, is_context_overflow};
 use tokio_util::sync::CancellationToken;
 
+#[cfg(feature = "onx-native")]
+use super::builtins::NotifyLevel;
 use super::{AgentSession, AgentSessionEvent, lock};
 
 impl AgentSession {
@@ -20,9 +22,16 @@ impl AgentSession {
         // The run records the loadout; restored tools that did not register by now are dropped.
         lock(&self.tools).pending.clear();
         // Compaction before the prompt may have scheduled a retry; the new prompt replaces it.
-        lock(&self.state).failed_response = None;
+        {
+            let mut state = lock(&self.state);
+            state.failed_response = None;
+            state.compaction_continuations = 0;
+            state.recalled_memory = None;
+        }
         self.reset_run_turns();
         self.record_selection();
+        let memory_start =
+            if self.memory_enabled() { self.session_manager().leaf_id().map(str::to_owned) } else { None };
         let mut result = self.drive_run(messages).await;
         let (aborted, late_messages) = loop {
             if self.abort_requested() {
@@ -44,6 +53,7 @@ impl AgentSession {
         for message in late_messages {
             self.append_custom_message(message);
         }
+        self.record_work_memory(memory_start.as_deref(), aborted, result.is_err()).await;
         self.emit_agent_settled(aborted).await;
         result
     }
@@ -121,7 +131,11 @@ impl AgentSession {
             }
         }
         self.emit(&AgentSessionEvent::AgentSettled { aborted });
-        lock(&self.state).emitting_agent_settled = false;
+        {
+            let mut state = lock(&self.state);
+            state.recalled_memory = None;
+            state.emitting_agent_settled = false;
+        }
         self.notify_idle();
     }
 
@@ -136,6 +150,14 @@ impl AgentSession {
             return Ok(false);
         }
         let Some((message, entry_id)) = last else { return Ok(self.agent.has_queued_messages()) };
+        // Over the threshold, a failure is most likely the context size: compact and retry at
+        // once rather than resend the same oversized request (pi-rust).
+        let compact_first = message.stop_reason == StopReason::Error
+            && !lock(&self.state).overflow_recovery_attempted
+            && self.context_over_threshold();
+        if compact_first && self.check_compaction(&message, entry_id.as_deref(), true, &tool_results).await {
+            return Ok(!self.abort_requested());
+        }
         if self.is_retryable_error(&message) && self.prepare_retry(&message, entry_id.as_deref()).await {
             if self.abort_requested() {
                 self.finish_cancelled_retry();
@@ -154,7 +176,7 @@ impl AgentSession {
                 self.emit(&AgentSessionEvent::AutoRetryEnd { success: false, attempt, final_error });
             }
         }
-        if self.check_compaction(&message, entry_id.as_deref(), true, &tool_results).await {
+        if !compact_first && self.check_compaction(&message, entry_id.as_deref(), true, &tool_results).await {
             return Ok(!self.abort_requested());
         }
         Ok(!self.abort_requested() && self.agent.has_queued_messages())
@@ -180,9 +202,11 @@ impl AgentSession {
     /// Back off before retrying; false when retries are off, used up, or cancelled.
     async fn prepare_retry(&self, message: &AssistantMessage, entry_id: Option<&str>) -> bool {
         let settings = self.settings().retry_settings();
-        if !settings.enabled {
+        if !settings.enabled || self.abort_requested() {
             return false;
         }
+        #[cfg(feature = "onx-native")]
+        self.fallback_overloaded_model(message).await;
         let (attempt, sleep) = {
             let mut state = lock(&self.state);
             if state.retry_attempt >= settings.max_retries {
@@ -212,6 +236,26 @@ impl AgentSession {
             self.finish_cancelled_retry();
         }
         !cancelled
+    }
+
+    #[cfg(feature = "onx-native")]
+    async fn fallback_overloaded_model(&self, message: &AssistantMessage) {
+        if !is_overload_message(message) {
+            return;
+        }
+        let Some(current) = self.model() else { return };
+        if current.provider != crate::onx_defaults::PROVIDER || current.id != "hungerg-free" {
+            return;
+        }
+        let Some(fallback) = self.model_runtime().get_model(crate::onx_defaults::PROVIDER, "deepseek-v4.1-flash")
+        else {
+            return;
+        };
+        if let Err(error) = self.set_model(fallback, false).await {
+            eprintln!("Warning: could not switch OpenCode Go overload fallback: {error:#}");
+        } else {
+            self.notify("OpenCode Go overloaded; retrying with deepseek-v4.1-flash.", NotifyLevel::Warning);
+        }
     }
 
     /// Hide a failed response (and its tool results) from future context with `context_edit`
@@ -256,4 +300,98 @@ impl AgentSession {
     pub fn set_auto_retry_enabled(&self, enabled: bool) {
         self.settings().set_retry_enabled(enabled);
     }
+}
+
+#[cfg(all(test, feature = "onx-native"))]
+mod tests {
+    use std::sync::Arc;
+
+    use pi_ai::auth::{ApiKeyCredential, Credential, InMemoryCredentialStore};
+    use serde_json::json;
+
+    use super::*;
+    use crate::agent_session::{
+        AgentSessionServices, CreateAgentSessionOptions, ModelRuntime, ModelRuntimeOptions, create_agent_session,
+    };
+    use crate::resources::{ResourceLoader, ResourceLoaderOptions};
+    use crate::session::SessionManager;
+    use crate::settings::SettingsManager;
+
+    fn error_message(text: &str) -> AssistantMessage {
+        AssistantMessage { stop_reason: StopReason::Error, error_message: Some(text.into()), ..Default::default() }
+    }
+
+    #[test]
+    fn overload_fallback_matches_only_capacity_errors() {
+        assert!(is_overload_message(&error_message("Provider HTTP 429: The inference service is overloaded")));
+        assert!(!is_overload_message(&error_message("Provider HTTP 429: OpenCode Go usage limit reached")));
+    }
+
+    #[tokio::test]
+    async fn overload_switches_to_deepseek_without_persisting_the_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config");
+        let repo = dir.path().join("repo");
+        std::fs::create_dir(&config).unwrap();
+        std::fs::create_dir(&repo).unwrap();
+        let models_path = config.join("models.json");
+        std::fs::write(
+            &models_path,
+            json!({"providers":{"opencode-go":{"models":[
+                {"id":"hungerg-free","name":"HungerG","api":"openai-completions",
+                    "baseUrl":"https://example.com/go","contextWindow":8000,"maxTokens":4000,"reasoning":true},
+                {"id":"deepseek-v4.1-flash","name":"DeepSeek","api":"openai-completions",
+                    "baseUrl":"https://example.com/go","contextWindow":8000,"maxTokens":4000,"reasoning":true}
+            ]}}})
+            .to_string(),
+        )
+        .unwrap();
+        let credential = Credential::ApiKey(ApiKeyCredential { key: Some("test-key".into()), env: None });
+        let runtime = Arc::new(
+            ModelRuntime::create(ModelRuntimeOptions {
+                models_path,
+                credentials: Arc::new(InMemoryCredentialStore::new(
+                    [("opencode-go".to_string(), credential)].into_iter().collect(),
+                )),
+                oauth: None,
+                credential_env: Arc::new(|_: &str| None::<String>),
+            })
+            .await,
+        );
+        let mut loader = ResourceLoader::new(ResourceLoaderOptions::new(&repo, &config));
+        loader.reload();
+        let services = AgentSessionServices {
+            cwd: repo.clone(),
+            agent_dir: config,
+            settings: Arc::new(SettingsManager::in_memory(json!({}))),
+            model_runtime: runtime,
+            resource_loader: Arc::new(std::sync::Mutex::new(loader)),
+            diagnostics: Vec::new(),
+        };
+        let model = services.model_runtime.get_model("opencode-go", "hungerg-free").unwrap();
+        let mut create = CreateAgentSessionOptions::new(services, SessionManager::in_memory(&repo));
+        create.model = Some(model);
+        let session = create_agent_session(create).await.unwrap().session;
+
+        session
+            .fallback_overloaded_model(&error_message(
+                "Provider HTTP 429: The inference service is overloaded. Please try again later.",
+            ))
+            .await;
+        assert_eq!(session.model().unwrap().id, "deepseek-v4.1-flash");
+        assert!(session.settings().default_model().is_none());
+
+        let hungerg = session.model_runtime().get_model("opencode-go", "hungerg-free").unwrap();
+        session.set_model(hungerg, false).await.unwrap();
+        session.fallback_overloaded_model(&error_message("Provider HTTP 429: OpenCode Go usage limit reached")).await;
+        assert_eq!(session.model().unwrap().id, "hungerg-free");
+    }
+}
+
+#[cfg(feature = "onx-native")]
+fn is_overload_message(message: &AssistantMessage) -> bool {
+    message.error_message.as_deref().is_some_and(|error| {
+        let error = error.to_ascii_lowercase();
+        error.contains("overloaded") || error.contains("inference service is overloaded")
+    })
 }

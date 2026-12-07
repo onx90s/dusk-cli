@@ -1,7 +1,7 @@
 //! pi as an ACP client end to end: a session whose model is the fake ACP agent of pi-ai, which
 //! this test binary runs when started with [`AGENT_ENV`].
 
-#[path = "../../pi-ai/tests/support/fake_acp_agent.rs"]
+#[path = "../../dusk-ai/tests/support/fake_acp_agent.rs"]
 mod fake_agent;
 #[path = "agent_session/mcp_fake.rs"]
 #[allow(dead_code)]

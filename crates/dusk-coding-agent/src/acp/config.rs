@@ -88,7 +88,7 @@ async fn thinking_option(backend: &dyn PiBackend, state: &Value) -> anyhow::Resu
     let available = backend.get_available_thinking_levels().await?;
     let current = state.get("thinkingLevel").and_then(Value::as_str).unwrap_or_default();
     if current.is_empty() || !available.iter().any(|level| level == current) {
-        anyhow::bail!("pi returned a thinking level absent from available levels");
+        anyhow::bail!("Dusk returned a thinking level absent from available levels");
     }
     let choices: Vec<_> =
         available.iter().map(|id| SessionConfigSelectOption::new(id.clone(), thinking_name(id))).collect();

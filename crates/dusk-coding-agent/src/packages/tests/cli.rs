@@ -146,15 +146,15 @@ async fn usage_errors_and_help() {
     let fixture = Fixture::new();
     let help = run(&fixture, "install --help").await;
     assert_eq!(help.code, 0);
-    assert!(help.stdout.starts_with("Usage:\n  pi install <source> [-l] [--approve|--no-approve]\n"));
+    assert!(help.stdout.starts_with("Usage:\n  dusk install <source> [-l] [--approve|--no-approve]\n"));
     let unknown = run(&fixture, "install --unknown").await;
     assert_eq!(unknown.code, 1);
     assert_eq!(
         unknown.stderr,
-        "Unknown option --unknown for \"install\".\nUse \"pi --help\" or \"pi install <source> [-l] [--approve|--no-approve]\".\n"
+        "Unknown option --unknown for \"install\".\nUse \"dusk --help\" or \"dusk install <source> [-l] [--approve|--no-approve]\".\n"
     );
     let missing = run(&fixture, "install").await;
-    assert_eq!(missing.stderr, "Missing install source.\nUsage: pi install <source> [-l] [--approve|--no-approve]\n");
+    assert_eq!(missing.stderr, "Missing install source.\nUsage: dusk install <source> [-l] [--approve|--no-approve]\n");
     let conflict = run(&fixture, "update --models --self").await;
     assert!(conflict.stderr.starts_with("--models cannot be combined with --self"));
     for (line, message) in [
@@ -197,8 +197,8 @@ async fn update_targets_call_the_models_and_self_update_owners() {
     assert_eq!(*refreshed.lock().unwrap(), std::slice::from_ref(&fixture.agent_dir));
 
     let no_self = run_with(&options, &buffers, "update").await;
-    assert_eq!(no_self.stdout, "Extensions are skipped. Run pi update --extensions to update extensions.\n");
-    assert_eq!((no_self.code, no_self.stderr.as_str()), (1, "error: pi cannot self-update this installation.\n"));
+    assert_eq!(no_self.stdout, "Extensions are skipped. Run dusk update --extensions to update extensions.\n");
+    assert_eq!((no_self.code, no_self.stderr.as_str()), (1, "error: dusk cannot self-update this installation.\n"));
     let requests = Arc::new(Mutex::new(Vec::<SelfUpdateRequest>::new()));
     let sink = requests.clone();
     options.self_update = Some(Arc::new(move |request| {

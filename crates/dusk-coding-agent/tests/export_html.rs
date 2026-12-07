@@ -180,14 +180,14 @@ fn reports_missing_files_like_upstream() {
     let invalid = dir.path().join("invalid.jsonl");
     std::fs::write(&invalid, "not json\n").unwrap();
     let error = export_from_file(invalid.to_str().unwrap(), None, &ExportTheme::dark()).unwrap_err();
-    assert_eq!(error.to_string(), format!("Session file is not a valid pi session: {}", invalid.display()));
+    assert_eq!(error.to_string(), format!("Session file is not a valid dusk session: {}", invalid.display()));
 }
 
 #[test]
 fn default_output_name_uses_the_session_file_name() {
     let path = Path::new("/sessions/2026-01-02T03-04-05-678Z_abc.jsonl");
-    assert_eq!(default_html_output_path(path), PathBuf::from("pi-session-2026-01-02T03-04-05-678Z_abc.html"));
-    assert_eq!(default_html_output_path(Path::new("/x/notes.txt")), PathBuf::from("pi-session-notes.txt.html"));
+    assert_eq!(default_html_output_path(path), PathBuf::from("dusk-session-2026-01-02T03-04-05-678Z_abc.html"));
+    assert_eq!(default_html_output_path(Path::new("/x/notes.txt")), PathBuf::from("dusk-session-notes.txt.html"));
 }
 
 /// The DOM the viewer script touches while loading, stubbed for QuickJS.

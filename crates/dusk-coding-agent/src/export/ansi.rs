@@ -6,14 +6,13 @@ const ANSI_COLORS: [&str; 16] = [
     "#00ff00", "#ffff00", "#0000ff", "#ff00ff", "#00ffff", "#ffffff",
 ];
 
-fn color_256_to_hex(index: i64) -> String {
+fn color_256_to_hex(index: u8) -> String {
     if index < 16 {
-        // JavaScript indexes past the table (negative values) as `undefined`.
-        return usize::try_from(index).ok().and_then(|i| ANSI_COLORS.get(i)).map_or("undefined", |c| c).to_string();
+        return ANSI_COLORS[usize::from(index)].into();
     }
     if index < 232 {
         let cube = index - 16;
-        let component = |n: i64| if n == 0 { 0 } else { 55 + n * 40 };
+        let component = |n: u8| if n == 0 { 0 } else { 55 + n * 40 };
         return format!("#{:02x}{:02x}{:02x}", component(cube / 36), component(cube % 36 / 6), component(cube % 6));
     }
     let gray = 8 + (index - 232) * 10;
@@ -73,11 +72,11 @@ impl TextStyle {
     }
 
     /// Extended color after `38`/`48`: returns the color and how many params it used.
-    fn extended(params: &[i64], i: usize) -> Option<(String, usize)> {
+    fn extended(params: &[i64], i: usize) -> Option<(Option<String>, usize)> {
         match params.get(i + 1) {
-            Some(5) if params.len() > i + 2 => Some((color_256_to_hex(params[i + 2]), 2)),
+            Some(5) if params.len() > i + 2 => Some((u8::try_from(params[i + 2]).ok().map(color_256_to_hex), 2)),
             Some(2) if params.len() > i + 4 => {
-                Some((format!("rgb({},{},{})", params[i + 2], params[i + 3], params[i + 4]), 4))
+                Some((Some(format!("rgb({},{},{})", params[i + 2], params[i + 3], params[i + 4])), 4))
             }
             _ => None,
         }
@@ -96,20 +95,17 @@ impl TextStyle {
                 23 => self.italic = false,
                 24 => self.underline = false,
                 code @ 30..=37 => self.fg = Some(ANSI_COLORS[(code - 30) as usize].into()),
-                38 => {
+                code @ (38 | 48) => {
                     if let Some((color, used)) = Self::extended(params, i) {
-                        self.fg = Some(color);
+                        if let Some(color) = color {
+                            let target = if code == 38 { &mut self.fg } else { &mut self.bg };
+                            *target = Some(color);
+                        }
                         i += used;
                     }
                 }
                 39 => self.fg = None,
                 code @ 40..=47 => self.bg = Some(ANSI_COLORS[(code - 40) as usize].into()),
-                48 => {
-                    if let Some((color, used)) = Self::extended(params, i) {
-                        self.bg = Some(color);
-                        i += used;
-                    }
-                }
                 49 => self.bg = None,
                 code @ 90..=97 => self.fg = Some(ANSI_COLORS[(code - 90 + 8) as usize].into()),
                 code @ 100..=107 => self.bg = Some(ANSI_COLORS[(code - 100 + 8) as usize].into()),

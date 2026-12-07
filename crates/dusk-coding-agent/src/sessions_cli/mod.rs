@@ -1,4 +1,4 @@
-//! `pi sessions` and `pi stats` (pi-rust extensions): list, delete, and prune saved sessions,
+//! `dusk sessions` and `dusk stats` (pi-rust extensions): list, delete, and prune saved sessions,
 //! and total their prompts, tokens, and cost. They read session files only: no network, no
 //! runtime, and no extensions. Only `rm` and `prune` write, and only by deleting files.
 
@@ -23,8 +23,9 @@ pub use stats::{Breakdown, DayStats, StatsReport, TokenTotals, collect_stats};
 use crate::cli::CommandOutput;
 use crate::config::expand_tilde;
 use crate::resources::brand::{APP_NAME, CONFIG_DIR_NAME, session_dir_env_var};
+use crate::resources::trust::stored_project_trust;
 use crate::session::SessionInfo;
-use crate::session::listing::{list_all_sessions, list_project_sessions};
+use crate::session::listing::{SessionText, list_all_sessions_with_text, list_project_sessions_with_text};
 use crate::settings::{SettingsManager, SettingsOptions};
 
 /// Asks a yes or no question on the terminal.
@@ -43,7 +44,9 @@ impl SessionScope {
     pub fn resolve(cwd: &Path, agent_dir: &Path, session_dir: Option<&str>) -> Self {
         let from_env = process_env_value(&session_dir_env_var()).filter(|dir| !dir.is_empty());
         let dir_override = session_dir.or(from_env.as_deref()).map(expand_tilde).or_else(|| {
-            SettingsManager::create(cwd, agent_dir, SettingsOptions { project_trusted: true }).session_dir()
+            let settings = SettingsManager::create(cwd, agent_dir, SettingsOptions { project_trusted: false });
+            settings.set_project_trusted(stored_project_trust(cwd, agent_dir, None, settings.default_project_trust()));
+            settings.session_dir()
         });
         Self { cwd: cwd.to_path_buf(), agent_dir: agent_dir.to_path_buf(), dir_override }
     }
@@ -52,14 +55,14 @@ impl SessionScope {
     pub fn sessions(&self, all: bool) -> Vec<SessionInfo> {
         let dir = self.dir_override.as_deref();
         if all {
-            list_all_sessions(dir, &self.agent_dir)
+            list_all_sessions_with_text(dir, &self.agent_dir, SessionText::Preview)
         } else {
-            list_project_sessions(&self.cwd, dir, &self.agent_dir)
+            list_project_sessions_with_text(&self.cwd, dir, &self.agent_dir, SessionText::Preview)
         }
     }
 }
 
-/// Options of `pi sessions` and `pi stats`.
+/// Options of `dusk sessions` and `dusk stats`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Flags {
     pub all: bool,
@@ -177,7 +180,7 @@ Options:
     )
 }
 
-/// `pi sessions ...` with the arguments after `sessions`. `confirm` is `None` when stdin or
+/// `dusk sessions ...` with the arguments after `sessions`. `confirm` is `None` when stdin or
 /// stdout is not a terminal; deleting then needs `--yes`.
 pub fn run_sessions(args: &[String], cwd: &Path, agent_dir: &Path, confirm: Option<Confirm<'_>>) -> CommandOutput {
     let (command, rest) = match args.first().map(String::as_str) {
@@ -210,7 +213,7 @@ pub fn run_sessions(args: &[String], cwd: &Path, agent_dir: &Path, confirm: Opti
     }
 }
 
-/// `pi stats ...` with the arguments after `stats`.
+/// `dusk stats ...` with the arguments after `stats`.
 pub fn run_stats(args: &[String], cwd: &Path, agent_dir: &Path) -> CommandOutput {
     let usage = format!("{APP_NAME} stats [--all] [--since <duration>] [--json]");
     let flags = match parse_flags(args, STATS_FLAGS) {
@@ -235,7 +238,7 @@ fn ask_terminal(question: &str) -> bool {
     std::io::stdin().read_line(&mut answer).is_ok() && matches!(answer.trim().to_lowercase().as_str(), "y" | "yes")
 }
 
-/// Run `pi sessions ...`; `None` when `raw` is another command.
+/// Run `dusk sessions ...`; `None` when `raw` is another command.
 pub fn run_sessions_command(raw: &[String], cwd: &Path, agent_dir: &Path) -> Option<CommandOutput> {
     if raw.first().map(String::as_str) != Some("sessions") {
         return None;
@@ -246,12 +249,12 @@ pub fn run_sessions_command(raw: &[String], cwd: &Path, agent_dir: &Path) -> Opt
     Some(run_sessions(&raw[1..], cwd, agent_dir, confirm))
 }
 
-/// Run `pi stats ...`; `None` when `raw` is another command.
+/// Run `dusk stats ...`; `None` when `raw` is another command.
 pub fn run_stats_command(raw: &[String], cwd: &Path, agent_dir: &Path) -> Option<CommandOutput> {
     (raw.first().map(String::as_str) == Some("stats")).then(|| run_stats(&raw[1..], cwd, agent_dir))
 }
 
-/// Run `pi sessions ...` or `pi stats ...`; `None` when `raw` is another command.
+/// Run `dusk sessions ...` or `dusk stats ...`; `None` when `raw` is another command.
 pub fn run_command(raw: &[String], cwd: &Path, agent_dir: &Path) -> Option<CommandOutput> {
     run_sessions_command(raw, cwd, agent_dir).or_else(|| run_stats_command(raw, cwd, agent_dir))
 }

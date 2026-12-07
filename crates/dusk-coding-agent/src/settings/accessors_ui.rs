@@ -51,6 +51,44 @@ impl ResourceKind {
 }
 
 impl SettingsManager {
+    pub fn confirm_each_action(&self) -> bool {
+        self.state().global_typed.confirm_each_action.unwrap_or(false)
+    }
+
+    pub fn set_confirm_each_action(&self, enabled: bool) {
+        self.set_global_value("confirmEachAction", Some(json!(enabled)));
+    }
+
+    pub fn native_memory(&self) -> bool {
+        let state = self.state();
+        state
+            .global_typed
+            .native_memory
+            .or_else(|| state.global.get("codegraphMemory").and_then(serde_json::Value::as_bool))
+            .unwrap_or(true)
+    }
+
+    pub fn set_native_memory(&self, enabled: bool) {
+        self.set_global_value("nativeMemory", Some(json!(enabled)));
+    }
+
+    pub fn antigravity_credits(&self) -> bool {
+        self.state().global_typed.antigravity_credits.unwrap_or(false)
+    }
+
+    pub fn set_antigravity_credits(&self, enabled: bool) {
+        self.set_global_value("antigravityCredits", Some(json!(enabled)));
+        pi_ai::providers::antigravity_acp::set_ai_credits_enabled(enabled);
+    }
+
+    pub fn clarify_project_requests(&self) -> bool {
+        self.state().global_typed.clarify_project_requests.unwrap_or(false)
+    }
+
+    pub fn set_clarify_project_requests(&self, enabled: bool) {
+        self.set_global_value("clarifyProjectRequests", Some(json!(enabled)));
+    }
+
     pub fn enable_analytics(&self) -> bool {
         self.state().merged.enable_analytics.unwrap_or(false)
     }
@@ -215,7 +253,9 @@ impl SettingsManager {
     /// Setting first, then `PI_HARDWARE_CURSOR=1`.
     pub fn show_hardware_cursor(&self) -> bool {
         let setting = self.state().merged.show_hardware_cursor;
-        setting.unwrap_or_else(|| std::env::var("PI_HARDWARE_CURSOR").is_ok_and(|value| value == "1"))
+        setting.unwrap_or_else(|| {
+            std::env::var("PI_HARDWARE_CURSOR").map_or(cfg!(feature = "onx-native"), |value| value == "1")
+        })
     }
 
     pub fn set_show_hardware_cursor(&self, enabled: bool) {
@@ -223,7 +263,8 @@ impl SettingsManager {
     }
 
     pub fn editor_padding_x(&self) -> u64 {
-        self.state().merged.editor_padding_x.filter(|n| n.is_finite() && *n >= 0.0).map_or(0, |n| n as u64)
+        let default = if cfg!(feature = "onx-native") { 2 } else { 0 };
+        self.state().merged.editor_padding_x.filter(|n| n.is_finite() && *n >= 0.0).map_or(default, |n| n as u64)
     }
 
     pub fn set_editor_padding_x(&self, padding: u64) {

@@ -1,4 +1,4 @@
-//! `pi update --models` against a local catalog server, `pi update --self` against a local
+//! `dusk update --models` against a local catalog server, `dusk update --self` against a local
 //! GitHub release server, and `PI_TIMING`, all through the binary.
 
 use crate::agent_session::http_mock;
@@ -46,7 +46,7 @@ async fn run(executable: PathBuf, root: &Path, args: &[&str], envs: &[(&str, Str
 }
 
 fn pi_binary() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_pi"))
+    PathBuf::from(env!("CARGO_BIN_EXE_dusk"))
 }
 
 fn text(bytes: &[u8]) -> String {
@@ -95,7 +95,7 @@ async fn update_models_refreshes_the_catalog_cache_used_by_offline_starts() {
 
 fn release_archive(tag: &str, target: &str, binary: &[u8]) -> (String, Vec<u8>) {
     let (name, kind) = archive_name(tag, target);
-    let inner = format!("pi-{tag}-{target}/{}", binary_name(target));
+    let inner = format!("dusk-{tag}-{target}/{}", binary_name(target));
     let bytes = match kind {
         ArchiveKind::Zip => {
             let entry = pi_coding_agent::diagnostics::zip::ZipEntry { name: inner, data: binary.to_vec() };
@@ -122,7 +122,7 @@ async fn release_server(tag: &'static str, target: &str, binary: &[u8]) -> Serve
     Server::start(move |request| {
         let base = format!("http://{}", request.header("host").unwrap_or_default());
         match request.path() {
-            "/repos/yannelli/pi-rust/releases/latest" => Reply::json(&json!({
+            "/repos/yannelli/dusk-cli/releases/latest" => Reply::json(&json!({
             "tag_name": tag, "prerelease": false, "body": "## Changes", "assets": [
                 {"name": name, "browser_download_url": format!("{base}/download/{name}"), "size": archive.len()},
                 {"name": "SHA256SUMS", "browser_download_url": format!("{base}/download/SHA256SUMS"), "size": 1},
@@ -154,7 +154,11 @@ async fn update_self_replaces_a_release_install_with_the_latest_github_release()
 
     let output = run(executable.clone(), root.path(), &["update", "--self"], &api).await;
     assert!(output.status.success(), "stderr: {}", text(&output.stderr));
-    assert!(text(&output.stdout).contains(&format!("Updated pi from {VERSION} to 99.0.0")), "{}", text(&output.stdout));
+    assert!(
+        text(&output.stdout).contains(&format!("Updated dusk from {VERSION} to 99.0.0")),
+        "{}",
+        text(&output.stdout)
+    );
     assert_eq!(std::fs::read(&executable).unwrap(), b"new pi binary");
     assert_eq!(server.count("/download/SHA256SUMS"), 1);
 }
@@ -171,14 +175,14 @@ async fn update_self_leaves_current_installs_alone_and_points_cargo_installs_at_
     let executable = install_copy(&root.path().join("install"), target);
     let output = run(executable.clone(), root.path(), &["update", "--self"], &api).await;
     assert!(output.status.success(), "stderr: {}", text(&output.stderr));
-    assert!(text(&output.stdout).contains(&format!("pi is already up to date (v{VERSION})")));
+    assert!(text(&output.stdout).contains(&format!("dusk is already up to date (v{VERSION})")));
     assert_eq!(server.count("/download/SHA256SUMS"), 0);
 
     let cargo = install_copy(&root.path().join("cargo-home/bin"), target);
     let output = run(cargo.clone(), root.path(), &["update", "--self"], &api).await;
     assert_eq!(output.status.code(), Some(1));
     let stderr = text(&output.stderr);
-    assert!(stderr.contains("error: pi cannot self-update this installation."), "{stderr}");
+    assert!(stderr.contains("error: dusk cannot self-update this installation."), "{stderr}");
     assert!(stderr.contains(&format!("Update it with: {}", pi_coding_agent::update::CARGO_UPDATE_COMMAND)));
     assert_eq!(std::fs::read(&cargo).unwrap(), std::fs::read(pi_binary()).unwrap());
 }

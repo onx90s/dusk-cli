@@ -1,4 +1,4 @@
-//! The options and subcommands of `pi`. `--help` and `pi completion` both render this table,
+//! The options and subcommands of `pi`. `--help` and `dusk completion` both render this table,
 //! so the help text and the completion scripts list the same flags.
 
 /// What the value of an option completes to.
@@ -16,7 +16,7 @@ pub enum ValueKind {
     Choice(&'static [&'static str]),
 }
 
-/// One option of `pi --help`.
+/// One option of `dusk --help`.
 #[derive(Clone, Copy, Debug)]
 pub struct CliOption {
     pub long: &'static str,
@@ -37,6 +37,10 @@ impl CliOption {
     /// Whether the option consumes the next argument.
     pub fn takes_value(&self) -> bool {
         self.kind != ValueKind::None
+    }
+
+    pub(super) fn available_in_build(&self) -> bool {
+        crate::build_profile::ALLOW_EXTENSION_RUNTIME_FLAG || self.long != "--extension-runtime"
     }
 }
 
@@ -81,7 +85,7 @@ pub const COMPLETION_SHELLS: &[&str] = &["bash", "zsh", "fish", "powershell"];
 const TRUST: &[&str] = &["-a", "--approve", "-na", "--no-approve"];
 const PACKAGE: &[&str] = &["-l", "--local", "-a", "--approve", "-na", "--no-approve"];
 
-/// The options of `pi --help`, in order.
+/// The options of `dusk --help`, in order.
 pub const CLI_OPTIONS: &[CliOption] = &[
     valued("--provider", None, "<name>", Provider, &["Provider to search for --model (requires --model)"]),
     valued(
@@ -172,18 +176,22 @@ pub const CLI_OPTIONS: &[CliOption] = &[
         Choice(THINKING_LEVELS),
         &["Set thinking level: off, minimal, low, medium, high, xhigh, max"],
     ),
-    flag("--fast", None, &["Turn on fast mode for this run, for models that support it (pi-rust extension)"]),
-    valued(
-        "--extension",
-        Some("-e"),
-        "<path>",
-        File,
-        &["Load an extension file or builtin:<name> (can be used multiple times)"],
-    ),
+    flag("--fast", None, &["Turn on fast mode for this run, for models that support it (Dusk CLI extension)"]),
+    if cfg!(feature = "onx-native") {
+        valued("--extension", Some("-e"), "<builtin:name>", Text, &["Load a built-in extension (repeatable)"])
+    } else {
+        valued(
+            "--extension",
+            Some("-e"),
+            "<path>",
+            File,
+            &["Load an extension file or builtin:<name> (can be used multiple times)"],
+        )
+    },
     flag(
         "--no-extensions",
         Some("-ne"),
-        &["Disable extension discovery and built-in extensions (explicit -e paths still work)"],
+        &["Disable extension discovery and built-in extensions (explicit -e options still work)"],
     ),
     flag("--no-mcp", None, &["Disable built-in MCP support: no servers connect and no MCP tools"]),
     valued("--skill", None, "<path>", File, &["Load a skill file or directory (can be used multiple times)"]),
@@ -205,7 +213,7 @@ pub const CLI_OPTIONS: &[CliOption] = &[
         None,
         "<file>",
         File,
-        &["Export session file to HTML and exit", "An output path ending in .md writes Markdown (pi-rust extension)"],
+        &["Export session file to HTML and exit", "An output path ending in .md writes Markdown (Dusk CLI extension)"],
     ),
     valued("--list-models", None, "[search]", ValueKind::None, &["List available models (with optional fuzzy search)"]),
     flag("--verbose", None, &["Force verbose startup (overrides quietStartup setting)"]),
@@ -221,7 +229,7 @@ pub const CLI_OPTIONS: &[CliOption] = &[
         None,
         "<runtime>",
         Choice(&["quickjs", "node", "auto"]),
-        &["Extension engine: quickjs (default), node (Node 22+), or auto (pi-rust extension)"],
+        &["Extension engine: quickjs (default), node (Node 22+), or auto (Dusk CLI extension)"],
     ),
     flag("--approve", Some("-a"), &["Trust project-local files for this run"]),
     flag("--no-approve", Some("-na"), &["Ignore project-local files for this run"]),
@@ -247,18 +255,18 @@ pub const CLI_OPTIONS: &[CliOption] = &[
     flag("--version", Some("-v"), &["Show version number"]),
 ];
 
-/// The subcommands of `pi --help`, in order.
+/// The subcommands of `dusk --help`, in order.
 pub const CLI_COMMANDS: &[CliCommand] = &[
     command("install", "<source> [-l]", "Install extension source and add to settings", PACKAGE),
     command("remove", "<source> [-l]", "Remove extension source from settings", PACKAGE),
     command("uninstall", "<source> [-l]", "Alias for remove", PACKAGE),
     command(
         "update",
-        "[source|self|pi]",
-        "Update pi, extensions, or model catalogs",
+        "[source|self|dusk]",
+        "Update Dusk CLI, extensions, or model catalogs",
         &[
             "self",
-            "pi",
+            "dusk",
             "--self",
             "--extensions",
             "--models",
@@ -331,6 +339,12 @@ pub const CLI_COMMANDS: &[CliCommand] = &[
         &["list", "rm", "prune", "--all", "--json", "--limit", "--older-than", "--dry-run", "--yes", "--session-dir"],
     ),
     command(
+        "memory",
+        "[stats|search|rebuild|prune]",
+        "Inspect, search, rebuild, or compact local native memory",
+        &["stats", "search", "rebuild", "prune", "--json"],
+    ),
+    command(
         "usage",
         "[provider] [--json]",
         "Show subscription limits (5-hour, weekly) of logged-in providers",
@@ -344,9 +358,9 @@ pub const CLI_COMMANDS: &[CliCommand] = &[
     ),
 ];
 
-/// The options `pi completion` offers: every option but `--`.
+/// The options this build offers in shell completion, except the option separator.
 pub fn completable_options() -> impl Iterator<Item = &'static CliOption> {
-    CLI_OPTIONS.iter().filter(|option| !option.is_separator())
+    CLI_OPTIONS.iter().filter(|option| option.available_in_build() && !option.is_separator())
 }
 
 /// Every flag spelling (long and short) of the completable options.

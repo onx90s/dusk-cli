@@ -5,9 +5,9 @@ The marketplace contains native Rust extensions for pi-rust. Each release has a 
 ## Find an extension
 
 ```sh
-pi extensions search
-pi extensions search todo
-pi extensions info todo
+dusk extensions search
+dusk extensions search todo
+dusk extensions info todo
 ```
 
 Search checks names, descriptions, and tags. Results show the release tag of each installed extension.
@@ -17,8 +17,8 @@ In interactive mode, `/extensions` shows the installed extensions and the market
 ## Install an extension
 
 ```sh
-pi install marketplace:todo
-pi extensions install marketplace:todo
+dusk install marketplace:todo
+dusk extensions install marketplace:todo
 ```
 
 Both commands install the extension and add its source to `settings.json`. Restart pi or run `/reload` to load it.
@@ -26,7 +26,7 @@ Both commands install the extension and add its source to `settings.json`. Resta
 To select a release, add its tag:
 
 ```sh
-pi install marketplace:todo@v0.1.0
+dusk install marketplace:todo@v0.1.0
 ```
 
 A source with a tag stays on that release. Install the source without a tag to use the latest release again.
@@ -36,18 +36,18 @@ Add `-l` to save the source in project settings. The project must be trusted. Ma
 ## Update or remove an extension
 
 ```sh
-pi update marketplace:todo
-pi update --extensions
-pi remove marketplace:todo
+dusk update marketplace:todo
+dusk update --extensions
+dusk remove marketplace:todo
 ```
 
-Updates select the latest release for sources without a tag. A plain `pi update` updates pi itself.
+Updates select the latest release for sources without a tag. A plain `dusk update` updates pi itself.
 
 Removal deletes the generated package directory. It also deletes cached binaries that no installed marketplace package uses.
 
 ## Verification and storage
 
-pi checks the Ed25519 signature over the exact index bytes. It then checks the schema, protocol, minimum pi version, and platform.
+dusk checks the Ed25519 signature over the exact index bytes. It then checks the schema, protocol, minimum pi version, and platform.
 Before it extracts an archive, pi checks its SHA-256 digest and byte count against the signed index.
 
 Supported targets:

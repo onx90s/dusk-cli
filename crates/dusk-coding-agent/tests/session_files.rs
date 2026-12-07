@@ -48,6 +48,43 @@ fn loads_only_files_with_a_session_header() {
 }
 
 #[test]
+fn streamed_session_matches_the_byte_split_reader() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("corpus.jsonl");
+    let large = json!({"type": "unknown", "id": "extra", "payload": "é".repeat(512 * 1024), "extra": [1, null]});
+    let prefix = format!("\r\n[1]\r\n{{broken\r\n{HEADER}\r\n{MESSAGE}\r\n{large}\n");
+    let mut mixed = prefix.into_bytes();
+    mixed.extend_from_slice(b"{\"type\":\"unknown\",\"data\":\"\xff\"}\n");
+    for (content, keep, repair) in [
+        (mixed.clone(), true, false),
+        ([mixed.as_slice(), MESSAGE.as_bytes()].concat(), true, true),
+        ([mixed.as_slice(), b"{\"partial\":\"\xff"].concat(), true, true),
+        ([mixed.as_slice(), b"   \r"].concat(), true, true),
+        (HEADER.as_bytes().to_vec(), true, true),
+        (format!("{MESSAGE}\n{HEADER}").into_bytes(), false, false),
+        (Vec::new(), false, false),
+    ] {
+        let expected: Vec<_> = if keep {
+            content
+                .split(|byte| *byte == b'\n')
+                .filter_map(|line| serde_json::from_slice::<serde_json::Value>(line).ok())
+                .filter(serde_json::Value::is_object)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        std::fs::write(&path, &content).unwrap();
+        let actual = load_entries_from_file(&path);
+        assert_eq!(serde_json::to_vec(&actual).unwrap(), serde_json::to_vec(&expected).unwrap());
+        let bytes = if repair { [content.as_slice(), b"\n"].concat() } else { content };
+        assert!(std::fs::read(&path).unwrap() == bytes, "reader changed fixture bytes");
+        assert_eq!(load_entries_from_file(&path), actual);
+        assert!(std::fs::read(&path).unwrap() == bytes, "reader changed bytes on reopen");
+    }
+    assert!(load_entries_from_file(dir.path()).is_empty());
+}
+
+#[test]
 fn opens_headers_after_noise_and_beyond_the_scan_limit() {
     let dir = tempfile::tempdir().unwrap();
     let stored = dir.path().join("stored-project");
@@ -112,7 +149,7 @@ fn rejects_or_repairs_unusable_session_files() {
         let path = dir.path().join(name);
         std::fs::write(&path, content).unwrap();
         let error = SessionManager::open_with(&path, Some(dir.path()), None).unwrap_err().to_string();
-        assert_eq!(error, format!("Session file is not a valid pi session: {}", path.display()));
+        assert_eq!(error, format!("Session file is not a valid dusk session: {}", path.display()));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), content);
     }
     let missing = dir.path().join("new.jsonl");

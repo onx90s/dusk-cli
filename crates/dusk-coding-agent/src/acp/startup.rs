@@ -26,7 +26,7 @@ pub fn update_notice(release: Option<&LatestPiRelease>, installed: &str) -> Opti
         (Ok(latest), Ok(installed)) => latest > installed,
         _ => false,
     };
-    newer.then(|| format!("New version available: v{latest} (installed v{installed}). Run: `pi update`"))
+    newer.then(|| format!("New version available: v{latest} (installed v{installed}). Run: `dusk update`"))
 }
 
 fn sorted_entries(dir: &Path) -> Vec<std::fs::DirEntry> {
@@ -77,7 +77,8 @@ fn settings_packages(path: &Path) -> Vec<String> {
 
 /// The Markdown startup block, ending with one newline.
 pub fn build_startup_info(input: &StartupInfoInput<'_>) -> String {
-    let mut md: Vec<String> = vec![format!("pi v{}", input.version), "---".into(), String::new()];
+    let mut md: Vec<String> =
+        vec![format!("{} v{}", crate::resources::brand::app_title(), input.version), "---".into(), String::new()];
     let mut section = |title: &str, items: Vec<String>| {
         let items: Vec<String> =
             items.iter().map(|item| item.trim().to_string()).filter(|item| !item.is_empty()).collect();

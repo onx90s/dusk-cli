@@ -1,4 +1,4 @@
-//! The built-in catalog set and `pi update --models` (upstream `refreshModelCatalogs` in
+//! The built-in catalog set and `dusk update --models` (upstream `refreshModelCatalogs` in
 //! `package-manager-cli.ts` and the provider wiring in `core/model-runtime.ts`).
 
 use std::path::Path;
@@ -17,7 +17,7 @@ use super::remote::RemoteCatalogOverlay;
 use super::store::{FileModelsStore, models_store_path};
 use crate::llama::LlamaProvider;
 
-/// Time limit of startup refreshes and `pi update --models`.
+/// Time limit of startup refreshes and `dusk update --models`.
 pub const MODEL_REFRESH_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Debug, Default)]
@@ -49,6 +49,9 @@ pub fn builtin_catalogs(builtin: &[Model], config: &CatalogConfig) -> Vec<Arc<dy
     let custom_radius = config.models_json.as_deref().map(radius_providers_in_models_json).unwrap_or_default();
     let base_urls = config.models_json.as_deref().map(provider_base_urls).unwrap_or_default();
     for provider in providers {
+        if crate::onx_defaults::is_excluded_provider(provider) {
+            continue;
+        }
         if custom_radius.iter().any(|radius| radius.id == provider) {
             continue;
         }
@@ -108,7 +111,7 @@ pub async fn refresh_with_timeout(
     result
 }
 
-/// Turn a forced refresh result into the `pi update --models` outcome.
+/// Turn a forced refresh result into the `dusk update --models` outcome.
 pub fn update_models_outcome(result: &RefreshResult) -> Result<String, String> {
     if result.aborted {
         return Err("Model catalog refresh timed out.".into());
@@ -121,7 +124,7 @@ pub fn update_models_outcome(result: &RefreshResult) -> Result<String, String> {
     Ok("Model catalogs refreshed".into())
 }
 
-/// `pi update --models`: force-refresh every configured catalog into `models-store.json`.
+/// `dusk update --models`: force-refresh every configured catalog into `models-store.json`.
 /// Runs even in offline mode, as the user asked for it.
 pub async fn refresh_model_catalogs(agent_dir: &Path, config: &CatalogConfig) -> Result<String, String> {
     let models_json_path = crate::config::models_path(agent_dir);

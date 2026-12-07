@@ -185,6 +185,9 @@ fn project_entry(entry: &Entry, edit: Option<&Entry>) -> Vec<Message> {
 pub fn context_settings(path: &[&Entry]) -> (Option<(String, String)>, Option<ThinkingLevel>) {
     let (mut model, mut thinking_level) = (None, None);
     for entry in path {
+        if entry.is_stored_tool_result() {
+            continue;
+        }
         match entry.data() {
             EntryData::ThinkingLevelChange { thinking_level: level } => {
                 thinking_level = level.parse::<ThinkingLevel>().ok().or(thinking_level);
@@ -223,7 +226,9 @@ pub(crate) fn project_path_shared(path: Vec<&Entry>) -> Vec<(&Entry, Option<Vec<
     let selected = context_entries_of_path(path);
     let mut edits: HashMap<&str, &Entry> = HashMap::new();
     for entry in &selected {
-        if let EntryData::ContextEdit { target_id, .. } = entry.data() {
+        if entry.kind() == "context_edit"
+            && let EntryData::ContextEdit { target_id, .. } = entry.data()
+        {
             edits.insert(target_id.as_str(), entry);
         }
     }
@@ -245,7 +250,25 @@ pub(crate) fn project_path_shared(path: Vec<&Entry>) -> Vec<(&Entry, Option<Vec<
         .collect()
 }
 
+/// Build the request context without duplicating messages in a provenance index.
+pub(crate) fn project_path_context(path: Vec<&Entry>) -> SessionContext {
+    let (model, thinking_level) = context_settings(&path);
+    let projected = project_path_shared(path);
+    let mut messages = Vec::with_capacity(projected.len());
+    for (entry, contribution) in projected {
+        match contribution {
+            Some(projected) => messages.extend(projected),
+            None => {
+                if let EntryData::Message(message) = entry.data() {
+                    messages.push(message.clone());
+                }
+            }
+        }
+    }
+    SessionContext { messages, model, thinking_level }
+}
+
 /// The finalized model context for `leaf`.
 pub fn build_session_context(entries: &[Entry], leaf: Leaf<'_>) -> SessionContext {
-    build_session_projection(entries, leaf).into_context()
+    project_path_context(build_session_path(entries, leaf))
 }

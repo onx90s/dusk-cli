@@ -102,7 +102,7 @@ async fn exits_4_with_the_errors_when_the_answer_stays_invalid() {
     assert!(output.stdout.is_empty(), "stdout: {}", stdout(&output));
     assert_eq!(
         stderr(&output).trim_end(),
-        "pi: the final response does not match --output-schema:\n  tags: must have required properties tags"
+        "dusk: the final response does not match --output-schema:\n  tags: must have required properties tags"
     );
     assert_eq!(requests.lock().unwrap().len(), 2);
 

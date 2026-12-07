@@ -29,11 +29,13 @@ async fn unique_replacement_with_diff_details() {
 
 #[tokio::test]
 async fn ambiguous_match_is_error() {
-    let dir = setup(b"x = 1\nx = 1\n");
+    let dir = setup(b"first:\nx = 1\n\nsecond:\nx = 1\n");
     let args = json!({ "path": "f.txt", "edits": [{ "oldText": "x = 1", "newText": "y" }] });
     let err = run("edit", dir.path(), args).await.unwrap_err().to_string();
     assert!(err.starts_with("Found 2 occurrences of the text in f.txt. The text must be unique."), "{err}");
-    assert_eq!(read(&dir), "x = 1\nx = 1\n");
+    assert!(err.contains("Line 2:\n1 | first:\n2 | x = 1"), "{err}");
+    assert!(err.contains("Line 5:") && err.contains("4 | second:"), "{err}");
+    assert_eq!(read(&dir), "first:\nx = 1\n\nsecond:\nx = 1\n");
 }
 
 #[tokio::test]
@@ -47,6 +49,15 @@ async fn missing_match_and_missing_file_are_errors() {
     assert_eq!(err, "Could not edit file: nope.txt. Error code: ENOENT.");
     let err = run("edit", dir.path(), json!({ "path": "f.txt", "edits": [] })).await.unwrap_err().to_string();
     assert!(err.contains("edits must contain at least one replacement"));
+}
+
+#[tokio::test]
+async fn missing_match_shows_current_text_near_a_likely_location() {
+    let dir = setup(b"fn update_settings() {\n    let timeout_seconds = 60;\n}\n");
+    let args = json!({ "path": "f.txt", "edits": [{ "oldText": "    let timeout_seconds = 30;", "newText": "    let timeout_seconds = 90;" }] });
+    let err = run("edit", dir.path(), args).await.unwrap_err().to_string();
+    assert!(err.contains("Line 2:") && err.contains("2 |     let timeout_seconds = 60;"), "{err}");
+    assert!(read(&dir).contains("timeout_seconds = 60"));
 }
 
 #[tokio::test]

@@ -225,7 +225,7 @@ fn child_case(mode: &str) {
     std::fs::write(root.join("exit.ts"), EXIT_EXTENSION.replace("__OPTIONS__", &options.to_string())).unwrap();
     std::fs::write(root.join("project_trust_store_exit.mjs"), EXIT_MODULE).unwrap();
     let extension = root.join("exit.ts").display().to_string();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_pi"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_dusk"));
     cli_support::isolate(&mut command, &root)
         .args(["-e", &extension, "--model", "mock/mock-model", "--no-session", "-p", "/trustexit"])
         .current_dir(root.join("work"))

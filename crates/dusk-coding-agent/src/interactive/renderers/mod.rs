@@ -25,9 +25,11 @@ use crate::theme::{ThemeColor, theme};
 use crate::tools::path_utils::resolve_to_cwd;
 
 pub use edit::EditRenderer;
-pub use extras::{CodemodeRenderer, McpRenderer};
+#[cfg(feature = "onx-native")]
+pub(super) use extras::McpCallStatus;
+pub use extras::{AgentRenderer, CodemodeRenderer, McpRenderer};
 pub use read::ReadRenderer;
-pub use search::{FindRenderer, GrepRenderer, LsRenderer};
+pub use search::{FindRenderer, GrepRenderer, LsRenderer, OpenPageRenderer, WebSearchRenderer};
 pub use shell::ShellRenderer;
 pub use write::WriteRenderer;
 
@@ -80,6 +82,7 @@ pub struct ToolRenderContext<'a> {
     pub invalidate: Rc<dyn Fn()>,
     pub state: &'a mut RendererState,
     pub cwd: &'a Path,
+    pub tui: Option<&'a pi_tui::Tui>,
     pub execution_started: bool,
     pub args_complete: bool,
     pub is_partial: bool,
@@ -103,6 +106,15 @@ pub trait ToolRenderer {
 
     /// `renderShell: "self"`: the renderer draws its own frame, without the default box.
     fn self_shell(&self) -> bool {
+        false
+    }
+
+    fn show_collapsed_images(&self) -> bool {
+        true
+    }
+
+    /// The collapsed row needs result metadata, but not its text or image blocks.
+    fn defer_saved_result_content(&self) -> bool {
         false
     }
 }
@@ -130,7 +142,10 @@ pub fn builtin_renderer(tool_name: &str) -> Option<Rc<dyn ToolRenderer>> {
         "grep" => Rc::new(GrepRenderer),
         "find" => Rc::new(FindRenderer),
         "ls" => Rc::new(LsRenderer),
-        "codemode" => Rc::new(CodemodeRenderer),
+        "web_search" => Rc::new(WebSearchRenderer),
+        "open_page" => Rc::new(OpenPageRenderer),
+        "codemode" => Rc::new(CodemodeRenderer::default()),
+        "Agent" | "agent" => Rc::new(AgentRenderer),
         _ => return None,
     };
     Some(renderer)

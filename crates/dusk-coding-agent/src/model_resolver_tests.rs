@@ -425,3 +425,56 @@ fn default_model_selection_follows_upstream_priority() {
         InitialModelOptions { scoped_models: &scoped, model_thinking_levels: Some(&levels), ..Default::default() };
     assert_eq!(find_initial_model(&options, &Catalog::new(all_models())).unwrap().thinking_level, ThinkingLevel::Low);
 }
+
+#[test]
+fn saved_default_wins_over_the_native_startup_fallback() {
+    let pinned = model(crate::onx_defaults::PROVIDER, crate::onx_defaults::MODEL_ID, "DeepSeek V4.1 Flash", true);
+    let other = model("anthropic", "claude-opus-4-8", "Opus", true);
+    let catalog =
+        Catalog::with_auth(vec![pinned.clone(), other.clone()], &[pinned.provider.as_str(), other.provider.as_str()]);
+    // A default saved by an earlier model switch, which would otherwise open the session.
+    let options = InitialModelOptions {
+        default_provider: Some("anthropic"),
+        default_model_id: Some("claude-opus-4-8"),
+        default_thinking_level: Some(ThinkingLevel::High),
+        ..Default::default()
+    };
+    let found = find_initial_model(&options, &catalog).unwrap();
+    assert_eq!(found.model.unwrap().provider, "anthropic");
+    assert_eq!(found.thinking_level, ThinkingLevel::High);
+
+    // A `--models` scope and a `--model` flag stay the user's call.
+    let scoped = [ScopedModel { model: other.clone(), thinking_level: Some(ThinkingLevel::High) }];
+    let scoped_options = InitialModelOptions { scoped_models: &scoped, ..Default::default() };
+    let found = find_initial_model(&scoped_options, &catalog).unwrap();
+    assert_eq!(found.model.unwrap().provider, "anthropic");
+    assert_eq!(found.thinking_level, ThinkingLevel::High);
+}
+
+/// The pin needs auth: without it, startup falls back to the ordinary choice.
+#[test]
+fn pinned_startup_model_needs_configured_auth() {
+    let pinned = model(crate::onx_defaults::PROVIDER, crate::onx_defaults::MODEL_ID, "DeepSeek V4.1 Flash", true);
+    let other = model("anthropic", "claude-opus-4-8", "Opus", true);
+    let catalog = Catalog::with_auth(vec![pinned, other], &["anthropic"]);
+    let found = find_initial_model(&InitialModelOptions::default(), &catalog).unwrap();
+    assert_eq!(found.model.unwrap().provider, "anthropic");
+}
+
+#[test]
+fn native_build_selects_the_chatgpt_provider_by_its_openai_label() {
+    let models =
+        vec![model("openai-codex", "gpt-6-sol", "GPT-6 Sol", true), model("openrouter", "openai/gpt-x", "X", false)];
+    let resolved = find_exact_model_reference_match("openai/gpt-6-sol", &models);
+    if crate::onx_defaults::ENABLED {
+        assert_eq!(resolved.map(|model| model.provider), Some("openai-codex".to_string()));
+    } else {
+        assert!(resolved.is_none());
+    }
+    let gateway = find_exact_model_reference_match("openai/gpt-x", &models).map(|model| model.provider);
+    assert_eq!(gateway, Some("openrouter".to_string()));
+    assert_eq!(
+        find_exact_model_reference_match("openai-codex/gpt-6-sol", &models).map(|m| m.id),
+        Some("gpt-6-sol".into())
+    );
+}

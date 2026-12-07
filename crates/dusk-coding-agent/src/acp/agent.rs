@@ -242,7 +242,9 @@ impl AcpAgent {
             .session_capabilities(sessions);
         let meta = json!({"piAcp": {"exactMcpPreapproval": true}});
         InitializeResponse::new(ProtocolVersion::V1)
-            .agent_info(Implementation::new("pi", self.options.version.clone()).title("pi"))
+            .agent_info(
+                Implementation::new("pi", self.options.version.clone()).title(crate::resources::brand::app_title()),
+            )
             .auth_methods(auth_methods(supports_meta, &self.options.terminal_launch))
             .agent_capabilities(capabilities)
             .meta(meta.as_object().cloned())

@@ -1,5 +1,5 @@
-//! `/bug` upload (upstream `core/bug-report-upload.ts`): multipart report files to pi-rust.com,
-//! or to `PI_BUG_REPORT_URL`. Upstream posts them to its Radius gateway.
+//! `/bug` upload (upstream `core/bug-report-upload.ts`): multipart report files to Dusk CLI's
+//! bug report endpoint, or to `PI_BUG_REPORT_URL`. Upstream posts them to its Radius gateway.
 
 use pi_ai::auth::oauth::{DEFAULT_RADIUS_GATEWAY, normalize_radius_gateway_url};
 use serde_json::Value;
@@ -9,7 +9,7 @@ use super::bug_report::{BugReportBundle, bug_report_files};
 
 pub const ENV_RADIUS_GATEWAY: &str = "PI_RADIUS_GATEWAY";
 pub const ENV_BUG_REPORT_URL: &str = "PI_BUG_REPORT_URL";
-pub const DEFAULT_BUG_REPORT_URL: &str = "https://pi-rust.com";
+pub const DEFAULT_BUG_REPORT_URL: &str = "https://dusk-cli.dev";
 
 /// The Radius gateway origin, honoring `PI_RADIUS_GATEWAY`.
 pub fn radius_gateway_url() -> String {

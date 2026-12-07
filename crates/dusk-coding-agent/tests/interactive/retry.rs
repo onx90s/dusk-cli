@@ -95,6 +95,35 @@ async fn retry_runs_a_prompt_again_after_a_failed_response() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn continue_after_quota_preserves_successful_tool_results() {
+    local(async {
+        let responses = vec![
+            FauxResponse::tool_call(
+                "script",
+                "write",
+                serde_json::json!({"path": "tree.rs", "content": "fn main() {}\n"}),
+            ),
+            FauxResponse::Error("GoUsageLimitError: quota exceeded".into()),
+            FauxResponse::text("Continued from the existing file"),
+        ];
+        let ui = start(Options { responses, ..Options::default() }).await;
+        run_prompt(&ui, "Create a 3D tree", "use /continue").await;
+        run_prompt(&ui, "/continue", "Continued from the existing file").await;
+        assert_eq!(prompt_entries(&ui, "Create a 3D tree").len(), 1);
+        let requests = ui.provider.requests();
+        assert_eq!(requests.len(), 3);
+        assert!(
+            requests[2]
+                .messages
+                .iter()
+                .any(|message| matches!(message, Message::ToolResult(result) if result.tool_call_id == "script"))
+        );
+        assert!(request_texts(&ui, 2).last().unwrap().contains("Do not redo changes"));
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn retry_needs_a_prompt_and_an_idle_agent() {
     local(async {
         let ui = start(Options { responses: vec![FauxResponse::Hang], ..Options::default() }).await;

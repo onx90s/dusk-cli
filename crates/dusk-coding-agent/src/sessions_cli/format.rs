@@ -1,4 +1,4 @@
-//! Parsing and formatting shared by `pi sessions` and `pi stats`.
+//! Parsing and formatting shared by `dusk sessions` and `dusk stats`.
 
 use jiff::Timestamp;
 use jiff::civil::Date;

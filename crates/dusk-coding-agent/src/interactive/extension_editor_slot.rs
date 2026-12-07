@@ -18,7 +18,6 @@ use crate::extensions::{ComponentFactory, TerminalInputVerdict};
 use crate::theme::{ThemeColor, theme};
 
 const IDLE_PLACEHOLDER: &str = "Ask anything \u{b7} / for commands \u{b7} @ for files";
-const RUNNING_PLACEHOLDER: &str = "Queue a message \u{b7} esc to stop the agent";
 
 impl InteractiveMode {
     pub(super) fn has_custom_editor(&self) -> bool {
@@ -178,12 +177,15 @@ impl InteractiveMode {
         let options =
             options.map(|options| LoaderIndicatorOptions { frames: options.frames, interval_ms: options.interval_ms });
         self.extensions_state().working_indicator = options.clone();
-        let active = self.state.borrow().active_status.clone();
+        let (active, activity) = {
+            let state = self.state.borrow();
+            (state.active_status.clone(), state.main_activity)
+        };
         if let Some(active) = active
             && let Ok(mut active) = active.try_borrow_mut()
             && active.kind() == StatusKind::Working
         {
-            active.set_indicator(options);
+            active.set_indicator(options.or_else(|| activity.indicator()));
         }
         self.request_render();
     }
@@ -203,14 +205,17 @@ impl InteractiveMode {
         self.request_render();
     }
 
-    /// The editor frame of the chat style; a caret or harbor box shows the placeholder for an idle
-    /// or a `running` agent.
+    /// Show hints only when idle, without changing the draft or the working status above it.
     pub(super) fn update_prompt_layout(&self, running: bool) {
-        let prompt_layout = self.state.borrow().chat_style.prompt_layout;
+        let (prompt_layout, placeholder_index) = {
+            let state = self.state.borrow();
+            (state.chat_style.prompt_layout, state.placeholder_index)
+        };
+        self.editor.set_placeholder(if running { "" } else { super::placeholders::prompt_hint(placeholder_index) });
         let prompt = || PromptBox {
             marker: Rc::new(|text: &str| theme().bold(&theme().fg(ThemeColor::Accent, text))),
             muted: Rc::new(|text: &str| theme().fg(ThemeColor::Muted, text)),
-            placeholder: if running { RUNNING_PLACEHOLDER } else { IDLE_PLACEHOLDER }.to_string(),
+            placeholder: if running { "" } else { IDLE_PLACEHOLDER }.to_string(),
         };
         let layout = match prompt_layout {
             Some(PromptLayout::Caret) => EditorLayout::Caret(prompt()),

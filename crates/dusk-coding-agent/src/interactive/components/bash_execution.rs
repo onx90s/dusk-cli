@@ -1,6 +1,7 @@
 //! A `!` or `!!` shell command with streaming output (upstream `components/bash-execution.ts`).
 
 use std::rc::Rc;
+use std::time::Instant;
 
 use pi_tui::components::StyleFn;
 use pi_tui::{Component, Container, Loader, Spacer, Text, Tui, component};
@@ -58,6 +59,8 @@ pub struct BashExecutionComponent {
     output_pad: usize,
     /// `Dim` for `!!` commands, whose output stays out of the model context.
     color: ThemeColor,
+    started_at: Instant,
+    duration_ms: Option<u64>,
     root: Container,
     content: Rc<std::cell::RefCell<Container>>,
 }
@@ -68,7 +71,7 @@ impl BashExecutionComponent {
         let border: StyleFn = Rc::new(move |text: &str| theme().fg(color, text));
         let spinner: StyleFn = Rc::new(move |text: &str| theme().fg(color, text));
         let muted: StyleFn = Rc::new(|text: &str| theme().fg(ThemeColor::Muted, text));
-        let message = format!("Running... ({} to cancel)", key_text("tui.select.cancel"));
+        let message = format!("Running command… ({} to cancel)", key_text("tui.select.cancel"));
         let loader = Rc::new(std::cell::RefCell::new(Loader::new(Some(tui), spinner, muted, &message, None)));
         let content = component(Container::new());
         let mut root = Container::new();
@@ -88,6 +91,8 @@ impl BashExecutionComponent {
             expanded: false,
             output_pad,
             color,
+            started_at: Instant::now(),
+            duration_ms: None,
             root,
             content,
         };
@@ -133,6 +138,7 @@ impl BashExecutionComponent {
         };
         self.truncated = truncated;
         self.full_output_path = full_output_path;
+        self.duration_ms = Some(self.started_at.elapsed().as_millis() as u64);
         self.loader.borrow_mut().stop();
         self.update_display();
     }
@@ -157,7 +163,7 @@ impl BashExecutionComponent {
 
         let mut content = self.content.borrow_mut();
         content.clear();
-        let header = theme.fg(self.color, &theme.bold(&format!("$ {}", self.command)));
+        let header = theme.fg(self.color, &theme.bold(&format!("! {}", self.command)));
         content.add_child(component(Text::new(&header, pad, 0)));
         if !available.is_empty() {
             let style = |lines: &[&str]| {
@@ -192,9 +198,16 @@ impl BashExecutionComponent {
             Status::Cancelled => parts.push(theme.fg(ThemeColor::Warning, "(cancelled)")),
             Status::Error => {
                 let code = self.exit_code.map(|code| code.to_string()).unwrap_or_default();
-                parts.push(theme.fg(ThemeColor::Error, &format!("(exit {code})")));
+                parts.push(
+                    theme.fg(
+                        ThemeColor::Error,
+                        &format!("(failed in {} · exit {code})", format_elapsed(self.duration_ms)),
+                    ),
+                );
             }
-            _ => {}
+            Status::Complete => parts
+                .push(theme.fg(ThemeColor::Success, &format!("(completed in {})", format_elapsed(self.duration_ms)))),
+            Status::Running => {}
         }
         if (self.truncated || context.truncated)
             && let Some(path) = &self.full_output_path
@@ -207,6 +220,11 @@ impl BashExecutionComponent {
     }
 }
 
+fn format_elapsed(duration: Option<u64>) -> String {
+    let seconds = duration.unwrap_or_default().div_ceil(1000);
+    if seconds < 60 { format!("{seconds}s") } else { format!("{}m {}s", seconds / 60, seconds % 60) }
+}
+
 impl Component for BashExecutionComponent {
     fn render(&mut self, width: usize) -> Vec<String> {
         self.root.render(width)
@@ -215,5 +233,27 @@ impl Component for BashExecutionComponent {
     fn invalidate(&mut self) {
         self.root.invalidate();
         self.update_display();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pi_tui::testing::VirtualTerminal;
+    use pi_tui::{Tui, TuiOptions};
+
+    use super::*;
+
+    #[test]
+    fn bash_ui_uses_the_mode_marker_and_completion_time() {
+        let tui = Tui::new_main_screen(VirtualTerminal::shared(80, 24), TuiOptions::default());
+        let mut bash = BashExecutionComponent::new("printf hello", &tui, false, 1);
+        bash.append_output("hello\n");
+        bash.set_complete(Some(0), false, false, None);
+        let lines = bash.render(80).join("\n");
+        let plain = pi_tui::utils::strip_terminal_sequences(&lines);
+        assert!(plain.contains("! printf hello"), "{plain}");
+        assert!(plain.contains("hello"), "{plain}");
+        assert!(plain.contains("(completed in 0s)"), "{plain}");
+        assert_eq!(format_elapsed(Some(65_000)), "1m 5s");
     }
 }

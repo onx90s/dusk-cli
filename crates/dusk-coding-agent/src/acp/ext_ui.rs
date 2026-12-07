@@ -34,7 +34,7 @@ fn dialog_title(event: &Value, method: &str) -> String {
         (Some(title), Some(message)) if title.ends_with(['.', '?', '!', ':']) => format!("{title} {message}"),
         (Some(title), Some(message)) => format!("{title}: {message}"),
         (Some(text), None) | (None, Some(text)) => text.to_string(),
-        (None, None) => format!("Pi {method}"),
+        (None, None) => format!("Dusk {method}"),
     }
 }
 
@@ -85,14 +85,14 @@ impl AcpSession {
             "select" => self.extension_select(&event, &id).await,
             "confirm" => self.extension_confirm(&event, &id).await,
             method @ ("input" | "editor") => {
-                let text = format!("Pi {method} UI request is not supported in ACP yet; cancelling it.");
+                let text = format!("Dusk {method} UI request is not supported in ACP yet; cancelling it.");
                 self.emit(SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::Text(TextContent::new(
                     text,
                 )))));
                 self.respond_ui(json!({"id": id, "cancelled": true})).await;
             }
             "notify" => {
-                let message = string_prop(&event, "message").unwrap_or("Pi notification");
+                let message = string_prop(&event, "message").unwrap_or("Dusk notification");
                 let level = string_prop(&event, "notifyType").unwrap_or("info");
                 let chunk = ContentChunk::new(ContentBlock::Text(TextContent::new(message)))
                     .meta(meta_of(json!({"piAcp": {"notify": {"level": level}}})));

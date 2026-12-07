@@ -146,3 +146,15 @@ pub async fn run_dialog_login(
     }
     runtime.login(provider_id, auth_type, &interaction, options, cancel).await
 }
+
+pub(crate) async fn run_dialog_account_login(
+    dialog: &Rc<RefCell<LoginDialog>>,
+    runtime: &ModelRuntime,
+    provider_id: &str,
+    auth_type: AuthType,
+    options: &LoginOptions,
+) -> AuthResult<Credential> {
+    let interaction = dialog_interaction(dialog);
+    let cancel = dialog.borrow().cancel_token();
+    runtime.login_additional(provider_id, auth_type, &interaction, options, cancel).await
+}

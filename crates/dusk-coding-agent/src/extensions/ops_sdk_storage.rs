@@ -137,7 +137,7 @@ fn info_json(info: SessionInfo) -> Value {
         "modified": info.modified,
         "messageCount": info.message_count,
         "firstMessage": info.first_message,
-        "allMessagesText": info.all_messages_text,
+        "allMessagesText": info.all_messages_text.as_ref(),
     })
 }
 

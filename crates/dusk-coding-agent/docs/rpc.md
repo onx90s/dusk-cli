@@ -1,6 +1,6 @@
 # RPC mode
 
-`pi --mode rpc` reads JSON commands on stdin and writes responses and session events on stdout, one JSON record per line, as upstream pi does. This page lists what pi-rust adds to the protocol. Upstream clients can ignore the additions.
+`dusk --mode rpc` reads JSON commands on stdin and writes responses and session events on stdout, one JSON record per line, as upstream pi does. This page lists what Dusk CLI adds to the protocol. Upstream clients can ignore the additions.
 
 ## Built-in commands
 
@@ -8,11 +8,11 @@ A `prompt` whose message is one of these commands runs in pi without a model cal
 
 | Command | Effect |
 | --- | --- |
-| `/usage [provider]` | The subscription limits of the logged-in providers, as `pi usage` shows them. |
+| `/usage [provider]` | The subscription limits of the logged-in providers, as `dusk usage` shows them. |
 | `/context` | How the conversation uses the context window of the current model, as the TUI `/context` shows it. |
-| `/extensions [list]` | The configured packages and extensions with their enabled state, as `pi extensions list` shows them. `-l` and `--approve` work as in the CLI. |
+| `/extensions [list]` | The configured packages and extensions with their enabled state, as `dusk extensions list` shows them. `-l` and `--approve` work as in the CLI. |
 | `/extensions status` | The extensions this session loaded, their load errors, and the built-in extensions on or off. |
-| `/extensions enable <name-or-path>`, `/extensions disable <name-or-path>` | Saves the change as `pi extensions enable` and `disable` do, then reloads the session's extensions and reports the result. |
+| `/extensions enable <name-or-path>`, `/extensions disable <name-or-path>` | Saves the change as `dusk extensions enable` and `disable` do, then reloads the session's extensions and reports the result. |
 | `/fast [on\|off]` | Sets fast mode or toggles it, and saves the choice as `fastMode`. The output says when the current model has no fast mode. |
 | `/reload` | Reloads extensions, skills, prompts, and context files. It refuses while a response or a compaction runs. |
 | `/session` | Session ID, file, message count, cost, and tokens. |
@@ -53,16 +53,16 @@ When an extension command sends a prompt, the response can come before the run s
 
 ## Abort
 
-`abort` answers after the last event of the aborted run, `agent_settled` with `aborted: true`. Upstream pi answers when the session is idle, which can take seconds when an extension handler or a tool is slow. pi-rust limits this wait:
+`abort` answers after the last event of the aborted run, `agent_settled` with `aborted: true`. Upstream pi answers when the session is idle, which can take seconds when an extension handler or a tool is slow. Dusk CLI limits this wait:
 
 - After an abort, the running tools and the extension handlers of the run's remaining events (`tool_call`, `tool_result`, `turn_end`, `agent_end`, `agent_settled`, and the others) have 400 ms together. A tool that takes longer stops with the result `Operation aborted`. A handler that takes longer keeps running, and pi does not use its result. An abort that arrives while `agent_settled` handlers run gives them the same 400 ms.
 - `abort` answers at most 1.5 s after the command arrives, also when the run has not settled yet. Clients such as Paseo give `clear_queue` and `abort` 2 seconds together.
-- As in upstream pi, a run aborted during tool calls ends with an assistant message whose `stopReason` is `aborted`. pi-rust creates this message without the provider request that upstream sends.
+- As in upstream pi, a run aborted during tool calls ends with an assistant message whose `stopReason` is `aborted`. Dusk CLI creates this message without the provider request that upstream sends.
 - An extension prompt (`pi.sendUserMessage`) or a turn-starting extension message (`pi.sendMessage` with `triggerTurn`) that was waiting to start when the abort arrived does not start a run. The message of a turn-starting extension message joins the conversation without a turn. Upstream pi starts these runs after the abort.
 
 A `prompt` that arrives while an aborted run ends waits for the run to end and then starts a new run. Upstream pi rejects it with `Agent is already processing`, or with `streamingBehavior` adds it to the run that stops. A prompt, or an extension message with `triggerTurn`, that arrives while `agent_settled` handlers run starts after them, as in upstream pi.
 
 ## Other additions
 
-- `set_fast_mode` and the `fastMode` and `fastModeAvailable` fields of `get_state`. See [Fast mode](providers.md#fast-mode-pi-rust-extension).
+- `set_fast_mode` and the `fastMode` and `fastModeAvailable` fields of `get_state`. See [Fast mode](providers.md#fast-mode-dusk-cli-extension).
 - The `run_limit` event. See [Run limits](cli.md#run-limits).

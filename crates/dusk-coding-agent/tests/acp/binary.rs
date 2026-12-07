@@ -1,4 +1,4 @@
-//! `pi --mode acp` as a subprocess over real stdio, with a local mock model server.
+//! `dusk --mode acp` as a subprocess over real stdio, with a local mock model server.
 
 use std::path::Path;
 use std::process::Stdio;
@@ -16,7 +16,7 @@ use crate::cli_support::{mock_server, setup, text_body, tool_call_body};
 
 /// `pi` with only the environment the test chooses, so ambient API keys stay out.
 fn pi(root: &Path, args: &[&str]) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_pi"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_dusk"));
     command
         .args(args)
         .current_dir(root.join("work"))

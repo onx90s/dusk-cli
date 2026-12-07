@@ -266,6 +266,15 @@ impl Theme {
         format!("{}{text}\x1b[49m", self.bg_ansi[color as usize])
     }
 
+    /// An explicit colour, for the few meanings a theme cannot carry (the Markdown attention words).
+    /// Falls back to plain text when the theme has colours switched off.
+    pub fn fg_rgb(&self, (r, g, b): (u8, u8, u8), text: &str) -> String {
+        if self.fg_ansi[ThemeColor::Text as usize].is_empty() {
+            return text.to_string();
+        }
+        format!("\x1b[38;2;{r};{g};{b}m{text}\x1b[39m")
+    }
+
     /// [`Theme::fg`] with the token given by name.
     pub fn fg_named(&self, color: &str, text: &str) -> Result<String, ThemeError> {
         ThemeColor::from_name(color).map(|color| self.fg(color, text)).ok_or_else(|| unknown(color))

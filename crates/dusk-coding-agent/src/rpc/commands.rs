@@ -200,6 +200,34 @@ impl RpcServer {
                 session.abort_bash();
                 ok(id, "abort_bash", None)
             }
+            #[cfg(feature = "onx-native")]
+            RpcCommand::SpawnSubagent { task } => {
+                let result = session.invoke_subagent_tool("Agent", task).await?;
+                ok(id, "spawn_subagent", Some(to_json(result)))
+            }
+            #[cfg(feature = "onx-native")]
+            RpcCommand::ListSubagents => ok(id, "list_subagents", Some(json!({"agents":session.subagent_history()}))),
+            #[cfg(feature = "onx-native")]
+            RpcCommand::GetSubagent { agent_id, wait, verbose, consume } => {
+                let result = session
+                    .invoke_subagent_tool(
+                        "get_subagent_result",
+                        json!({"id":agent_id,"wait":wait,"verbose":verbose,"consume":consume}),
+                    )
+                    .await?;
+                ok(id, "get_subagent", Some(to_json(result)))
+            }
+            #[cfg(feature = "onx-native")]
+            RpcCommand::StopSubagent { agent_id } => {
+                let result = session.invoke_subagent_tool("stop_subagent", json!({"id":agent_id})).await?;
+                ok(id, "stop_subagent", Some(to_json(result)))
+            }
+            #[cfg(feature = "onx-native")]
+            RpcCommand::SteerSubagent { agent_id, message } => {
+                let result =
+                    session.invoke_subagent_tool("steer_subagent", json!({"id":agent_id,"message":message})).await?;
+                ok(id, "steer_subagent", Some(to_json(result)))
+            }
             command => self.handle_session_command(&session, id, command).await,
         }
     }

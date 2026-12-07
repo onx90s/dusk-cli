@@ -134,3 +134,26 @@ pub fn load_project_context_files(cwd: &Path, agent_dir: &Path) -> Vec<ContextFi
     files.extend(ancestors);
     files
 }
+
+/// Rules below the startup scope that apply to a particular file in the workspace.
+pub(crate) fn scoped_context_files(cwd: &Path, target: &Path) -> Vec<ContextFile> {
+    let cwd = canonicalize(cwd);
+    let root = find_git_paths(&cwd).map_or_else(|| cwd.clone(), |git| canonicalize(&git.repo_dir));
+    // A write can create the target and its parents. Resolve links up to the closest existing path.
+    let Some(ancestor) = target.ancestors().find(|path| path.exists()) else { return Vec::new() };
+    let suffix = target.strip_prefix(ancestor).expect("ancestor is a prefix");
+    let target = canonicalize(ancestor).join(suffix);
+    if !target.starts_with(&root) {
+        return Vec::new();
+    }
+    let mut files: Vec<_> = target
+        .ancestors()
+        .skip(1)
+        .take_while(|dir| dir.starts_with(&root))
+        .filter(|dir| !cwd.starts_with(dir))
+        .filter_map(context_file_in)
+        .filter(|file| canonicalize(&file.path).starts_with(&root))
+        .collect();
+    files.reverse();
+    files
+}

@@ -1,4 +1,4 @@
-//! GitHub releases of pi-rust: the latest release, the archive for this build's target, and
+//! GitHub releases of Dusk CLI: the latest release, the archive for this build's target, and
 //! its `SHA256SUMS` entry.
 
 use std::fmt;
@@ -8,7 +8,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::platform::http::{FetchRetryOptions, VERSION, fetch_with_retry, format_network_error, pi_user_agent};
 
-pub const GITHUB_REPO: &str = "yannelli/pi-rust";
+pub const GITHUB_REPO: &str = "yannelli/dusk-cli";
 pub const GITHUB_API_URL: &str = "https://api.github.com";
 pub const CHECKSUMS_ASSET: &str = "SHA256SUMS";
 
@@ -113,17 +113,17 @@ pub enum ArchiveKind {
     Zip,
 }
 
-/// `pi-<tag>-<target>.zip` for Windows targets, `.tar.gz` otherwise, as the release workflow packs them.
+/// `dusk-<tag>-<target>.zip` for Windows targets, `.tar.gz` otherwise, as the release workflow packs them.
 pub fn archive_name(tag: &str, target: &str) -> (String, ArchiveKind) {
     if target.contains("windows") {
-        (format!("pi-{tag}-{target}.zip"), ArchiveKind::Zip)
+        (format!("dusk-{tag}-{target}.zip"), ArchiveKind::Zip)
     } else {
-        (format!("pi-{tag}-{target}.tar.gz"), ArchiveKind::TarGz)
+        (format!("dusk-{tag}-{target}.tar.gz"), ArchiveKind::TarGz)
     }
 }
 
 pub fn binary_name(target: &str) -> &'static str {
-    if target.contains("windows") { "pi.exe" } else { "pi" }
+    if target.contains("windows") { "dusk.exe" } else { crate::resources::brand::BINARY_NAME }
 }
 
 /// The archive for `target` and the checksum list of `release`.

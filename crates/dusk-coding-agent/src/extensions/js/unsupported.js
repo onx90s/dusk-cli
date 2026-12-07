@@ -2,7 +2,7 @@
 // loads, so imports link, and throws `ERR_PI_UNSUPPORTED` naming the member when used.
 
 export function unsupportedError(member) {
-	return Object.assign(new Error(`${member} is not supported in pi-rust`), { code: "ERR_PI_UNSUPPORTED" });
+	return Object.assign(new Error(`${member} is not supported in Dusk CLI`), { code: "ERR_PI_UNSUPPORTED" });
 }
 
 export function unsupportedFunction(member) {

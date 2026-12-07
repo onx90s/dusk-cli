@@ -10,7 +10,7 @@ use crate::agent_session::{BashResult, StreamingBehavior};
 use crate::resources::SourceInfo;
 
 /// Every command `type`, in the order of `rpc-commands.md`.
-pub const COMMAND_TYPES: [&str; 34] = [
+pub const COMMAND_TYPES: [&str; 34 + 5 * cfg!(feature = "onx-native") as usize] = [
     "prompt",
     "steer",
     "follow_up",
@@ -45,6 +45,16 @@ pub const COMMAND_TYPES: [&str; 34] = [
     "get_last_assistant_text",
     "set_session_name",
     "get_commands",
+    #[cfg(feature = "onx-native")]
+    "spawn_subagent",
+    #[cfg(feature = "onx-native")]
+    "list_subagents",
+    #[cfg(feature = "onx-native")]
+    "get_subagent",
+    #[cfg(feature = "onx-native")]
+    "stop_subagent",
+    #[cfg(feature = "onx-native")]
+    "steer_subagent",
 ];
 
 /// How a prompt sent during a run is queued (`streamingBehavior`).
@@ -155,6 +165,31 @@ pub enum RpcCommand {
     },
     GetMessages,
     GetCommands,
+    #[cfg(feature = "onx-native")]
+    SpawnSubagent {
+        task: Value,
+    },
+    #[cfg(feature = "onx-native")]
+    ListSubagents,
+    #[cfg(feature = "onx-native")]
+    GetSubagent {
+        agent_id: String,
+        #[serde(default)]
+        wait: bool,
+        #[serde(default)]
+        verbose: bool,
+        #[serde(default)]
+        consume: bool,
+    },
+    #[cfg(feature = "onx-native")]
+    StopSubagent {
+        agent_id: String,
+    },
+    #[cfg(feature = "onx-native")]
+    SteerSubagent {
+        agent_id: String,
+        message: String,
+    },
 }
 
 /// One input line, routed by its `type`.
@@ -362,6 +397,11 @@ mod tests {
         );
         let failed = error(None, Some(&json!("parse")), "boom");
         assert_eq!(failed.to_string(), r#"{"type":"response","command":"parse","success":false,"error":"boom"}"#);
-        assert_eq!(COMMAND_TYPES.len(), 34);
+        assert_eq!(&COMMAND_TYPES[..34][33..], ["get_commands"]);
+        #[cfg(feature = "onx-native")]
+        assert_eq!(
+            &COMMAND_TYPES[34..],
+            ["spawn_subagent", "list_subagents", "get_subagent", "stop_subagent", "steer_subagent"]
+        );
     }
 }

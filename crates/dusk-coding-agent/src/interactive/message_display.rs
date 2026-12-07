@@ -11,10 +11,27 @@ use super::mode::InteractiveMode;
 use crate::agent_session::AgentSession;
 use crate::extensions::MESSAGE_DISPLAY_LIMIT;
 
+/// Display texts kept for the transcript. Older ones are dropped because a miss only asks the
+/// handlers again, while keeping every message's text doubles the session footprint.
+const MAX_ENTRIES: usize = 512;
+
 /// Display texts by message timestamp. Chat rebuilds and redraws use them and do not ask again.
 #[derive(Default)]
 pub(super) struct MessageDisplayCache {
     entries: HashMap<i64, Cached>,
+}
+
+impl MessageDisplayCache {
+    /// Cache `cached` for `key`, evicting the oldest message when the cache is full.
+    fn remember(&mut self, key: i64, cached: Cached) {
+        if !self.entries.contains_key(&key)
+            && self.entries.len() >= MAX_ENTRIES
+            && let Some(oldest) = self.entries.keys().min().copied()
+        {
+            self.entries.remove(&oldest);
+        }
+        self.entries.insert(key, cached);
+    }
 }
 
 struct Cached {
@@ -90,7 +107,7 @@ impl InteractiveMode {
             return;
         };
         let pending = Cached { original: text.clone(), replacement: None };
-        self.state.borrow_mut().message_display.entries.insert(key, pending);
+        self.state.borrow_mut().message_display.remember(key, pending);
         self.spawn(move |mode| async move {
             let entry_id = match entry_id {
                 Some(id) => Some(id),
@@ -104,7 +121,7 @@ impl InteractiveMode {
     /// Store the handlers' answer and redraw the messages it belongs to.
     fn finish_message_display(&self, key: i64, original: String, replacement: Option<String>) {
         let cached = Cached { original: original.clone(), replacement: Some(replacement.clone()) };
-        self.state.borrow_mut().message_display.entries.insert(key, cached);
+        self.state.borrow_mut().message_display.remember(key, cached);
         let Some(replacement) = replacement else { return };
         let children = self.ui.chat.borrow().children.clone();
         for child in &children {

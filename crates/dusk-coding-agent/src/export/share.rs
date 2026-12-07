@@ -9,8 +9,8 @@ use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 
 use super::html::{ExportTool, HtmlExportOptions, export_session_html};
-use super::jsonl::export_session_to_jsonl;
-use super::session_file::random_hex;
+use super::jsonl::{export_session_to_jsonl, serialize_session_branch};
+use super::session_file::{SessionSnapshot, random_hex};
 use super::theme::ExportTheme;
 use super::tool_renderer::ToolHtmlRenderer;
 
@@ -70,6 +70,14 @@ pub fn export_session_for_share(
     let output = file_path.to_string_lossy();
     let cwd = std::env::current_dir()?;
     export_session_to_jsonl(session_file, Some(&output), &cwd, Some(&trailing))
+}
+
+/// Serialize the selected branch and append the metadata expected by the Radius viewer.
+pub(crate) fn shared_session_jsonl(snapshot: &SessionSnapshot, system_prompt: &str, tools: &[ExportTool]) -> String {
+    serialize_session_branch(
+        snapshot,
+        Some(&|parent, timestamp| create_share_trailing_entries(system_prompt, tools, parent, timestamp)),
+    )
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -182,7 +190,7 @@ pub async fn upload_radius_artifact(
     let mut url = reqwest::Url::parse(gateway)
         .and_then(|base| base.join("/v1/artifacts"))
         .map_err(|error| failed(error.to_string()))?;
-    url.query_pairs_mut().append_pair("visibility", "organization").append_pair("title", "Pi session");
+    url.query_pairs_mut().append_pair("visibility", "organization").append_pair("title", "Dusk session");
     let response = client
         .post(url)
         .bearer_auth(token)

@@ -41,9 +41,22 @@ impl InteractiveMode {
         let session = self.session();
         let open = async {
             let context = session.antigravity_context().await;
-            antigravity_acp::open_session(&session.session_id(), &context, model, level).await
+            let gemini_home = crate::agent_session::auth::request_auth(session.model_runtime(), model)
+                .await?
+                .env
+                .and_then(|env| env.get("GEMINI_HOME").cloned())
+                .map(std::path::PathBuf::from);
+            antigravity_acp::open_session_with_home(
+                &session.session_id(),
+                &context,
+                model,
+                level,
+                gemini_home.as_deref(),
+            )
+            .await
         };
         match tokio::time::timeout(OPEN_TIMEOUT, open).await {
+            Ok(Ok(_)) if !std::sync::Arc::ptr_eq(&self.session(), &session) => None,
             Ok(Ok(info)) => {
                 self.apply_acp_session_info(&info);
                 Some(info)
@@ -182,7 +195,7 @@ impl InteractiveMode {
         let confirmed = std::iter::once(level).chain(ThinkingLevel::ALL.iter().copied()).find(|&l| maps_to(l));
         if confirmed.is_none() {
             self.show_error(&format!(
-                "{} reports thinking level \"{current}\", which no pi level maps to",
+                "{} reports thinking level \"{current}\", which no Dusk level maps to",
                 model.provider
             ));
         }

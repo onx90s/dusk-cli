@@ -59,7 +59,7 @@ pub struct Args {
     /// Texts or file paths appended to the system prompt, in order.
     pub append_system_prompt: Vec<String>,
     pub thinking: Option<ThinkingLevel>,
-    /// `--fast` (pi-rust): fast mode for this run, not saved.
+    /// `--fast` (Dusk CLI): fast mode for this run, not saved.
     pub fast: bool,
     /// `-n/--name`: session display name (session stream).
     pub name: Option<String>,
@@ -105,15 +105,15 @@ pub struct Args {
     pub offline: bool,
     /// `--tui-mode regular|fullscreen` (TUI stream).
     pub tui_mode: Option<TuiMode>,
-    /// `--extension-runtime quickjs|node|auto` (pi-rust).
+    /// `--extension-runtime quickjs|node|auto` (Dusk CLI).
     pub extension_runtime: Option<ExtensionRuntime>,
     /// `--verbose`: force verbose startup over `quietStartup`.
     pub verbose: bool,
     /// `-a/--approve` is `Some(true)`, `-na/--no-approve` is `Some(false)` (trust stream).
     pub project_trust_override: Option<bool>,
-    /// `--max-turns` and `--max-cost` (pi-rust).
+    /// `--max-turns` and `--max-cost` (Dusk CLI).
     pub run_limits: RunLimits,
-    /// `--output-schema <file>` and `--output-retries <n>` (pi-rust).
+    /// `--output-schema <file>` and `--output-retries <n>` (Dusk CLI).
     pub output_schema: Option<String>,
     pub output_retries: Option<u32>,
     pub messages: Vec<String>,

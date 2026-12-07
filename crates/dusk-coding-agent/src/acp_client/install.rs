@@ -183,7 +183,7 @@ fn unpack(bytes: &[u8], url: &str, cmd: &Path, dest: &Path) -> Result<(), String
     } else if name.ends_with(".tar.gz") || name.ends_with(".tgz") {
         untar(bytes, dest).map_err(|error| format!("Could not unpack {url}: {error}"))
     } else if name.ends_with(".tar.bz2") || name.ends_with(".tbz2") {
-        Err(format!("{url} is a bzip2 archive, which pi cannot unpack"))
+        Err(format!("{url} is a bzip2 archive, which Dusk cannot unpack"))
     } else {
         let target = dest.join(cmd);
         if let Some(parent) = target.parent() {

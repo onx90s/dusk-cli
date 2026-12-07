@@ -213,10 +213,7 @@ async fn exposes_session_variables_to_spawn_hooks_and_supports_opting_out() {
         ..Default::default()
     };
     let exposed = create_bash_tool(dir.path(), options(true));
-    assert_eq!(
-        exposed.prompt_guidelines(),
-        ["You can inspect PI_* environment variables for current model and session details."]
-    );
+    assert!(exposed.prompt_guidelines().is_empty());
     bash(exposed.as_ref(), "printf ok").await.unwrap();
     let hidden = create_bash_tool(dir.path(), options(false));
     assert!(hidden.prompt_guidelines().is_empty());

@@ -30,7 +30,7 @@ mod tests {
             changed: UNIX_EPOCH + Duration::from_millis(modified as u64),
             message_count: 1,
             first_message: "(no messages)".into(),
-            all_messages_text: text.to_string(),
+            all_messages_text: text.into(),
         }
     }
 

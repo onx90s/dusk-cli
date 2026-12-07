@@ -94,6 +94,69 @@ async fn compacts_after_crossing_the_threshold() {
 }
 
 #[tokio::test]
+async fn compacts_and_retries_an_unrecognized_error_over_the_threshold() {
+    // A provider error the overflow rules miss, with the context over the threshold: compact and
+    // retry the failed turn instead of stopping until the user types again (pi-rust). The sizes
+    // dwarf the system prompt, so the threshold is crossed only by the second prompt.
+    let long = "x".repeat(65_000);
+    let h = harness(Options {
+        responses: vec![
+            FauxResponse::text(format!("first answer {long}")),
+            FauxResponse::Error("Provider HTTP 400: request exceeds model capacity".into()),
+            FauxResponse::text(SUMMARY),
+            FauxResponse::text("continued"),
+        ],
+        context_window: 80_000,
+        settings: json!({"compaction": {"reserveTokens": 25_000, "keepRecentTokens": 10_000}}),
+        ..Options::default()
+    })
+    .await;
+    h.session.prompt(&format!("first question {long}"), Vec::new()).await.unwrap();
+    assert!(h.events_of("compaction_start").is_empty(), "under the threshold after the first turn");
+    h.session.prompt(&format!("second question {}", "y".repeat(130_000)), Vec::new()).await.unwrap();
+
+    let events = compaction_events(&h.events());
+    assert_eq!(events.len(), 2, "{events:?}");
+    assert_eq!((events[1]["reason"].clone(), events[1]["willRetry"].clone()), (json!("threshold"), json!(true)));
+    assert_eq!(h.session.last_assistant_text().as_deref(), Some("continued"));
+    let retried = h.requests().last().unwrap().messages.clone();
+    assert!(text(&retried[0]).contains("Summarized"));
+    assert!(
+        !retried.iter().any(|message| matches!(message, Message::Assistant(a) if a.stop_reason == StopReason::Error))
+    );
+}
+
+#[tokio::test]
+async fn continues_the_task_after_a_silent_overflow() {
+    // The provider dropped context and the model still answered: compact, then resume the task
+    // with a hidden prompt rather than wait for the user (pi-rust).
+    let h = harness(Options {
+        responses: vec![
+            FauxResponse::text("first answer"),
+            FauxResponse::text("partial"),
+            FauxResponse::text(SUMMARY),
+            FauxResponse::text("continued"),
+        ],
+        context_window: 80_000,
+        settings: json!({"compaction": {"reserveTokens": 5000, "keepRecentTokens": 30_000}}),
+        ..Options::default()
+    })
+    .await;
+    // Sizes dwarf the system prompt: only the second request's input exceeds the window.
+    h.session.prompt(&format!("first {}", "a".repeat(200_000)), Vec::new()).await.unwrap();
+    assert!(h.events_of("compaction_start").is_empty());
+    h.session.prompt(&format!("second {}", "b".repeat(140_000)), Vec::new()).await.unwrap();
+
+    let events = compaction_events(&h.events());
+    assert_eq!(events.len(), 2, "{events:?}");
+    assert_eq!(events[1]["reason"], "overflow");
+    assert_eq!(h.session.last_assistant_text().as_deref(), Some("continued"));
+    let resumed = h.requests().last().unwrap().messages.clone();
+    let hidden = resumed.iter().any(|message| text(message).contains("The context was compacted"));
+    assert!(hidden, "the continuation prompt reaches the model");
+}
+
+#[tokio::test]
 async fn compacts_between_turns_of_one_run() {
     let h = harness(Options {
         responses: vec![

@@ -70,9 +70,11 @@ struct Turn {
     reported: BTreeMap<PathBuf, PriorContent>,
 }
 
+type SessionUi = (Arc<dyn ExtensionUi>, ExtensionMode);
+
 pub struct PiAcpHost {
     agent_dir: PathBuf,
-    ui: RwLock<Option<(Arc<dyn ExtensionUi>, ExtensionMode)>>,
+    ui: RwLock<HashMap<String, SessionUi>>,
     runtime: RwLock<Weak<ModelRuntime>>,
     lock: Mutex<()>,
     turns: Mutex<HashMap<String, Turn>>,
@@ -91,6 +93,9 @@ pub fn track_session(session: &Arc<AgentSession>) {
 pub(crate) fn untrack_session(pi_session: &str) {
     let mut sessions = SESSIONS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     sessions.retain(|session| session.upgrade().is_some_and(|session| session.session_id() != pi_session));
+    if let Some(host) = HOST.read().unwrap_or_else(|poisoned| poisoned.into_inner()).as_ref() {
+        host.ui.write().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(pi_session);
+    }
 }
 
 /// The live session whose ID is `pi_session`.
@@ -137,10 +142,10 @@ pub fn install(agent_dir: &Path, runtime: &Arc<ModelRuntime>) -> Arc<PiAcpHost> 
     host
 }
 
-/// Where permission dialogs and the plan widget go: the UI that the mode bound last.
-pub fn set_ui(ui: Arc<dyn ExtensionUi>, mode: ExtensionMode) {
+/// Where permission dialogs and the plan widget go for one Pi session.
+pub fn set_ui(pi_session: &str, ui: Arc<dyn ExtensionUi>, mode: ExtensionMode) {
     if let Some(host) = HOST.read().unwrap_or_else(|poisoned| poisoned.into_inner()).as_ref() {
-        *host.ui.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((ui, mode));
+        host.ui.write().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(pi_session.to_string(), (ui, mode));
     }
 }
 
@@ -160,9 +165,9 @@ fn labels(request: &PermissionRequest) -> Vec<String> {
 }
 
 impl PiAcpHost {
-    fn ui(&self) -> Option<Arc<dyn ExtensionUi>> {
+    fn ui(&self, pi_session: &str) -> Option<Arc<dyn ExtensionUi>> {
         let ui = self.ui.read().unwrap_or_else(|poisoned| poisoned.into_inner());
-        ui.as_ref().filter(|(_, mode)| mode.has_ui()).map(|(ui, _)| ui.clone())
+        ui.get(pi_session).filter(|(_, mode)| mode.has_ui()).map(|(ui, _)| ui.clone())
     }
 
     fn update(&self, change: impl FnOnce(&mut HostState) -> bool) -> HostState {
@@ -178,7 +183,7 @@ impl PiAcpHost {
 #[async_trait]
 impl AcpHost for PiAcpHost {
     async fn request_permission(&self, request: PermissionRequest) -> Option<String> {
-        let Some(ui) = self.ui() else {
+        let Some(ui) = self.ui(&request.pi_session) else {
             let reject = request.options.iter().find(|(_, _, kind)| kind == "reject_once");
             return reject.map(|(id, _, _)| id.clone());
         };
@@ -294,7 +299,7 @@ impl AcpHost for PiAcpHost {
         match manager {
             Some(manager) => super::mcp_proxy::call(&manager, tool, arguments).await,
             None => {
-                serde_json::json!({"content": [{"type": "text", "text": "The pi session has ended"}], "isError": true})
+                serde_json::json!({"content": [{"type": "text", "text": "The Dusk session has ended"}], "isError": true})
             }
         }
     }
@@ -303,8 +308,8 @@ impl AcpHost for PiAcpHost {
         read_state(&self.agent_dir).sessions.get(&session_key(provider, pi_session)).cloned()
     }
 
-    fn plan(&self, _pi_session: &str, entries: &[PlanEntry]) {
-        let Some(ui) = self.ui() else { return };
+    fn plan(&self, pi_session: &str, entries: &[PlanEntry]) {
+        let Some(ui) = self.ui(pi_session) else { return };
         if entries.iter().all(|entry| entry.status == "completed") {
             return ui.set_widget(PLAN_WIDGET, None, None);
         }

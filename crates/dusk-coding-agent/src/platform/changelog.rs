@@ -32,8 +32,8 @@ pub struct ChangelogRepo {
     pub legacy_repo_urls: &'static [&'static str],
 }
 
-pub const PI_RUST_CHANGELOG_REPO: ChangelogRepo =
-    ChangelogRepo { github_repo: "yannelli/pi-rust", link_base_path: "", legacy_repo_urls: &[] };
+pub const DUSK_CLI_CHANGELOG_REPO: ChangelogRepo =
+    ChangelogRepo { github_repo: "yannelli/dusk-cli", link_base_path: "", legacy_repo_urls: &[] };
 
 static VERSION_HEADER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"##\s+\[?(\d+)\.(\d+)\.(\d+)\]?").expect("valid pattern"));
@@ -238,7 +238,7 @@ pub fn normalize_changelog_links_in(markdown: &str, version: &str, repo: &Change
 
 /// [`normalize_changelog_links_in`] for this repository.
 pub fn normalize_changelog_links(markdown: &str, version: &str) -> String {
-    normalize_changelog_links_in(markdown, version, &PI_RUST_CHANGELOG_REPO)
+    normalize_changelog_links_in(markdown, version, &DUSK_CLI_CHANGELOG_REPO)
 }
 
 #[cfg(test)]

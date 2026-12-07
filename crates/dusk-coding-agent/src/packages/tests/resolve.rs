@@ -58,8 +58,13 @@ async fn package_resources_feed_the_resource_loader() {
     assert!(loaded.skills.iter().any(|skill| skill.name == "review"));
     assert!(loaded.prompts.iter().any(|prompt| prompt.name == "fix"));
     assert!(loaded.themes.iter().any(|theme| theme.name.as_deref() == Some("night")));
-    let extension = loaded.extensions.iter().find(|entry| posix(&entry.path).ends_with("extensions/index.ts")).unwrap();
-    assert_eq!(extension.source_info.source, pkg.display().to_string());
+    if cfg!(feature = "onx-native") {
+        assert!(loaded.extensions.iter().all(|entry| !posix(&entry.path).ends_with("extensions/index.ts")));
+    } else {
+        let extension =
+            loaded.extensions.iter().find(|entry| posix(&entry.path).ends_with("extensions/index.ts")).unwrap();
+        assert_eq!(extension.source_info.source, pkg.display().to_string());
+    }
 }
 
 #[tokio::test]

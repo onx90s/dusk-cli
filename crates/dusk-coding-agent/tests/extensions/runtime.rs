@@ -123,6 +123,64 @@ async fn replacing_sessions_runs_the_lifecycle_and_honors_cancellation() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn multi_session_retains_a_running_turn_and_isolates_background_extension_ui() {
+    let source = r#"export default function (pi) {
+	pi.on("session_shutdown", (event, ctx) => ctx.ui.notify(`shutdown ${event.reason}`));
+	pi.registerCommand("ask", { handler: async (_args, ctx) => {
+		ctx.ui.notify("background notice");
+		ctx.ui.setStatus("bg", "hidden status");
+		ctx.ui.setWidget("bg", ["hidden widget"]);
+		const choice = await ctx.ui.select("Background choice", ["a", "b"]);
+		pi.appendEntry("answer", { choice: choice ?? null, mode: ctx.mode, hasUI: ctx.hasUI });
+	} });
+}"#;
+    let provider =
+        FauxProvider::with_delay(vec![FauxResponse::Hang, FauxResponse::Hang], std::time::Duration::from_millis(20));
+    let r = runtime_with(source, provider, ExtensionMode::Tui).await;
+    r.runtime.set_multi_session(true);
+    let alpha = r.runtime.session();
+    let prompt = tokio::spawn(async move { alpha.prompt("hold alpha", Vec::new()).await });
+    eventually(|| r.runtime.session().is_streaming()).await;
+    let alpha = r.runtime.session();
+    let alpha_file = alpha.session_file().unwrap();
+    r.runtime.new_session(None, None).await.unwrap();
+    assert!(alpha.is_streaming(), "retaining alpha must not abort its turn");
+    let beta = r.runtime.session();
+    assert_ne!(alpha.session_id(), beta.session_id());
+    assert_eq!(r.runtime.session_summaries().len(), 2);
+    let beta_prompt_session = beta.clone();
+    let beta_prompt = tokio::spawn(async move { beta_prompt_session.prompt("hold beta", Vec::new()).await });
+    eventually(|| beta.is_streaming()).await;
+    let beta_file = beta.session_file().unwrap();
+
+    r.runtime.switch_session(&alpha_file, None).await.unwrap();
+    assert!(Arc::ptr_eq(&r.runtime.session(), &alpha), "focus must reuse the running session");
+    assert!(alpha.is_streaming());
+    r.runtime.switch_session(&beta_file, None).await.unwrap();
+    assert!(Arc::ptr_eq(&r.runtime.session(), &beta), "focus must reuse beta");
+
+    alpha.abort().await;
+    let _ = prompt.await;
+    alpha.prompt("/ask", Vec::new()).await.unwrap();
+    {
+        let manager = alpha.session_manager();
+        let answer = manager.entries().iter().find(|entry| entry_json(entry)["customType"] == "answer").unwrap();
+        assert_eq!(entry_json(answer)["data"], json!({"choice":null,"mode":"print","hasUI":false}));
+    }
+    assert!(r.ui.calls().is_empty(), "background UI reached foreground: {:?}", r.ui.calls());
+    assert!(
+        r.runtime.session_summaries().into_iter().find(|session| session.id == alpha.session_id()).unwrap().needs_input
+    );
+
+    r.runtime.stop_background(&alpha.session_id()).await.unwrap();
+    assert!(alpha.is_idle());
+    beta.abort().await;
+    let _ = beta_prompt.await;
+    r.runtime.dispose().await;
+    assert!(r.ui.calls().iter().any(|call| call == "notify(info): shutdown quit"), "{:?}", r.ui.calls());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn reload_loads_changed_extensions_and_starts_them_again() {
     let r = runtime(LIFECYCLE, Vec::new(), ExtensionMode::Tui).await;
     let changed = LIFECYCLE.replace("start ${event.reason}", "restarted ${event.reason}");

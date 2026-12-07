@@ -76,6 +76,9 @@ impl InteractiveMode {
         let bridge = Arc::downgrade(&self.bridge);
         let notices = bridge.clone();
         session.set_notify_handler(Some(Arc::new(move |message: &str, level| {
+            if message == pi_mcp::manager::STILL_CONNECTING_MESSAGE {
+                return;
+            }
             if let Some(bridge) = notices.upgrade() {
                 bridge.push(UiEvent::Notify { message: message.to_string(), level });
             }

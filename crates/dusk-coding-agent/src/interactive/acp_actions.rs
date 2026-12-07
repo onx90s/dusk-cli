@@ -25,10 +25,19 @@ impl InteractiveMode {
             .map(|command| {
                 let free = !taken.iter().any(|entry| entry.name() == command.name);
                 let name = if free { command.name.clone() } else { format!("{COMMAND_PREFIX}{}", command.name) };
-                let mut entry = SlashCommand::new(name, Some(format!("[acp] {}", command.description).trim_end()));
-                if let Some(hint) = command.hint {
-                    entry = entry.with_argument_hint(hint);
-                }
+                #[cfg(feature = "onx-native")]
+                let entry = {
+                    let desc = command.description.trim();
+                    SlashCommand::new(name, (!desc.is_empty()).then_some(desc))
+                };
+                #[cfg(not(feature = "onx-native"))]
+                let entry = {
+                    let mut entry = SlashCommand::new(name, Some(format!("[acp] {}", command.description).trim_end()));
+                    if let Some(hint) = command.hint {
+                        entry = entry.with_argument_hint(hint);
+                    }
+                    entry
+                };
                 entry.into()
             })
             .collect()

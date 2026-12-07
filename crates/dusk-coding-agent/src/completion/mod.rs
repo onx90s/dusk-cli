@@ -1,6 +1,6 @@
-//! `pi completion <shell>` (a pi-rust extension): completion scripts for bash, zsh, fish, and
+//! `dusk completion <shell>` (a Dusk CLI extension): completion scripts for bash, zsh, fish, and
 //! PowerShell, rendered from the option table in `cli_table.rs`. The scripts call
-//! `pi completion --values models|providers` for `--model` and `--provider` values.
+//! `dusk completion --values models|providers` for `--model` and `--provider` values.
 
 mod posix;
 mod shells;
@@ -89,7 +89,7 @@ fn error(message: &str) -> CommandOutput {
     CommandOutput { code: 1, stdout: String::new(), stderr: format!("Error: {message}\n{hint}\n") }
 }
 
-/// Run `pi completion ...`; `None` when `raw` is another command.
+/// Run `dusk completion ...`; `None` when `raw` is another command.
 pub fn run_completion_command(raw: &[String], agent_dir: &Path) -> Option<CommandOutput> {
     if raw.first().map(String::as_str) != Some("completion") {
         return None;
@@ -134,7 +134,7 @@ fn commands() -> impl Iterator<Item = (&'static str, &'static [&'static str])> {
     CLI_COMMANDS.iter().map(|command| (command.name, command.words))
 }
 
-/// The list `pi completion --values` serves for a `Model` or `Provider` value.
+/// The list `dusk completion --values` serves for a `Model` or `Provider` value.
 fn value_list(kind: ValueKind) -> &'static str {
     if kind == ValueKind::Model { "models" } else { "providers" }
 }

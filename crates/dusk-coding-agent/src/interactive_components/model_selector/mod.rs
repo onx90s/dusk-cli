@@ -65,6 +65,8 @@ pub struct ModelSelector {
     active: Vec<Model>,
     filtered: Vec<Model>,
     selected_index: usize,
+    /// Length of the last query, so a deletion can keep the row instead of jumping to the first match.
+    last_query_len: usize,
     current_model: Option<Model>,
     default_model: Option<DefaultModelReference>,
     scope: Scope,
@@ -95,17 +97,14 @@ impl ModelSelector {
         container.add_child(border());
         container.add_child(spacer(1));
         let (mut scope_text, mut scope_hint_text) = (None, None);
-        if scoped_models.is_empty() {
-            let hint = "Only showing models from configured providers. Use /login to add providers.";
-            container.add_child(text(&fg(ThemeColor::Warning, hint), 0, 0));
-        } else {
+        if !scoped_models.is_empty() {
             let scope_line = component(Text::new(&scope_line(scope), 0, 0));
             container.add_child(scope_line.clone());
             let hint = component(Text::new(&scope_hint(), 0, 0));
             container.add_child(hint.clone());
             (scope_text, scope_hint_text) = (Some(scope_line), Some(hint));
+            container.add_child(spacer(1));
         }
-        container.add_child(spacer(1));
 
         let submitted = Rc::new(Cell::new(false));
         let mut input = Input::default();
@@ -148,6 +147,7 @@ impl ModelSelector {
             active: Vec::new(),
             filtered: Vec::new(),
             selected_index: 0,
+            last_query_len: 0,
             current_model,
             default_model: options.default_model,
             scope,
@@ -232,6 +232,10 @@ impl ModelSelector {
     }
 
     fn filter_models(&mut self, query: &str) {
+        // Typing narrows to the best match (first row); deleting goes back to the row the user was on.
+        let deleting = query.len() < self.last_query_len;
+        let anchor = deleting.then(|| self.filtered.get(self.selected_index).cloned()).flatten();
+        self.last_query_len = query.len();
         if query.is_empty() {
             self.filtered = self.active.clone();
         } else {
@@ -249,8 +253,13 @@ impl ModelSelector {
                 self.filtered = filtered;
             }
         }
-        self.selected_index =
-            if query.is_empty() { self.selected_index.min(self.filtered.len().saturating_sub(1)) } else { 0 };
+        let restored =
+            anchor.and_then(|model| self.filtered.iter().position(|candidate| models_equal(Some(&model), candidate)));
+        self.selected_index = match restored {
+            Some(index) => index,
+            None if query.is_empty() => self.selected_index.min(self.filtered.len().saturating_sub(1)),
+            None => 0,
+        };
         self.update_list();
     }
 
@@ -266,9 +275,12 @@ impl ModelSelector {
             let id = if selected { fg(ThemeColor::Accent, &model.id) } else { model.id.clone() };
             let name = distinct_model_name(&model.id, &model.name)
                 .map_or_else(String::new, |name| fg(ThemeColor::Muted, &format!(" ({name})")));
-            let provider = fg(ThemeColor::Muted, &format!("[{}]", model.provider));
+            let provider =
+                fg(ThemeColor::Muted, &format!("[{}]", crate::onx_defaults::provider_label(&model.provider)));
+            let free =
+                if source::opencode_go_free(model) { fg(ThemeColor::Success, " · free") } else { String::new() };
             let badge = if self.is_default_model(model) { fg(ThemeColor::Muted, " · default") } else { String::new() };
-            rows.push(ListRow::new(format!("{cursor}{marker}"), format!("{id}{name} {provider}{badge}")));
+            rows.push(ListRow::new(format!("{cursor}{marker}"), format!("{id}{name} {provider}{free}{badge}")));
         }
         list.add_child(list_rows(rows, self.selected_index, MAX_VISIBLE));
         if let Some(error) = &self.error_message {

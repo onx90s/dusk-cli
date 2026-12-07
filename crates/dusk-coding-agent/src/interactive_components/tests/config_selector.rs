@@ -1,4 +1,4 @@
-//! Config selector (`pi config`) on a virtual terminal.
+//! Config selector (`dusk config`) on a virtual terminal.
 
 use std::path::PathBuf;
 use std::sync::Arc;

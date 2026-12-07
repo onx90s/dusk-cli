@@ -50,7 +50,10 @@ fn model_name(session: &AgentSession) -> String {
 impl InteractiveMode {
     /// A one-time hint after an error that is neither retryable nor an abort.
     pub(super) fn maybe_suggest_bug_report(&self, message: &AssistantMessage) {
-        if message.stop_reason != pi_ai::StopReason::Error || is_retryable_assistant_error(message) {
+        if message.stop_reason != pi_ai::StopReason::Error
+            || is_retryable_assistant_error(message)
+            || pi_agent::agent_loop::loop_guard_stop(message).is_some()
+        {
             return;
         }
         let aborted = Regex::new(r"(?i)\b(?:abort(?:ed)?|cancel(?:l?ed)?)\b").expect("valid regex");
@@ -59,7 +62,7 @@ impl InteractiveMode {
         }
         self.state.borrow_mut().bug_hint_shown = true;
         let pad = self.state.borrow().output_pad;
-        let text = format!("If this looks like a {APP_NAME} bug, /bug reports it to the pi-rust developers.");
+        let text = format!("If this looks like a {APP_NAME} bug, /bug reports it to the Dusk CLI developers.");
         self.add_to_chat(component(ThemedText::new(move || theme().fg(ThemeColor::Muted, &text), pad, 0)));
         self.request_render();
     }
@@ -95,7 +98,7 @@ impl InteractiveMode {
         let host = url::Url::parse(&bug_report_url()).ok().and_then(|url| url.host_str().map(String::from));
         let summary = if include_summary { format!("written by {}", model_name(&session)) } else { "none".into() };
         let details = format!(
-            "Description: {}\nTranscript: {}\nSummary: {summary}\n\n{UPLOAD} sends the report only to the pi-rust developer at {}. {OPEN_ISSUE} writes a zip archive to the current directory. It also opens a public issue form on github.com/{GITHUB_REPO}. Attach the zip to the issue only if the contents can be public. Export as Zip only writes the archive.",
+            "Description: {}\nTranscript: {}\nSummary: {summary}\n\n{UPLOAD} sends the report only to the Dusk CLI developer at {}. {OPEN_ISSUE} writes a zip archive to the current directory. It also opens a public issue form on github.com/{GITHUB_REPO}. Attach the zip to the issue only if the contents can be public. Export as Zip only writes the archive.",
             if description.is_empty() { "none" } else { &description },
             if include_session { "included" } else { "not included" },
             host.unwrap_or_default(),

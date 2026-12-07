@@ -393,11 +393,12 @@ impl ExperimentalClientTui {
 
     pub(super) fn execute_slash_command(self: &Rc<Self>, name: &str, args: &str) {
         let commands = self.shared.services().map(|services| services.commands.list()).unwrap_or_default();
-        let command = commands.into_iter().find(|candidate| candidate.name == name);
-        self.editor.set_text("");
-        let Some(command) = command else {
-            return self.set_status(format!("Unknown slash command: /{name}"));
+        let Some(command) = commands.iter().find(|candidate| candidate.name == name) else {
+            let message =
+                crate::slash_command::unknown_command(name, commands.iter().map(|command| command.name.as_str()));
+            return self.set_status(message);
         };
+        self.editor.set_text("");
         self.spawn((command.run)(args.to_string(), BACKGROUND_CONTEXT.clone()), |ui, result| match result {
             Some(SlashCommandRunResult::Queue(response)) => ui.report_queue(response),
             Some(SlashCommandRunResult::Operation(response)) => ui.report_operation(response),

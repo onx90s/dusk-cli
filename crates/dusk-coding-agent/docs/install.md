@@ -2,25 +2,27 @@
 
 ## Install script
 
+These installers require a release with `dusk-*` archives. Until one is published, [build from source](#build-from-source).
+
 Linux and macOS:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/yannelli/pi-rust/main/install.sh | sh
+sh ./install.sh
 ```
 
 Windows (PowerShell):
 
 ```powershell
-irm https://raw.githubusercontent.com/yannelli/pi-rust/main/install.ps1 | iex
+.\install.ps1
 ```
 
 The script does these steps:
 
 1. It downloads the latest release for your platform.
 2. It compares the archive with `SHA256SUMS`.
-3. It installs `pi` in `~/.local/bin`. On Windows, it installs `pi` in `%LOCALAPPDATA%\Programs\pi` and adds that folder to your user `Path`.
+3. It installs `dusk` in `~/.local/bin`. On Windows, it installs `dusk` in `%LOCALAPPDATA%\Programs\dusk` and adds that folder to your user `Path`.
 
-The scripts do not use sudo and do not send telemetry. `pi update --self` updates an installation from these scripts.
+The scripts do not use sudo and do not send telemetry. `dusk update --self` updates an installation from these scripts.
 
 ### Script options
 
@@ -28,37 +30,37 @@ To change the installation, set these environment variables:
 
 | Variable | Effect |
 | --- | --- |
-| `PI_VERSION` | Install this release, for example `0.5.3`, in place of the latest release. |
-| `PI_INSTALL_DIR` | Install `pi` in this directory. |
+| `PI_VERSION` | Install this release, for example `X.Y.Z`, in place of the latest release. |
+| `PI_INSTALL_DIR` | Install `dusk` in this directory. |
 | `PI_RELEASES_URL` | Download from a mirror of `https://github.com/yannelli/pi-rust/releases`. |
 
-Do not set `PI_INSTALL_DIR` to `~/.cargo/bin`. `pi update --self` treats a binary there as a cargo installation.
+Do not set `PI_INSTALL_DIR` to `~/.cargo/bin`. `dusk update --self` treats a binary there as a cargo installation.
 
 The mirror in `PI_RELEASES_URL` must serve `latest/download/SHA256SUMS` and `download/<tag>/<file>`.
 
 Example:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/yannelli/pi-rust/main/install.sh | PI_VERSION=0.5.3 sh
+PI_VERSION=X.Y.Z sh ./install.sh
 ```
 
-In PowerShell, set `$env:PI_VERSION = "0.5.3"` before `irm`.
+In PowerShell, set `$env:PI_VERSION = "X.Y.Z"` before running `install.ps1`.
 
 ## Homebrew
 
 On macOS and Linux (x86_64 and arm64):
 
 ```sh
-brew install yannelli/tap/pi
+brew install yannelli/tap/dusk
 ```
 
-The formula installs the release archive for your platform. To update, run `brew upgrade yannelli/tap/pi`. `pi update --self` does not replace a Homebrew installation.
+The formula installs the release archive for your platform. To update, run `brew upgrade yannelli/tap/dusk`. `dusk update --self` does not replace a Homebrew installation.
 
 ## Manual install
 
-Each [release](https://github.com/yannelli/pi-rust/releases) has one archive for each platform and a `SHA256SUMS` file. Each archive contains a `pi-vX.Y.Z-<target>/` folder with these files:
+Each [release](https://github.com/yannelli/pi-rust/releases) has one archive for each platform and a `SHA256SUMS` file. Each archive contains a `dusk-vX.Y.Z-<target>/` folder with these files:
 
-- `pi` or `pi.exe`
+- `dusk` or `dusk.exe`
 - `README.md` and `CHANGELOG.md`
 - The license files
 
@@ -85,7 +87,7 @@ base=https://github.com/yannelli/pi-rust/releases/download
 # Get the tag of the latest release.
 tag=$(curl -fsSL "$api" \
   | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p')
-file="pi-$tag-$target.tar.gz"
+file="dusk-$tag-$target.tar.gz"
 
 curl -fsSLO "$base/$tag/$file"
 curl -fsSLO "$base/$tag/SHA256SUMS"
@@ -97,11 +99,11 @@ tar -xzf "$file"
 
 # ~/.local/bin must be on PATH.
 mkdir -p ~/.local/bin \
-  && install -m 755 "pi-$tag-$target/pi" ~/.local/bin/pi
-pi --version
+  && install -m 755 "dusk-$tag-$target/dusk" ~/.local/bin/dusk
+dusk --version
 ```
 
-If macOS stops `pi` after a browser download, run `xattr -d com.apple.quarantine pi`.
+If macOS stops `dusk` after a browser download, run `xattr -d com.apple.quarantine dusk`.
 
 ### Windows
 
@@ -113,9 +115,9 @@ $base = "https://github.com/yannelli/pi-rust/releases/download"
 
 # Get the tag of the latest release.
 $tag = (Invoke-RestMethod $api).tag_name
-Invoke-WebRequest "$base/$tag/pi-$tag-$target.zip" -OutFile pi.zip
-Expand-Archive pi.zip -DestinationPath "$env:LOCALAPPDATA\pi" -Force
-$bin = "$env:LOCALAPPDATA\pi\pi-$tag-$target"
+Invoke-WebRequest "$base/$tag/dusk-$tag-$target.zip" -OutFile dusk.zip
+Expand-Archive dusk.zip -DestinationPath "$env:LOCALAPPDATA\dusk" -Force
+$bin = "$env:LOCALAPPDATA\dusk\dusk-$tag-$target"
 [Environment]::SetEnvironmentVariable(
   "Path",
   "$([Environment]::GetEnvironmentVariable('Path', 'User'));$bin",
@@ -130,7 +132,7 @@ Then open a new terminal. The `Path` change applies only to new terminals.
 To download the latest archive with the GitHub CLI, run this command:
 
 ```sh
-gh release download --repo yannelli/pi-rust --pattern '*<target>*'
+gh release download --repo yannelli/pi-rust --pattern 'dusk-*<target>*'
 ```
 
 ### Verify the build provenance
@@ -138,21 +140,24 @@ gh release download --repo yannelli/pi-rust --pattern '*<target>*'
 Each release file has a signed build provenance attestation. To make sure that a file came from the Release workflow of this repository, run this command:
 
 ```sh
-gh attestation verify pi-$tag-$target.tar.gz --repo yannelli/pi-rust
+gh attestation verify dusk-$tag-$target.tar.gz --repo yannelli/pi-rust
 ```
 
 On Windows, use the `.zip` file name.
 
 ## Update
 
-- `pi update --self` replaces a release installation with the latest release.
-- `brew upgrade yannelli/tap/pi` updates a Homebrew installation.
-- `pi update --models` updates the model catalogs.
+- `dusk update --self` replaces a release installation with the latest release.
+- `brew upgrade yannelli/tap/dusk` updates a Homebrew installation.
+- `dusk update --models` updates the model catalogs.
 
 ## Build from source
 
-You need Rust 1.85 or newer.
+You need Rust 1.97 or newer.
 
 ```sh
-cargo install --path crates/dusk-coding-agent
+cargo install --locked --path crates/dusk-coding-agent --bin dusk
 ```
+
+The release archives and this install command use the standard profile. To build the local native
+profile with its embedded defaults and subagents, add `--features onx-native`.

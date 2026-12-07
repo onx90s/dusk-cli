@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use anyhow::bail;
 use pi_ai::transcript::system_message_text;
@@ -17,8 +18,9 @@ use crate::resources::skills::{SkillFileReader, escape_xml, format_skills_for_pr
 use crate::tools::{DEFAULT_TOOLS, tool_info};
 use pi_codemode::TOOL_SEARCH_TOOL_NAME;
 
-const PREAMBLE: &str = "You are an expert coding assistant operating inside pi, a coding agent harness. You help users by reading files, executing commands, editing code, and writing new files.";
-const DOCS: &str = "Pi documentation (read only when the user asks about pi itself): this is pi-rust, a Rust port of the pi coding agent. See https://github.com/yannelli/pi-rust for usage, configuration, skills, prompt templates, and supported providers.";
+const PREAMBLE: &str = "You are Dusk, a coding assistant. Follow the user's request and applicable project instructions. Keep responses concise and direct, verify changes, and state what passed or remains unverified.";
+const DOCS: &str = "Dusk documentation (read only when the user asks about Dusk itself): Dusk CLI is a Rust coding agent. See https://github.com/yannelli/dusk-cli for usage, configuration, skills, prompt templates, and supported providers.";
+const PROJECT_CLARIFICATION: &str = "Proceed on clear requests and approved work. Use read-only inspection to resolve routine unknowns. If an unresolved choice materially changes the scope, target, or acceptance criteria, state your understanding and ask up to three concrete questions in the user's language before making dependent changes. Keep working on independent steps.";
 
 /// Ordered `(name, text)` sections. `preamble` is untagged; every other section is wrapped
 /// in a tag of its name so later updates can name it.
@@ -36,7 +38,7 @@ pub struct BuildSystemPromptOptions {
     pub tool_snippets: HashMap<String, String>,
     pub tool_guidelines: HashMap<String, Vec<String>>,
     pub prompt_guidelines: Vec<String>,
-    /// `APPEND_SYSTEM.md` and `--append-system-prompt` text, placed before project context.
+    /// `APPEND_SYSTEM.md` and `--append-system-prompt` text. Replaces the default Dusk preamble while keeping tools and rules when `custom_prompt` is unset, or appends as `<addendum>` alongside `custom_prompt`.
     pub append_system_prompt: String,
     /// Extra sections by tag name; a built-in name replaces that section in place.
     pub sections: Vec<(String, String)>,
@@ -67,6 +69,14 @@ impl BuildSystemPromptOptions {
             skills: Vec::new(),
             context_entries: Vec::new(),
             context_exposure: BTreeMap::new(),
+        }
+    }
+
+    pub(crate) fn set_project_clarification(&mut self, enabled: bool) {
+        const SECTION: &str = "project_clarification";
+        self.sections.retain(|(name, _)| name != SECTION);
+        if enabled {
+            self.sections.push((SECTION.into(), PROJECT_CLARIFICATION.into()));
         }
     }
 
@@ -122,8 +132,30 @@ fn build_rules(selected: &[&String], guidelines: &HashMap<String, Vec<String>>, 
         guidelines.get(name.as_str()).into_iter().flatten().for_each(|rule| add(rule));
     }
     extra.iter().for_each(|rule| add(rule));
-    add("Be concise in your responses");
-    add("Show file paths clearly when working with files");
+    add(
+        "Batch independent read-only tool calls in parallel instead of issuing them sequentially, and read only the lines needed to minimize turns and latency.",
+    );
+    add(
+        "Do not claim file contents, symbol behavior, or command output without inspecting or running them first; distinguish verified facts from assumptions.",
+    );
+    add(
+        "Debug from root causes using direct code and command evidence before patching; avoid speculative retries when a check fails.",
+    );
+    add(
+        "For code changes, locate the relevant implementation, callers, and tests. Follow the project's conventions and keep the change scoped to the task.",
+    );
+    add(
+        "Follow scoped project instructions returned by file tools. Check the target directory's project instructions before making edits through the shell.",
+    );
+    add(
+        "Ask for explicit confirmation before running destructive, irreversible, or externally visible actions (such as git reset --hard, git push --force, rm -rf, dropping data, publishing, or exposing/committing secrets).",
+    );
+    add(
+        "Never modify the user's profile AGENTS.md (global agent instructions file) without explicit user permission. If you want to add, update, or remove profile instructions, ask the user first and state the proposed change.",
+    );
+    add(
+        "When asked to implement a change, make it in the workspace and verify it with the relevant project checks. Inspect the diff and report which checks ran, their results, and any remaining gaps. Check whether a later edit requires rerunning a reported check.",
+    );
     rules.iter().map(|rule| format!("- {rule}")).collect::<Vec<_>>().join("\n")
 }
 
@@ -175,6 +207,34 @@ fn set_section(sections: &mut SystemPromptSections, name: &str, text: String) {
     }
 }
 
+static OS_LABEL: LazyLock<String> = LazyLock::new(|| {
+    let env = crate::platform::system::PlatformEnv::from_process();
+    let mut qualifiers = Vec::new();
+    if crate::platform::system::is_wsl(&env) {
+        qualifiers.push("WSL");
+    }
+    if crate::platform::system::is_termux(&env) {
+        qualifiers.push("Termux");
+    }
+    if qualifiers.is_empty() {
+        format!("{} ({})", std::env::consts::OS, std::env::consts::ARCH)
+    } else {
+        format!("{} ({}, {})", std::env::consts::OS, std::env::consts::ARCH, qualifiers.join(", "))
+    }
+});
+
+pub(crate) fn current_environment_text() -> String {
+    let date = jiff::Timestamp::now().to_zoned(jiff::tz::TimeZone::system()).date();
+    format!("OS: {}\nDate: {date}", OS_LABEL.as_str())
+}
+
+pub(crate) const REASONING_LANGUAGE: &str =
+    "Use English for internal reasoning throughout the task. Respond in the user's language unless asked otherwise.";
+
+pub(crate) fn with_reasoning_language(prompt: &str) -> String {
+    if prompt.contains(REASONING_LANGUAGE) { prompt.into() } else { format!("{prompt}\n\n{REASONING_LANGUAGE}") }
+}
+
 /// The ordered, independently replaceable sections of the structured system prompt.
 pub fn build_system_prompt_sections(options: &BuildSystemPromptOptions) -> anyhow::Result<SystemPromptSections> {
     for (name, _) in &options.sections {
@@ -184,11 +244,28 @@ pub fn build_system_prompt_sections(options: &BuildSystemPromptOptions) -> anyho
     }
     let declared: Vec<&String> =
         options.selected_tools.iter().filter(|name| !options.hidden_tools.contains(name)).collect();
+    let mut addendum = (!options.append_system_prompt.trim().is_empty()).then(|| options.append_system_prompt.clone());
+    let mut extra_sections: SystemPromptSections = Vec::new();
+    for (name, text) in &options.sections {
+        if text.is_empty() {
+            continue;
+        }
+        if name == "addendum" {
+            addendum = (!text.trim().is_empty()).then(|| text.clone());
+        } else {
+            extra_sections.push((name.clone(), text.clone()));
+        }
+    }
     let mut sections: SystemPromptSections = Vec::new();
     match options.custom_prompt.as_deref().filter(|prompt| !prompt.is_empty()) {
-        Some(prompt) => sections.push(("preamble".into(), prompt.into())),
+        Some(prompt) => sections.push(("preamble".into(), with_reasoning_language(prompt))),
         None => {
-            sections.push(("preamble".into(), PREAMBLE.into()));
+            let custom_preamble = addendum.is_some();
+            let preamble = match addendum.take() {
+                Some(text) => text,
+                None => with_reasoning_language(PREAMBLE),
+            };
+            sections.push(("preamble".into(), preamble));
             let visible: Vec<String> = declared
                 .iter()
                 .filter_map(|name| {
@@ -197,16 +274,15 @@ pub fn build_system_prompt_sections(options: &BuildSystemPromptOptions) -> anyho
                 .collect();
             let tools = if visible.is_empty() { "(none)".to_string() } else { visible.join("\n") };
             let tools = format!(
-                "{tools}\n\nIn addition to the tools above, you may have access to other custom tools depending on the project."
+                "{tools}\n\nIn addition to the tools above, you may have access to other custom tools depending on the project. When a tool's schema and this list disagree, the schema wins."
             );
             sections.push(("tools".into(), tools));
             sections
                 .push(("rules".into(), build_rules(&declared, &options.tool_guidelines, &options.prompt_guidelines)));
-            sections.push(("docs".into(), DOCS.into()));
+            if !custom_preamble {
+                sections.push(("docs".into(), DOCS.into()));
+            }
         }
-    }
-    if !options.append_system_prompt.is_empty() {
-        sections.push(("addendum".into(), options.append_system_prompt.clone()));
     }
     if !options.context_files.is_empty() {
         sections.push(("project_context".into(), render_project_context(&options.context_files)));
@@ -249,10 +325,12 @@ pub fn build_system_prompt_sections(options: &BuildSystemPromptOptions) -> anyho
         sections.push(("deferred_context".into(), render_deferred_context(&deferred)));
     }
     sections.push(("cwd".into(), options.cwd.display().to_string().replace('\\', "/")));
-    for (name, text) in &options.sections {
-        if !text.is_empty() {
-            set_section(&mut sections, name, text.clone());
-        }
+    sections.push(("environment".into(), current_environment_text()));
+    for (name, text) in extra_sections {
+        set_section(&mut sections, &name, text);
+    }
+    if let Some(addendum) = addendum {
+        sections.push(("addendum".into(), addendum));
     }
     Ok(sections
         .into_iter()
@@ -277,7 +355,7 @@ pub struct SystemPromptState {
 
 pub fn build_system_prompt_state(options: &BuildSystemPromptOptions) -> anyhow::Result<SystemPromptState> {
     if let Some(forced) = &options.force_system_prompt {
-        return Ok(SystemPromptState { content: forced.clone(), sections: None });
+        return Ok(SystemPromptState { content: with_reasoning_language(forced), sections: None });
     }
     Ok(SystemPromptState { content: String::new(), sections: Some(build_system_prompt_sections(options)?) })
 }

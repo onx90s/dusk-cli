@@ -11,6 +11,12 @@ To select a harness theme, open `/settings` and select Theme. The themes are `sy
 | `nord` | Nord |
 | `catppuccin` | Catppuccin Mocha |
 
+## Web search
+
+The search card shows the query and up to three ranked previews with their domains and snippets. Expand tool output with Ctrl+O by default to see every result and its full URL. Terminals with hyperlink support can open the result links from the card.
+
+Search, page loading, model activity, and compaction use terminal animations inspired by [agents-are-thinking](https://github.com/czl9707/agents-are-thinking). Completed searches show a static status and the elapsed time when available.
+
 ## Notifications
 
 In interactive mode, when a run takes 10 seconds or more, pi sends a terminal notification at the end. Its title is "pi". The text is "Done" or the error.
@@ -31,7 +37,7 @@ Settings:
 
 ## iTerm2 integration
 
-The iTerm2 integration is the `marketplace:iterm2` extension. Earlier pi-rust versions had it built in. The extension does these things:
+The iTerm2 integration is the `marketplace:iterm2` extension. Earlier Dusk CLI versions had it built in. The extension does these things:
 
 - It sets the tab color from the agent state.
 - It shows a badge with the session name.
@@ -42,7 +48,7 @@ The iTerm2 integration is the `marketplace:iterm2` extension. Earlier pi-rust ve
 To install it:
 
 ```bash
-pi install marketplace:iterm2
+dusk install marketplace:iterm2
 ```
 
 The extension reads `terminal.iterm2` in `~/.pi/agent/settings.json`, so an existing setting continues to work. See the extension's documentation in [yannelli/pi-rust-extensions](https://github.com/yannelli/pi-rust-extensions).

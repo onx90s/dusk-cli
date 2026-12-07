@@ -146,7 +146,8 @@ fn error_responses_use_the_last_successful_usage() {
     let failure = reply(&check.model, StopReason::Error, Some("529 overloaded"), 0, now + 1000);
     check.messages =
         vec![user("hello"), Message::Assistant(success), user("retry"), Message::Assistant(failure.clone())];
-    assert_eq!(check.run(&session, &failure), CompactionCheck::Threshold);
+    // An error over the threshold is retried after compaction (pi-rust).
+    assert_eq!(check.run(&session, &failure), CompactionCheck::ThresholdRetry);
     check.messages = vec![user("hello"), Message::Assistant(failure.clone())];
     assert_eq!(check.run(&session, &failure), CompactionCheck::Nothing, "no prior usage");
 
@@ -156,6 +157,32 @@ fn error_responses_use_the_last_successful_usage() {
     check.messages =
         vec![user("kept user"), Message::Assistant(kept), user("new prompt"), Message::Assistant(failure.clone())];
     assert_eq!(check.run(&session, &failure), CompactionCheck::Nothing, "only kept pre-compaction usage");
+}
+
+#[test]
+fn errors_over_the_threshold_retry_once_unless_compaction_cannot_help() {
+    let session = memory();
+    let mut check = Check::new(FauxProvider::model());
+    let now = pi_ai::now_ms();
+    let success = reply(&check.model, StopReason::Stop, None, 190_000, now);
+    let with_error = |error: &str| reply(&check.model, StopReason::Error, Some(error), 0, now + 1000);
+    let history = |failure: &AssistantMessage| {
+        vec![user("hello"), Message::Assistant(success.clone()), user("go"), Message::Assistant(failure.clone())]
+    };
+
+    let unrecognized = with_error("Provider HTTP 400: request exceeds model capacity");
+    check.messages = history(&unrecognized);
+    assert_eq!(check.run(&session, &unrecognized), CompactionCheck::ThresholdRetry);
+
+    for error in ["401 Unauthorized", "Invalid API key provided", "insufficient billing balance"] {
+        let failure = with_error(error);
+        check.messages = history(&failure);
+        assert_eq!(check.run(&session, &failure), CompactionCheck::Threshold, "{error}");
+    }
+
+    check.recovery_attempted = true;
+    check.messages = history(&unrecognized);
+    assert_eq!(check.run(&session, &unrecognized), CompactionCheck::Threshold, "one retry per failure streak");
 }
 
 #[test]

@@ -19,6 +19,9 @@ pub struct CompactionModelOverride {
     pub reserve_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_recent_tokens: Option<u64>,
+    /// Trigger auto-compaction when context exceeds this percentage (1-100) of the model window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_context_percent: Option<u8>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -30,6 +33,9 @@ pub struct CompactionSettings {
     pub reserve_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_recent_tokens: Option<u64>,
+    /// Trigger auto-compaction when context exceeds this percentage (1-100) of the model window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_context_percent: Option<u8>,
     /// Keyed by exact `provider/modelId`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_overrides: Option<BTreeMap<String, CompactionModelOverride>>,
@@ -387,6 +393,34 @@ pub struct Settings {
     /// pi-rust extension: every user model switch saves the default model; on by default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remember_last_model: Option<bool>,
+    /// Confirm each tool call in the interactive chat. Global only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm_each_action: Option<bool>,
+    /// Clarify unresolved project decisions that would materially affect the work. Global only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clarify_project_requests: Option<bool>,
+    /// Consult and update local workspace memory. Global only; on by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_memory: Option<bool>,
+    /// Allow Google Antigravity to spend Google One AI credits (`GOOGLE_ONE_AI`). Global only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub antigravity_credits: Option<bool>,
+    /// Native subagent model in provider/model format.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_model: Option<String>,
+    /// Automatically pick the cheapest configured subscription model for native subagents
+    /// (e.g. `opencode-go/deepseek-v4.1-flash`). Global only; on by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_use_cheapest_model: Option<bool>,
+    /// Default reasoning effort for native subagents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_thinking_level: Option<ThinkingLevel>,
+    /// Native `/swarm` model in `provider/model` format. Global only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swarm_model: Option<String>,
+    /// Reasoning effort for native `/swarm` members. Global only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swarm_thinking_level: Option<ThinkingLevel>,
     /// Keyed by `provider/modelId`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_thinking_levels: Option<BTreeMap<String, ThinkingLevel>>,
@@ -526,6 +560,15 @@ pub const PI_SETTINGS_KEYS: &[&str] = &[
     "defaultProvider",
     "defaultModel",
     "defaultThinkingLevel",
+    "confirmEachAction",
+    "clarifyProjectRequests",
+    "nativeMemory",
+    "antigravityCredits",
+    "subagentModel",
+    "subagentUseCheapestModel",
+    "subagentThinkingLevel",
+    "swarmModel",
+    "swarmThinkingLevel",
     "modelThinkingLevels",
     "transport",
     "sessionShareDestination",

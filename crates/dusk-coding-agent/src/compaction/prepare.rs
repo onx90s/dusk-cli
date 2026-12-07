@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use super::cut_point::find_projected_cut_point;
 use super::utils::{FileOperations, extract_file_ops_from_message};
+use super::verification::{self, VerificationCheck};
 use super::{CompactionSettings, estimate_projected_context_tokens};
 use crate::session::{Entry, ProjectedEntry, SessionManager, context};
 
@@ -33,6 +34,7 @@ pub struct CompactionPreparation {
     /// Summary of the compaction this one extends.
     pub previous_summary: Option<String>,
     pub file_ops: FileOperations,
+    pub verification: Vec<VerificationCheck>,
     pub settings: CompactionSettings,
 }
 
@@ -64,7 +66,15 @@ pub fn prepare_compaction_entries(
     let previous_index =
         entries.iter().position(|entry| entry.source.compaction().is_some() && !entry.messages.is_empty());
     let previous_compaction = previous_index.and_then(|index| entries[index].source.compaction());
-    let previous_summary = previous_compaction.map(|compaction| compaction.summary.clone());
+    let previous_details =
+        previous_compaction.filter(|entry| entry.from_hook != Some(true)).and_then(|entry| entry.details.as_ref());
+    let previous_summary = previous_compaction.map(|compaction| {
+        if previous_details.is_some_and(|details| details.get("verification").is_some()) {
+            verification::without_recorded_checks(&compaction.summary).to_string()
+        } else {
+            compaction.summary.clone()
+        }
+    });
     let boundary_start = previous_index.map_or(0, |index| index + 1);
     let tokens_before = estimate_projected_context_tokens(&projection, path_entries).tokens;
     let cut = find_projected_cut_point(entries, boundary_start, entries.len(), settings.keep_recent_tokens);
@@ -98,6 +108,8 @@ pub fn prepare_compaction_entries(
     for message in messages_to_summarize.iter().chain(&turn_prefix_messages) {
         extract_file_ops_from_message(message, &mut file_ops);
     }
+    let verification =
+        verification::collect(previous_details, messages_to_summarize.iter().chain(&turn_prefix_messages));
     Some(CompactionPreparation {
         first_kept_entry_id: first_kept.id().to_string(),
         messages_to_summarize,
@@ -106,6 +118,7 @@ pub fn prepare_compaction_entries(
         tokens_before,
         previous_summary,
         file_ops,
+        verification,
         settings: *settings,
     })
 }

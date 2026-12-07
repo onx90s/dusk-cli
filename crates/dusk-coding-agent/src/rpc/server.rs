@@ -215,7 +215,7 @@ pub async fn serve_rpc(
     server.finish(code).await
 }
 
-/// `pi --mode rpc`: take over stdout and serve stdin until it closes.
+/// `dusk --mode rpc`: take over stdout and serve stdin until it closes.
 pub async fn run_rpc_mode(runtime: Arc<AgentSessionRuntime>, options: RpcModeOptions) -> i32 {
     if let Err(failure) = crate::diagnostics::take_over_stdout() {
         eprintln!("Error: could not reserve stdout for RPC mode: {failure}");

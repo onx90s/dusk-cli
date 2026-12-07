@@ -48,10 +48,7 @@ impl SessionToolRenderer {
         if let Some(renderer) = builtin_renderer(tool_name) {
             return Some(renderer);
         }
-        let mcp = match self.mcp_labels.get(tool_name) {
-            Some(label) => Some(McpRenderer { label: label.clone() }),
-            None => McpRenderer::from_tool_name(tool_name),
-        };
+        let mcp = McpRenderer::for_tool(tool_name, self.mcp_labels.get(tool_name).map(String::as_str));
         mcp.map(|renderer| Rc::new(renderer) as Rc<dyn ToolRenderer>)
     }
 
@@ -93,6 +90,7 @@ impl SessionToolRenderer {
             invalidate: Rc::new(|| {}),
             state,
             cwd: &self.cwd,
+            tui: None,
             execution_started: true,
             args_complete: true,
             is_partial: request.is_partial,

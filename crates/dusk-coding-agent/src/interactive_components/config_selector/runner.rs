@@ -16,7 +16,7 @@ use crate::config::agent_dir;
 use crate::packages::{ConfigSelectorFn, ConfigSelectorRequest};
 use crate::theme::{init_theme, stop_theme_watcher};
 
-/// A [`ConfigSelectorFn`] for `pi config` on a terminal: each call runs
+/// A [`ConfigSelectorFn`] for `dusk config` on a terminal: each call runs
 /// [`run_config_selector`] on a new UI thread and resolves when the selector closes.
 pub fn config_selector_fn() -> ConfigSelectorFn {
     Arc::new(|request: ConfigSelectorRequest| -> BoxFuture<'static, ()> {

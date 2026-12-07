@@ -30,8 +30,10 @@ fn tar_gz(files: &[(&str, &[u8])]) -> Vec<u8> {
 /// A release server for `tag` whose archive holds `binary`; `corrupt` breaks the checksum.
 async fn release_server(tag: &'static str, binary: &'static [u8], corrupt: bool) -> TestServer {
     let (name, _) = archive_name(tag, TARGET);
-    let archive =
-        tar_gz(&[(&format!("pi-{tag}-{TARGET}/README.md"), b"readme"), (&format!("pi-{tag}-{TARGET}/pi"), binary)]);
+    let archive = tar_gz(&[
+        (&format!("dusk-{tag}-{TARGET}/README.md"), b"readme"),
+        (&format!("dusk-{tag}-{TARGET}/dusk"), binary),
+    ]);
     let digest = if corrupt { "0".repeat(64) } else { sha256_hex(&archive) };
     let sums = format!("{}  other.zip\n{digest}  {name}\n", "1".repeat(64));
     let url = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
@@ -39,7 +41,7 @@ async fn release_server(tag: &'static str, binary: &'static [u8], corrupt: bool)
     let server = TestServer::start(move |request| {
         let base = base.lock().unwrap().clone();
         match request.path() {
-            "/repos/yannelli/pi-rust/releases/latest" => {
+            "/repos/yannelli/dusk-cli/releases/latest" => {
                 assert!(request.header("user-agent").unwrap().starts_with("pi/"));
                 assert_eq!(request.header("accept"), Some("application/vnd.github+json"));
                 TestReply::json(&json!({"tag_name": tag, "prerelease": false, "body": "## Notes", "assets": [
@@ -71,7 +73,7 @@ fn options(server: &TestServer, executable: &Path, current: &str) -> SelfUpdateO
 }
 
 fn installed(dir: &Path) -> std::path::PathBuf {
-    let executable = dir.join("pi");
+    let executable = dir.join("dusk");
     std::fs::write(&executable, b"old binary").unwrap();
     executable
 }
@@ -82,7 +84,7 @@ async fn updates_a_release_install_after_checking_the_checksum() {
     let dir = tempfile::tempdir().unwrap();
     let executable = installed(dir.path());
     let outcome = run_self_update(&options(&server, &executable, "0.2.0")).await.unwrap();
-    assert_eq!(outcome.message(), "Updated pi from 0.2.0 to 0.3.0");
+    assert_eq!(outcome.message(), "Updated dusk from 0.2.0 to 0.3.0");
     let SelfUpdateOutcome::Updated { notes, .. } = &outcome else { panic!("{outcome:?}") };
     assert_eq!(notes.as_deref(), Some("## Notes"));
     assert_eq!(std::fs::read(&executable).unwrap(), b"new binary");
@@ -102,7 +104,7 @@ async fn up_to_date_installs_are_left_alone_unless_forced() {
     let dir = tempfile::tempdir().unwrap();
     let executable = installed(dir.path());
     let outcome = run_self_update(&options(&server, &executable, "0.3.0")).await.unwrap();
-    assert_eq!(outcome.message(), "pi is already up to date (v0.3.0)");
+    assert_eq!(outcome.message(), "dusk is already up to date (v0.3.0)");
     assert_eq!(std::fs::read(&executable).unwrap(), b"old binary");
     let forced = SelfUpdateOptions { force: true, ..options(&server, &executable, "0.3.0") };
     run_self_update(&forced).await.unwrap();
@@ -116,7 +118,7 @@ async fn checksum_mismatches_keep_the_old_binary() {
     let executable = installed(dir.path());
     let error = run_self_update(&options(&server, &executable, "0.2.0")).await.unwrap_err();
     assert!(
-        error.to_string().starts_with("Checksum mismatch for pi-v0.3.0-x86_64-unknown-linux-musl.tar.gz"),
+        error.to_string().starts_with("Checksum mismatch for dusk-v0.3.0-x86_64-unknown-linux-musl.tar.gz"),
         "{error}"
     );
     assert_eq!(std::fs::read(&executable).unwrap(), b"old binary");
@@ -133,7 +135,7 @@ async fn cargo_installs_and_unknown_targets_are_refused() {
     cargo.cargo_home = None;
     cargo.home = dir.path().to_path_buf();
     let error = run_self_update(&cargo).await.unwrap_err();
-    assert_eq!(error.to_string(), format!("pi was installed with cargo. Update it with: {CARGO_UPDATE_COMMAND}"));
+    assert_eq!(error.to_string(), format!("dusk was installed with cargo. Update it with: {CARGO_UPDATE_COMMAND}"));
     let other = installed(dir.path());
     let unknown = SelfUpdateOptions { target: None, ..options(&server, &other, "0.2.0") };
     assert!(matches!(run_self_update(&unknown).await, Err(UpdateError::Unsupported(_))));
@@ -144,7 +146,7 @@ async fn cargo_installs_and_unknown_targets_are_refused() {
 async fn homebrew_installs_are_refused() {
     let server = release_server("v0.3.0", b"new binary", false).await;
     let dir = tempfile::tempdir().unwrap();
-    let cellar_bin = dir.path().join("Cellar").join("pi").join("0.2.0").join("bin");
+    let cellar_bin = dir.path().join("Cellar").join("dusk").join("0.2.0").join("bin");
     std::fs::create_dir_all(&cellar_bin).unwrap();
     let executable = installed(&cellar_bin);
     assert_eq!(detect_install_method(&executable, None, dir.path()), InstallMethod::Homebrew);
@@ -152,12 +154,15 @@ async fn homebrew_installs_are_refused() {
     {
         let prefix_bin = dir.path().join("bin");
         std::fs::create_dir_all(&prefix_bin).unwrap();
-        let link = prefix_bin.join("pi");
+        let link = prefix_bin.join("dusk");
         std::os::unix::fs::symlink(&executable, &link).unwrap();
         assert_eq!(detect_install_method(&link, None, dir.path()), InstallMethod::Homebrew);
     }
     let error = run_self_update(&options(&server, &executable, "0.2.0")).await.unwrap_err();
-    assert_eq!(error.to_string(), format!("pi was installed with Homebrew. Update it with: {HOMEBREW_UPDATE_COMMAND}"));
+    assert_eq!(
+        error.to_string(),
+        format!("dusk was installed with Homebrew. Update it with: {HOMEBREW_UPDATE_COMMAND}")
+    );
     assert_eq!(std::fs::read(&executable).unwrap(), b"old binary");
     assert!(server.requests().is_empty());
 }
@@ -166,10 +171,10 @@ async fn homebrew_installs_are_refused() {
 fn archives_and_assets_follow_the_release_workflow_names() {
     assert_eq!(
         archive_name("v1.2.0", TARGET),
-        ("pi-v1.2.0-x86_64-unknown-linux-musl.tar.gz".into(), ArchiveKind::TarGz)
+        ("dusk-v1.2.0-x86_64-unknown-linux-musl.tar.gz".into(), ArchiveKind::TarGz)
     );
     assert_eq!(archive_name("v1.2.0", "aarch64-pc-windows-msvc").1, ArchiveKind::Zip);
-    assert_eq!(binary_name("x86_64-pc-windows-msvc"), "pi.exe");
+    assert_eq!(binary_name("x86_64-pc-windows-msvc"), "dusk.exe");
     let release = GitHubRelease::from_json(&json!({"tag_name": "v1.2.0", "assets": [
         {"name": "SHA256SUMS", "browser_download_url": "https://x/SHA256SUMS"}]}))
     .unwrap();
@@ -177,7 +182,7 @@ fn archives_and_assets_follow_the_release_workflow_names() {
     let error = select_assets(&release, TARGET).unwrap_err();
     assert_eq!(
         error.to_string(),
-        "Release v1.2.0 has no archive for x86_64-unknown-linux-musl (pi-v1.2.0-x86_64-unknown-linux-musl.tar.gz)"
+        "Release v1.2.0 has no archive for x86_64-unknown-linux-musl (dusk-v1.2.0-x86_64-unknown-linux-musl.tar.gz)"
     );
     assert!(release_target().is_some());
 }
@@ -196,20 +201,21 @@ fn checksums_parse_both_sha256sum_formats() {
 #[test]
 fn binaries_come_out_of_zip_and_tar_archives() {
     let zip =
-        create_zip_archive(&[ZipEntry::new("pi-v1-x/README.md", "r"), ZipEntry::new("pi-v1-x/pi.exe", "exe")]).unwrap();
-    assert_eq!(extract_binary(&zip, ArchiveKind::Zip, "pi.exe").unwrap(), b"exe");
-    let tar = tar_gz(&[("pi-v1-x/pi", b"elf")]);
-    assert_eq!(extract_binary(&tar, ArchiveKind::TarGz, "pi").unwrap(), b"elf");
-    assert!(extract_binary(&tar, ArchiveKind::TarGz, "pi.exe").is_err());
+        create_zip_archive(&[ZipEntry::new("dusk-v1-x/README.md", "r"), ZipEntry::new("dusk-v1-x/dusk.exe", "exe")])
+            .unwrap();
+    assert_eq!(extract_binary(&zip, ArchiveKind::Zip, "dusk.exe").unwrap(), b"exe");
+    let tar = tar_gz(&[("dusk-v1-x/dusk", b"elf")]);
+    assert_eq!(extract_binary(&tar, ArchiveKind::TarGz, "dusk").unwrap(), b"elf");
+    assert!(extract_binary(&tar, ArchiveKind::TarGz, "dusk.exe").is_err());
     let mut gz = GzEncoder::new(Vec::new(), Compression::default());
     gz.write_all(b"not a tar").unwrap();
-    assert!(extract_binary(&gz.finish().unwrap(), ArchiveKind::TarGz, "pi").is_err());
+    assert!(extract_binary(&gz.finish().unwrap(), ArchiveKind::TarGz, "dusk").is_err());
 }
 
 #[test]
 fn windows_style_replacement_moves_the_running_binary_aside() {
     let dir = tempfile::tempdir().unwrap();
-    let executable = dir.path().join("pi.exe");
+    let executable = dir.path().join("dusk.exe");
     std::fs::write(&executable, b"running").unwrap();
     let quarantined = replace_by_quarantine(&executable, b"fresh").unwrap();
     assert_eq!(std::fs::read(&executable).unwrap(), b"fresh");

@@ -1,4 +1,4 @@
-//! [`ConfigSelector`]: the `pi config` resource toggles (upstream `config-selector.ts`), and
+//! [`ConfigSelector`]: the `dusk config` resource toggles (upstream `config-selector.ts`), and
 //! the runner that shows it on the terminal (upstream `cli/config-selector.ts`).
 
 mod resource_list;

@@ -78,7 +78,7 @@ impl RadiusRelayAuthResolver {
         }
         if required {
             return Err(ChordError::error(
-                "Radius authentication is required; start Pi and run /login radius, then retry",
+                "Radius authentication is required; start dusk and run /login radius, then retry",
             ));
         }
         Ok(None)

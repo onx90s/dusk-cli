@@ -402,7 +402,7 @@ impl AcpSession {
             self.emit(queue_info(0, running));
         }
         if let Err(error) = self.backend.abort().await {
-            eprintln!("Warning: could not abort the pi session: {error:#}");
+            eprintln!("Warning: could not abort the Dusk session: {error:#}");
         }
     }
 

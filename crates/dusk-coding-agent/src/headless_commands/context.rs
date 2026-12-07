@@ -111,6 +111,34 @@ impl ContextReport {
         Self { model, window, in_use, source, compact_at, breakdown }
     }
 
+    pub fn model(&self) -> Option<&str> {
+        self.model.as_deref()
+    }
+
+    pub fn window(&self) -> u64 {
+        self.window
+    }
+
+    pub fn in_use(&self) -> u64 {
+        self.in_use
+    }
+
+    pub fn source_label(&self) -> &'static str {
+        match self.source {
+            UsageSource::Response => "from the last response",
+            UsageSource::ResponseAndEstimate => "last response plus estimated new messages",
+            UsageSource::Estimate => "estimated",
+        }
+    }
+
+    pub fn compact_at(&self) -> Option<u64> {
+        self.compact_at
+    }
+
+    pub fn breakdown(&self) -> &ContextBreakdown {
+        &self.breakdown
+    }
+
     pub fn text(&self, style: &dyn Fn(ContextStyle, &str) -> String) -> String {
         let window = self.window;
         let mut lines = vec![style(ContextStyle::Title, "Context Usage"), String::new()];

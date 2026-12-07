@@ -136,6 +136,7 @@ pub struct ResourceLoader {
     extra: [Vec<(PathBuf, SourceInfo)>; 3],
     last_paths: [Vec<PathBuf>; 3],
     loaded: LoadedResources,
+    prompt_files_overridden: bool,
 }
 
 const SKILLS: usize = 0;
@@ -158,6 +159,17 @@ fn map_skill_path(resource: &ResolvedResource, lookup: &mut SourceLookup) -> Pat
         return skill_file;
     }
     resource.path.clone()
+}
+
+/// Default per-file ceiling for prompt/context text injected into every request (about 10k tokens).
+pub const MAX_PROMPT_FILE_BYTES: usize = 40 * 1024;
+/// `PI_PROMPT_FILE_LIMIT_KB` raises or lowers that ceiling, for a persona file that must stay whole.
+pub fn prompt_file_limit() -> usize {
+    std::env::var("PI_PROMPT_FILE_LIMIT_KB")
+        .ok()
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .filter(|kb| *kb > 0)
+        .map_or(MAX_PROMPT_FILE_BYTES, |kb| kb * 1024)
 }
 
 pub fn resolve_prompt_input(input: &str, description: &str) -> Option<String> {
@@ -185,11 +197,17 @@ impl ResourceLoader {
             extra: Default::default(),
             last_paths: Default::default(),
             loaded: LoadedResources::default(),
+            prompt_files_overridden: false,
         }
     }
 
     pub fn resources(&self) -> &LoadedResources {
         &self.loaded
+    }
+
+    #[cfg(feature = "onx-native")]
+    pub(crate) fn project_trusted(&self) -> bool {
+        self.options.project_trusted
     }
 
     pub fn set_project_trusted(&mut self, trusted: bool) {
@@ -204,6 +222,7 @@ impl ResourceLoader {
 
     /// Discover and load every resource for the current options.
     pub fn reload(&mut self) {
+        self.prompt_files_overridden = false;
         self.resolve_paths();
         self.update_skills();
         self.update_prompts();
@@ -252,7 +271,10 @@ impl ResourceLoader {
             .into_iter()
             .filter(|path| {
                 let text = path.to_string_lossy();
-                text.strip_prefix(BUILTIN_PATH_PREFIX).is_none_or(|name| !disabled.iter().any(|d| d == name))
+                match text.strip_prefix(BUILTIN_PATH_PREFIX) {
+                    Some(name) => !disabled.iter().any(|d| d == name),
+                    None => !cfg!(feature = "onx-native"),
+                }
             })
             .collect();
         let mut extension_diagnostics = Vec::new();
@@ -322,14 +344,86 @@ impl ResourceLoader {
     }
 
     fn load_prompt_files(&mut self) {
-        let context_files = self.base_context_files();
+        let mut context_files = self.base_context_files();
+        let mut warnings = Vec::new();
+        for file in &mut context_files {
+            if file.content.len() > prompt_file_limit() {
+                let cut = file.content[..prompt_file_limit()].rfind('\n').unwrap_or(prompt_file_limit());
+                warnings.push(ResourceDiagnostic::warning(
+                    format!(
+                        "Context file is {} KB; only the first {} KB is used. Split it or move detail into skills.",
+                        file.content.len() / 1024,
+                        cut / 1024
+                    ),
+                    &file.path,
+                ));
+                file.content.truncate(cut);
+            }
+        }
+        self.loaded.prompt_diagnostics.extend(warnings);
         self.set_context_files(context_files);
+        self.load_system_and_append_prompts();
+    }
+
+    fn load_system_and_append_prompts(&mut self) {
         let source = self.system_prompt_input();
         let text = source.as_deref().and_then(|source| resolve_prompt_input(source, "system prompt"));
-        self.set_system_prompt(text, source.as_deref());
+        self.apply_system_prompt(text, source.as_deref());
         let append = self.append_system_prompt_inputs();
-        let texts = append.iter().filter_map(|source| resolve_prompt_input(source, "append system prompt")).collect();
-        self.set_append_system_prompt(texts, &append);
+        let mut capped = Vec::new();
+        for source in &append {
+            if let Some(text) = resolve_prompt_input(source, "append system prompt") {
+                capped.push(self.cap_prompt_file(text, source));
+            }
+        }
+        self.apply_append_system_prompt(capped, &append);
+    }
+
+    /// Re-read `SYSTEM.md` and `APPEND_SYSTEM.md` from disk unless overridden programmatically.
+    /// Returns `true` when the active system or appended prompt text or sources changed.
+    pub fn refresh_prompt_files(&mut self) -> bool {
+        if self.prompt_files_overridden {
+            return false;
+        }
+        let previous = (
+            self.loaded.system_prompt.clone(),
+            self.loaded.system_prompt_source.clone(),
+            self.loaded.append_system_prompt.clone(),
+            self.loaded.append_system_prompt_sources.clone(),
+        );
+        self.load_system_and_append_prompts();
+        previous.0 != self.loaded.system_prompt
+            || previous.1 != self.loaded.system_prompt_source
+            || previous.2 != self.loaded.append_system_prompt
+            || previous.3 != self.loaded.append_system_prompt_sources
+    }
+
+    /// Keep a prompt file small enough to leave room for the conversation. A 167 KB `APPEND_SYSTEM.md`
+    /// costs ~42k tokens on every request, which slows the model down and buries the real instructions.
+    fn cap_prompt_file(&mut self, text: String, source: &str) -> String {
+        let limit = prompt_file_limit();
+        if text.len() <= limit || !Path::new(source).exists() {
+            return text;
+        }
+        let cut = text[..limit].rfind('\n').unwrap_or(limit);
+        let dropped = text.len() - cut;
+        let message = format!(
+            "Prompt file is {} KB; only the first {} KB is injected ({} KB ignored). \
+             Set PI_PROMPT_FILE_LIMIT_KB to change the limit, or move the rest into a skill.",
+            text.len() / 1024,
+            cut / 1024,
+            dropped / 1024
+        );
+        let source_path = Path::new(source);
+        if !self
+            .loaded
+            .prompt_diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.path_is(source_path) && diagnostic.message == message)
+        {
+            self.loaded.prompt_diagnostics.push(ResourceDiagnostic::warning(message, source));
+        }
+        text[..cut].to_string()
     }
 
     fn discover(&self, name: &str) -> Option<String> {
@@ -346,6 +440,10 @@ impl ResourceLoader {
             return Vec::new();
         }
         load_project_context_files(&self.options.cwd, &self.options.agent_dir)
+    }
+
+    pub(crate) fn context_files_enabled(&self) -> bool {
+        !self.options.no_context_files
     }
 
     pub fn set_context_files(&mut self, files: Vec<ContextFile>) {
@@ -366,13 +464,13 @@ impl ResourceLoader {
         self.options.append_system_prompt.clone().unwrap_or_else(discovered)
     }
 
-    pub fn set_system_prompt(&mut self, text: Option<String>, input: Option<&str>) {
+    fn apply_system_prompt(&mut self, text: Option<String>, input: Option<&str>) {
         self.loaded.system_prompt = text;
         self.loaded.system_prompt_source =
             input.filter(|source| Path::new(source).exists()).map(|source| absolute(Path::new(source)));
     }
 
-    pub fn set_append_system_prompt(&mut self, mut texts: Vec<String>, inputs: &[String]) {
+    fn apply_append_system_prompt(&mut self, mut texts: Vec<String>, inputs: &[String]) {
         texts.extend(self.options.output_schema_prompt.clone());
         self.loaded.append_system_prompt = texts;
         self.loaded.append_system_prompt_sources = inputs
@@ -380,6 +478,16 @@ impl ResourceLoader {
             .filter(|source| Path::new(source).exists())
             .map(|source| absolute(Path::new(source)))
             .collect();
+    }
+
+    pub fn set_system_prompt(&mut self, text: Option<String>, input: Option<&str>) {
+        self.prompt_files_overridden = true;
+        self.apply_system_prompt(text, input);
+    }
+
+    pub fn set_append_system_prompt(&mut self, texts: Vec<String>, inputs: &[String]) {
+        self.prompt_files_overridden = true;
+        self.apply_append_system_prompt(texts, inputs);
     }
 
     /// Add skill, prompt, and theme paths contributed by extensions and reload those types.

@@ -153,6 +153,14 @@ pub enum PromptLayout {
     Harbor,
 }
 
+pub fn default_chat_style() -> ChatStyle {
+    ChatStyle {
+        user_prefix: cfg!(feature = "onx-native").then(|| "❯ ".to_string()),
+        assistant_prefix: None,
+        ..ChatStyle::default()
+    }
+}
+
 impl ChatStyle {
     /// The style of `setChatStyle(options)`: `{ userPrefix, assistantPrefix, collapseThinking,
     /// roundedEditor, editorBorderColor, promptLayout }`; missing or invalid fields keep pi's look.
@@ -299,7 +307,7 @@ pub trait ExtensionUi: Send + Sync {
 
     /// Upstream `editInExternalEditor`: the edited text, or the message of the failure.
     async fn external_editor(&self, _command: &str, _content: &str) -> Result<String, String> {
-        Err("pi has no terminal for an external editor in this mode".into())
+        Err("Dusk CLI has no terminal for an external editor in this mode".into())
     }
 
     /// Terminal `(columns, rows)` for extension components.
@@ -341,7 +349,7 @@ pub trait ExtensionUi: Send + Sync {
     /// Run pi's OAuth login dialog for `provider` (`auth.login` of native extensions): `Ok(true)`
     /// after a login, `Ok(false)` when the user cancels it.
     async fn login(&self, _provider: &str) -> Result<bool, String> {
-        Err("pi has no login dialog in this mode".into())
+        Err("Dusk CLI has no login dialog in this mode".into())
     }
 }
 
@@ -383,6 +391,13 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn native_default_chat_style_prefixes_user_messages() {
+        let expected = cfg!(feature = "onx-native").then(|| "❯ ".to_string());
+        assert_eq!(default_chat_style().user_prefix, expected);
+        assert_eq!(default_chat_style().assistant_prefix, None);
+    }
 
     #[test]
     fn chat_style_reads_the_editor_border_color_and_prompt_layout() {

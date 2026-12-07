@@ -83,6 +83,8 @@ pub async fn run_print_mode(
             runtime.session().prompt_with(&text, options).await?;
         }
         for message in &messages {
+            #[cfg(feature = "onx-native")]
+            runtime.session().wait_for_subagent_delivery().await;
             if runtime.session().run_limit_stop().is_some() {
                 break;
             }
@@ -90,7 +92,11 @@ pub async fn run_print_mode(
         }
         // A command can start a turn with `pi.sendUserMessage`, which runs in the background.
         runtime.session().wait_for_idle().await;
+        #[cfg(feature = "onx-native")]
+        runtime.session().wait_for_subagent_delivery().await;
         let session = runtime.session();
+        session.wait_for_background_commands().await;
+        session.wait_for_idle().await;
         let registered =
             |name: &str| session.extension_runner().is_some_and(|runner| runner.registry().flag(name).is_some());
         match output_schema.and_then(|schema| schema.unclaimed(registered)) {

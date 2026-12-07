@@ -31,7 +31,7 @@ pub use self::entry::{
 use self::ids::resolve_path;
 pub use self::ids::{assert_valid_session_id, format_iso, iso_timestamp, parse_iso, uuid_v7};
 pub use self::listing::{ResolvedSession, SessionInfo, list_sessions};
-use self::storage::{append_line, header_from_raw, write_lines};
+use self::storage::{append_line, header_from_raw, write_lines_iter};
 pub use self::storage::{
     find_most_recent_session, load_entries_from_file, migrate_session_entries, parse_session_entries,
     read_session_header,
@@ -239,7 +239,11 @@ impl SessionManager {
         let entries = preloaded.unwrap_or_else(|| load_entries_from_file(&path));
         if entries.is_empty() {
             if std::fs::metadata(&path).map(|metadata| metadata.len()).unwrap_or(0) > 0 {
-                anyhow::bail!("Session file is not a valid pi session: {}", path.display());
+                anyhow::bail!(
+                    "Session file is not a valid {} session: {}",
+                    crate::resources::brand::APP_NAME,
+                    path.display()
+                );
             }
             self.new_session(NewSessionOptions::default())?;
             self.session_file = Some(path);
@@ -318,7 +322,9 @@ impl SessionManager {
         for (index, entry) in self.entries.iter().enumerate() {
             self.by_id.insert(entry.id().to_string(), index);
             self.leaf = Some(entry.id().to_string());
-            if let EntryData::Label { target_id, label } = entry.data() {
+            if entry.kind() == "label"
+                && let EntryData::Label { target_id, label } = entry.data()
+            {
                 match label.as_deref().filter(|label| !label.is_empty()) {
                     Some(label) => {
                         self.labels.insert(target_id.clone(), (label.to_string(), entry.timestamp().to_string()));
@@ -331,9 +337,15 @@ impl SessionManager {
         }
     }
 
-    fn file_lines(&self) -> Vec<String> {
+    /// The stored lines in write order, built lazily: a rewrite streams them straight to disk
+    /// instead of holding a second copy of the whole session.
+    fn line_iter(&self) -> impl Iterator<Item = String> + '_ {
         let header = serde_json::to_string(&self.header).unwrap_or_default();
-        std::iter::once(header).chain(self.entries.iter().map(Entry::to_json_line)).collect()
+        std::iter::once(header).chain(self.entries.iter().map(Entry::to_json_line))
+    }
+
+    fn file_lines(&self) -> Vec<String> {
+        self.line_iter().collect()
     }
 
     /// The whole session as JSONL, exactly as it is (or would be) stored.
@@ -343,7 +355,7 @@ impl SessionManager {
 
     pub(crate) fn rewrite_file(&self) -> anyhow::Result<()> {
         match (&self.session_file, self.persist) {
-            (Some(path), true) => write_lines(path, &self.file_lines(), false),
+            (Some(path), true) => write_lines_iter(path, self.line_iter(), false),
             _ => Ok(()),
         }
     }
@@ -362,7 +374,7 @@ impl SessionManager {
         if !self.has_conversation() {
             return Ok(());
         }
-        write_lines(&path, &self.file_lines(), true)?;
+        write_lines_iter(&path, self.line_iter(), true)?;
         self.flushed = true;
         Ok(())
     }
@@ -420,6 +432,11 @@ impl SessionManager {
         &self.session_id
     }
 
+    /// Whether this session may persist, even before its first JSONL write.
+    pub(crate) fn is_persistent(&self) -> bool {
+        self.persist
+    }
+
     pub fn file(&self) -> Option<&Path> {
         self.session_file.as_deref()
     }
@@ -474,6 +491,7 @@ impl SessionManager {
         self.entries
             .iter()
             .rev()
+            .filter(|entry| entry.kind() == "session_info")
             .find_map(|entry| match entry.data() {
                 EntryData::SessionInfo { name } => Some(name.as_deref().map(str::trim).unwrap_or_default().to_string()),
                 _ => None,
@@ -512,9 +530,16 @@ impl SessionManager {
         context::project_path_shared(self.get_branch(None))
     }
 
+    /// Whether the current branch projects a message, without cloning unedited payloads.
+    pub(crate) fn has_context_messages(&self) -> bool {
+        self.build_shared_projection()
+            .into_iter()
+            .any(|(_, messages)| messages.as_ref().is_none_or(|messages| !messages.is_empty()))
+    }
+
     /// The finalized model context for the current leaf.
     pub fn build_session_context(&self) -> SessionContext {
-        self.build_session_projection().into_context()
+        context::project_path_context(self.get_branch(None))
     }
 
     /// Alias of [`Self::build_session_context`].
@@ -531,6 +556,20 @@ mod trial_tests {
 
     fn user(text: &str) -> Message {
         Message::User(UserMessage { content: UserContent::Text(text.into()), timestamp: 1 })
+    }
+
+    #[test]
+    fn context_presence_matches_projection_with_metadata_and_removed_messages() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut manager = SessionManager::create(dir.path(), Some(dir.path()));
+        assert!(!manager.has_context_messages());
+        manager.append_thinking_level_change(pi_ai::ThinkingLevel::Low).unwrap();
+        assert!(!manager.has_context_messages());
+        let id = manager.append_message(&user("hello")).unwrap();
+        assert!(manager.has_context_messages());
+        manager.append_context_edit(&id, None).unwrap();
+        assert!(!manager.has_context_messages());
+        assert!(manager.build_session_context().messages.is_empty());
     }
 
     #[test]

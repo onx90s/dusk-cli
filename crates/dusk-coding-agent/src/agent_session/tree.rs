@@ -13,7 +13,7 @@ use crate::compaction::{
     BranchSummaryOptions, CompactionDetails, ContextUsage, collect_entries_for_branch_summary, context_usage,
     generate_branch_summary,
 };
-use crate::export::{ExportTheme, ExportTool, HtmlExportOptions, export_session_html};
+use crate::export::{ExportTheme, ExportTool, HtmlExportOptions, SessionSnapshot, export_snapshot_html};
 use crate::session::usage::SessionStats;
 use crate::session::{Entry, EntryData};
 
@@ -401,7 +401,23 @@ impl AgentSession {
         output_path: Option<&str>,
         theme_name: Option<&str>,
     ) -> anyhow::Result<PathBuf> {
-        let Some(file) = self.session_file() else { anyhow::bail!("Cannot export in-memory session to HTML") };
+        let snapshot = {
+            let manager = self.session_manager();
+            let Some(file) = manager.session_file() else { anyhow::bail!("Cannot export in-memory session to HTML") };
+            if !file.exists() {
+                anyhow::bail!("Nothing to export yet - start a conversation first");
+            }
+            SessionSnapshot::from_manager(&manager)
+        };
+        self.export_snapshot_to_html(snapshot, output_path, theme_name)
+    }
+
+    pub(crate) fn export_snapshot_to_html(
+        &self,
+        snapshot: SessionSnapshot,
+        output_path: Option<&str>,
+        theme_name: Option<&str>,
+    ) -> anyhow::Result<PathBuf> {
         let name = [theme_name.map(str::to_string), self.settings().theme()]
             .into_iter()
             .flatten()
@@ -414,7 +430,7 @@ impl AgentSession {
             tools: Some(self.export_tools()),
             tool_renderer: Some(&renderer),
         };
-        export_session_html(&file, output_path, &options)
+        export_snapshot_html(snapshot, output_path, &options)
     }
 
     /// Write the current branch as Markdown (pi-rust extension); returns the written path.

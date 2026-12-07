@@ -7,7 +7,9 @@ use serde_json::{Map, Value, json};
 
 use super::entry::{CURRENT_SESSION_VERSION, SessionHeader};
 use super::ids::{assert_valid_session_id, iso_timestamp, resolve_path, uuid_v7};
-use super::storage::{load_entries_from_file, migrate_session_entries, write_lines};
+use super::storage::{
+    HeaderScanLimit, load_entries_from_file, migrate_session_entries, read_session_header, write_lines,
+};
 use super::{NewSessionOptions, SessionManager, session_dir};
 
 /// Builds export-only entries from `(parent id, timestamp)`.
@@ -161,8 +163,25 @@ impl std::error::Error for MissingSessionCwd {}
 
 /// The missing-cwd problem of a file-backed session, if its cwd is gone.
 pub fn missing_session_cwd(session: &SessionManager, fallback_cwd: &Path) -> Option<MissingSessionCwd> {
-    let file = session.session_file()?;
-    let cwd = session.cwd();
+    check_session_cwd(session.session_file()?, session.cwd(), fallback_cwd)
+}
+
+/// Check the stored cwd from the header without opening the transcript.
+pub(crate) fn missing_session_file_cwd(path: &Path, fallback_cwd: &Path) -> Option<MissingSessionCwd> {
+    let file = resolve_path(path);
+    match read_session_header(&file) {
+        Ok(Some(header)) if !header.cwd.is_empty() => {
+            check_session_cwd(&file, &resolve_path(Path::new(&header.cwd)), fallback_cwd)
+        }
+        Err(error) if error.is::<HeaderScanLimit>() => {
+            let manager = SessionManager::open(&file).ok()?;
+            missing_session_cwd(&manager, fallback_cwd)
+        }
+        _ => None,
+    }
+}
+
+fn check_session_cwd(file: &Path, cwd: &Path, fallback_cwd: &Path) -> Option<MissingSessionCwd> {
     if cwd.as_os_str().is_empty() || cwd.exists() {
         return None;
     }

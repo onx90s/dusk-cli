@@ -27,6 +27,16 @@ fn slow(delay: Duration) -> FakeOptions {
 }
 
 #[tokio::test]
+async fn obsidian_is_a_regular_mcp_server_not_the_memory_backend() {
+    let options = SetupOptions { server: "obsidian", wait_for_tools: false, ..SetupOptions::default() };
+    let s = setup(json!({ "lifecycle": "lazy", "exposure": "deferred" }), options).await;
+    s.h.provider.push(FauxResponse::text("done"));
+    s.h.session.prompt("Check the project", Vec::new()).await.unwrap();
+    let request = s.h.requests().pop().unwrap();
+    assert!(!request.system_prompt.unwrap_or_default().contains("<obsidian_memory>"));
+}
+
+#[tokio::test]
 async fn describes_the_server_with_its_description_and_returns_its_instructions_to_scripts() {
     let options = SetupOptions {
         default_tools: vec!["tool_search"],
@@ -335,6 +345,19 @@ async fn waits_for_servers_before_tool_search_searches() {
     assert_eq!(result_text(&tool_result(&s.h.session, "mcp__docs__search")), "late guide\nlate faq");
 }
 
+#[tokio::test(start_paused = true)]
+async fn tool_search_returns_partial_results_when_a_server_stays_offline() {
+    let options = SetupOptions { fake: slow(Duration::MAX), wait_for_tools: false, ..Default::default() };
+    let s = setup(json!({ "exposure": "deferred", "lifecycle": "lazy" }), options).await;
+    s.h.provider.push(FauxResponse::tool_call("t1", "tool_search", json!({ "query": "search the docs" })));
+    s.h.provider.push(FauxResponse::text("done"));
+    s.h.session.prompt("go", Vec::new()).await.unwrap();
+    let result = tool_result(&s.h.session, "tool_search");
+    assert!(!result.is_error);
+    assert!(result_text(&result).contains("results are partial"));
+    assert_eq!(s.h.session.last_assistant_text().as_deref(), Some("done"));
+}
+
 #[tokio::test]
 async fn connects_a_lazy_server_without_a_cache_before_tool_search_searches() {
     let options = SetupOptions { wait_for_tools: false, ..Default::default() };
@@ -367,6 +390,22 @@ async fn holds_the_first_prompt_for_direct_servers_only_up_to_the_startup_wait()
         *s.notifications.lock().unwrap(),
         ["MCP servers are still connecting; their tools become available once connected."]
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_later_prompt_naming_a_direct_tool_gets_its_declaration() {
+    let options =
+        SetupOptions { fake: slow(Duration::from_millis(500)), wait_for_tools: false, ..SetupOptions::default() };
+    let s = setup(json!({ "exposure": "direct", "lifecycle": "lazy" }), options).await;
+    s.h.provider.push(FauxResponse::text("ready"));
+    s.h.session.prompt("Hello", Vec::new()).await.unwrap();
+    assert!(!declared_tool_names(&s.h.session).iter().any(|tool| tool == "mcp__docs__search"));
+
+    s.h.provider.push(FauxResponse::tool_call("c1", "mcp__docs__search", json!({ "query": "direct" })));
+    s.h.provider.push(FauxResponse::text("done"));
+    s.h.session.prompt("Use `mcp__docs__search`.", Vec::new()).await.unwrap();
+    assert!(declared_tool_names(&s.h.session).iter().any(|tool| tool == "mcp__docs__search"));
+    assert_eq!(result_text(&tool_result(&s.h.session, "mcp__docs__search")), "direct guide\ndirect faq");
 }
 
 #[tokio::test]

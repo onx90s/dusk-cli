@@ -43,6 +43,7 @@ impl ModelRuntimeOptions {
 pub struct ModelRuntime {
     registry: RwLock<ModelRegistry>,
     disabled_providers: RwLock<HashSet<String>>,
+    provider_filter: RwLock<Option<HashSet<String>>>,
     resolver: Arc<AuthResolver>,
     runtime_store: Arc<RuntimeCredentialStore>,
     models_path: PathBuf,
@@ -57,6 +58,7 @@ pub struct ModelRuntime {
     pub(super) extension_oauth: Arc<RwLock<HashMap<String, Arc<dyn OAuthAuth>>>>,
     /// Extension providers registered with `oauth: { builtin }`, by id: the provider they log in to.
     pub(super) account_bases: RwLock<HashMap<String, String>>,
+    pub(super) login_accounts: super::login_accounts::LoginAccounts,
     /// The core OAuth flows by provider id, without the extension ones.
     pub(super) builtin_oauth: OAuthLookup,
     /// `refreshModels`, `oauth.modifyModels`, `images`, and `classifiers` of extension providers.
@@ -79,7 +81,9 @@ impl ModelRuntime {
         let (mut registry, error) = ModelRegistry::load_lenient(&options.models_path);
         let agent_dir = options.models_path.parent().unwrap_or_else(|| Path::new("."));
         let disabled: HashSet<String> = crate::settings::disabled_providers(agent_dir).into_iter().collect();
-        registry.retain_models(|model| !disabled.contains(&model.provider));
+        registry.retain_models(|model| {
+            !crate::onx_defaults::is_excluded_provider(&model.provider) && !disabled.contains(&model.provider)
+        });
         let runtime_store = Arc::new(RuntimeCredentialStore::new(options.credentials));
         let builtin = options.oauth.unwrap_or_else(|| Arc::new(|_: &str| None));
         let extension_oauth: Arc<RwLock<HashMap<String, Arc<dyn OAuthAuth>>>> = Arc::default();
@@ -90,9 +94,11 @@ impl ModelRuntime {
         let resolver = Arc::new(AuthResolver::new(runtime_store.clone(), oauth).with_env(options.credential_env));
         resolver.set_provider_configs(registry.auth_configs());
         let usage = pi_ai::usage::UsageService::new(resolver.clone());
+        let login_accounts = super::login_accounts::LoginAccounts::new(agent_dir);
         let runtime = Self {
             registry: RwLock::new(registry),
             disabled_providers: RwLock::new(disabled),
+            provider_filter: RwLock::new(None),
             resolver,
             runtime_store,
             models_path: options.models_path,
@@ -104,11 +110,13 @@ impl ModelRuntime {
             extension_providers: RwLock::default(),
             extension_oauth,
             account_bases: RwLock::default(),
+            login_accounts,
             builtin_oauth,
             extension_hooks: RwLock::default(),
             offline_refreshes: OfflineRefreshes::default(),
             usage,
         };
+        let _ = runtime.reload_login_accounts().await;
         runtime.refresh_configured_providers().await;
         runtime
     }
@@ -131,9 +139,46 @@ impl ModelRuntime {
         self.rebuild_registry();
     }
 
+    pub(super) fn is_provider_disabled(&self, provider: &str) -> bool {
+        crate::onx_defaults::is_excluded_provider(provider) || read(&self.disabled_providers).contains(provider)
+    }
+
     pub(super) fn filter_disabled_providers(&self, registry: &mut ModelRegistry) {
         let disabled = read(&self.disabled_providers);
-        registry.retain_models(|model| !disabled.contains(&model.provider));
+        registry.retain_models(|model| {
+            !crate::onx_defaults::is_excluded_provider(&model.provider) && !disabled.contains(&model.provider)
+        });
+    }
+
+    /// Restrict the CLI catalog to one provider.
+    pub async fn restrict_to_provider(&self, provider: &str) {
+        self.restrict_to_providers(&[provider]).await;
+    }
+
+    pub async fn restrict_to_providers(&self, providers: &[&str]) {
+        let allowed = providers.iter().map(|provider| (*provider).to_string()).collect();
+        {
+            let mut filter = write(&self.provider_filter);
+            if filter.as_ref() == Some(&allowed) {
+                return;
+            }
+            *filter = Some(allowed);
+        }
+        self.rebuild_registry();
+        self.refresh_configured_providers().await;
+    }
+
+    pub(super) fn provider_allowed(&self, provider: &str) -> bool {
+        !crate::onx_defaults::is_excluded_provider(provider)
+            && read(&self.provider_filter).as_ref().is_none_or(|allowed| allowed.contains(provider))
+    }
+
+    pub(super) fn filter_allowed_provider(&self, registry: &mut ModelRegistry) {
+        let allowed = read(&self.provider_filter);
+        registry.retain_providers(|candidate| {
+            !crate::onx_defaults::is_excluded_provider(candidate)
+                && allowed.as_ref().is_none_or(|allowed| allowed.contains(candidate))
+        });
     }
 
     /// Provider ids and display names before global exclusions.
@@ -143,6 +188,7 @@ impl ModelRuntime {
         for model in self.virtual_models() {
             registry.upsert(model);
         }
+        self.filter_allowed_provider(&mut registry);
         let mut providers: Vec<_> = registry
             .providers()
             .into_iter()
@@ -201,6 +247,15 @@ impl ModelRuntime {
         self.registry().available_models().into_iter().cloned().collect()
     }
 
+    pub(crate) fn available_provider_count(&self) -> usize {
+        self.registry()
+            .available_models()
+            .into_iter()
+            .map(|model| model.provider.as_str())
+            .collect::<HashSet<_>>()
+            .len()
+    }
+
     /// Whether auth for `provider` was found at the last refresh (no token refresh, no commands).
     pub fn has_configured_auth(&self, provider: &str) -> bool {
         self.registry().has_api_key(provider)
@@ -209,18 +264,23 @@ impl ModelRuntime {
     /// Check auth now, without refreshing OAuth tokens.
     pub async fn check_auth(&self, provider: &str) -> bool {
         if let Some(auth) = self.provider_auth(provider) {
-            let stored = self.resolver.store().read(provider).await.ok().flatten();
+            let stored = self.resolver.store().read_for_check(provider).await.ok().flatten();
             return auth.check(stored.as_ref()).await;
         }
         if self.virtual_only_providers().contains(provider) {
             return true;
         }
-        matches!(self.resolver.check(provider).await, Ok(Some(_)))
+        self.login_accounts.has_additional(provider) || matches!(self.resolver.check(provider).await, Ok(Some(_)))
     }
 
     /// Whether `provider` uses a stored OAuth credential.
     pub async fn is_using_oauth(&self, provider: &str) -> bool {
-        matches!(self.resolver.store().read(provider).await, Ok(Some(Credential::OAuth(_))))
+        if !self.has_runtime_api_key(provider)
+            && let Some(account) = self.login_accounts.first(provider)
+        {
+            return account.auth_type == pi_ai::auth::AuthType::OAuth;
+        }
+        matches!(self.resolver.store().read_for_check(provider).await, Ok(Some(Credential::OAuth(_))))
     }
 
     /// Recompute which providers have usable auth.
@@ -262,7 +322,8 @@ impl ModelRuntime {
 
     /// The API key a request to `provider` would use now, refreshing OAuth tokens if needed.
     pub async fn api_key_for(&self, provider: &str) -> Option<String> {
-        let resolved = self.resolver.resolve(provider, &Default::default()).await.ok().flatten();
+        let accounts = super::auth::request_accounts(self, provider, None).ok()?;
+        let resolved = self.resolver.resolve_login_account(accounts.first()?, provider, "").await.ok().flatten();
         resolved.and_then(|resolved| resolved.auth.api_key)
     }
 }
@@ -278,5 +339,45 @@ impl ModelCatalog for ModelRuntime {
 
     fn find_model(&self, provider: &str, id: &str) -> Option<Model> {
         self.get_model(provider, id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use pi_ai::auth::InMemoryCredentialStore;
+    use serde_json::json;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn provider_restriction_survives_registry_rebuilds() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("models.json");
+        std::fs::write(
+            &path,
+            json!({"providers":{
+                "opencode":{"models":[{"id":"zen","name":"Zen","api":"openai-completions",
+                    "baseUrl":"https://example.com/zen","contextWindow":1000,"maxTokens":100}]},
+                "opencode-go":{"models":[{"id":"go","name":"Go","api":"openai-completions",
+                    "baseUrl":"https://example.com/go","contextWindow":1000,"maxTokens":100}]}
+            }})
+            .to_string(),
+        )
+        .unwrap();
+        let runtime = ModelRuntime::create(ModelRuntimeOptions {
+            models_path: path,
+            credentials: Arc::new(InMemoryCredentialStore::new(Default::default())),
+            oauth: None,
+            credential_env: Arc::new(|_: &str| None::<String>),
+        })
+        .await;
+        runtime.restrict_to_provider("opencode-go").await;
+        runtime.rebuild_registry();
+        assert!(runtime.all_models().iter().all(|model| model.provider == "opencode-go"));
+        assert!(runtime.get_model("opencode", "zen").is_none());
+        assert!(runtime.get_model("opencode-go", "go").is_some());
+        assert_eq!(runtime.all_providers().into_iter().map(|(id, _)| id).collect::<Vec<_>>(), ["opencode-go"]);
     }
 }

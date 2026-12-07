@@ -1,4 +1,4 @@
-//! Version check against the latest GitHub release of pi-rust, the source `pi update` installs
+//! Version check against the latest GitHub release of Dusk CLI, the source `dusk update` installs
 //! from (upstream `utils/version-check.ts` asks pi.dev, which reports the TypeScript releases).
 //! `PI_OFFLINE` disables every request; `PI_SKIP_VERSION_CHECK` disables only the startup check.
 
@@ -11,7 +11,7 @@ use tokio_util::sync::CancellationToken;
 use super::http::{FetchError, FetchRetryOptions, fetch_with_retry, pi_user_agent};
 use crate::update::GitHubRelease;
 
-pub const LATEST_VERSION_URL: &str = "https://api.github.com/repos/yannelli/pi-rust/releases/latest";
+pub const LATEST_VERSION_URL: &str = "https://api.github.com/repos/yannelli/dusk-cli/releases/latest";
 const DEFAULT_TIMEOUT: Duration = Duration::from_millis(10_000);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -46,7 +46,7 @@ pub struct VersionCheckOptions {
     /// The GitHub "latest release" endpoint; `PI_GITHUB_API_URL` replaces api.github.com.
     pub url: String,
     pub timeout: Duration,
-    /// Retry transient failures twice, as `pi update` does.
+    /// Retry transient failures twice, as `dusk update` does.
     pub retry: bool,
     pub offline: bool,
     pub client: reqwest::Client,
@@ -150,7 +150,7 @@ mod tests {
     use super::*;
     use crate::platform::test_http::{TestReply, TestServer, client};
 
-    const PATH: &str = "/repos/yannelli/pi-rust/releases/latest";
+    const PATH: &str = "/repos/yannelli/dusk-cli/releases/latest";
 
     fn options(server: &TestServer) -> VersionCheckOptions {
         VersionCheckOptions {

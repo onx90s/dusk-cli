@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use pi_tui::component;
+use pi_tui::{Loader, component};
 use tokio::sync::{mpsc, oneshot};
 
 use super::components::{StatusIndicator, StatusKind};
@@ -21,8 +21,8 @@ use crate::interactive_components::tree_selector::{
 };
 use crate::interactive_components::{SessionSelector, TreeData, TreeSelector};
 use crate::resources::trust::{ProjectTrustOption, ProjectTrustPrompt};
-use crate::session::SessionManager;
-use crate::session::branching::missing_session_cwd;
+use crate::session::branching::missing_session_file_cwd;
+use crate::theme::{ThemeColor, theme};
 
 type TrustRequest = (ProjectTrustPrompt, oneshot::Sender<Option<ProjectTrustOption>>);
 
@@ -181,8 +181,10 @@ impl InteractiveMode {
                 manager.uses_default_session_dir(&self.agent_dir),
             )
         };
+        let runtime = self.runtime.clone();
         let agent_dir = self.agent_dir.clone();
         let (weak, render, exit, rename) = (self.weak.clone(), self.weak.clone(), self.weak.clone(), self.weak.clone());
+        let spinner = self.weak.clone();
         self.selector.show(Box::new(move |done| {
             let (select, cancel) = (weak.clone(), weak);
             let (done_select, done_cancel) = (done.clone(), done);
@@ -218,6 +220,32 @@ impl InteractiveMode {
                         mode.session().rename_session_at(&path, &name)
                     })),
                     show_rename_hint: Some(true),
+                    live_spinner: Some(Rc::new(move || {
+                        let tui = spinner.upgrade().map(|mode| mode.tui());
+                        Loader::new(
+                            tui.as_ref(),
+                            Rc::new(|text| theme().fg(ThemeColor::Success, text)),
+                            Rc::new(str::to_owned),
+                            "",
+                            None,
+                        )
+                    })),
+                    live_status: Some(Rc::new(move || {
+                        runtime
+                            .session_summaries()
+                            .into_iter()
+                            .filter_map(|session| {
+                                let label = if session.needs_input {
+                                    "Needs input"
+                                } else if session.busy {
+                                    super::activity::RunActivity::Working.label()
+                                } else {
+                                    return None;
+                                };
+                                Some((session.path?, label.to_owned()))
+                            })
+                            .collect()
+                    })),
                 },
                 current.as_deref(),
             );
@@ -227,13 +255,14 @@ impl InteractiveMode {
 
     /// Switch to `path`, asking to continue here when its working directory is gone.
     fn handle_resume_session(&self, path: PathBuf) {
-        self.clear_status_indicator(None);
         let runtime = self.runtime.clone();
         self.spawn(move |mode| async move {
             let fallback = runtime.cwd();
-            let missing = SessionManager::open_with(&path, None, None)
-                .ok()
-                .and_then(|manager| missing_session_cwd(&manager, &fallback));
+            let file = path.clone();
+            let missing = match tokio::task::spawn_blocking(move || missing_session_file_cwd(&file, &fallback)).await {
+                Ok(missing) => missing,
+                Err(error) => return mode.show_error(&format!("Failed to check session: {error}")),
+            };
             let cwd_override = match missing {
                 None => None,
                 Some(missing) => {
@@ -258,11 +287,12 @@ impl InteractiveMode {
                     }
                 }
             };
-            match super::shutdown::joined(result) {
-                Ok(result) if result.cancelled => {}
-                Ok(_) if resumed_here => mode.show_status("Resumed session in current cwd"),
-                Ok(_) => mode.show_status("Resumed session"),
-                Err(error) => mode.handle_fatal_runtime_error("Failed to resume session", &error),
+            match result {
+                Ok(Ok(result)) if result.cancelled => {}
+                Ok(Ok(_)) if resumed_here => mode.show_status("Resumed session in current cwd"),
+                Ok(Ok(_)) => mode.show_status("Resumed session"),
+                Ok(Err(error)) => mode.show_error(&format!("Failed to resume session: {error:#}")),
+                Err(error) => mode.handle_fatal_runtime_error("Failed to resume session", &error.into()),
             }
         });
     }

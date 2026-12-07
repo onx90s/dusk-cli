@@ -122,7 +122,7 @@ pub fn migrate_to_current_version(entries: &mut [Value]) {
         .iter()
         .find(|entry| entry_type(entry) == Some("session"))
         .and_then(|header| header.get("version"))
-        .and_then(Value::as_f64)
+        .and_then(crate::session::storage::session_version)
         .unwrap_or(1.0);
     if version >= CURRENT_SESSION_VERSION as f64 {
         return;

@@ -141,7 +141,12 @@ fn builtin_catalogs_cover_bundled_radius_custom_radius_and_llama() {
     };
     let catalogs = builtin_catalogs(&builtin, &config);
     let providers: Vec<&str> = catalogs.iter().map(|catalog| catalog.provider_id()).collect();
-    assert_eq!(providers, ["openai", "radius", "work", "llama.cpp"]);
+    let expected: &[&str] = if crate::onx_defaults::ENABLED {
+        &["radius", "work", "llama.cpp"]
+    } else {
+        &["openai", "radius", "work", "llama.cpp"]
+    };
+    assert_eq!(providers, expected);
     let radius = radius_providers_in_models_json(config.models_json.as_deref().unwrap());
     assert_eq!(
         radius,

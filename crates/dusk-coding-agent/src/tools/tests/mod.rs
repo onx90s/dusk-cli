@@ -42,12 +42,13 @@ fn registry_exposes_all_tools() {
         assert_eq!(tool.parameters()["type"], "object");
         assert!(tool_info(name).is_some_and(|info| !info.snippet.is_empty()));
     }
-    assert_eq!(DEFAULT_TOOLS, &["read", "bash", "edit", "write"]);
-    assert_eq!(create_tools(DEFAULT_TOOLS, dir.path()).unwrap().len(), 4);
+    assert_eq!(DEFAULT_TOOLS, &["read", "bash", "edit", "write", "grep", "find", "ls", "web_search", "open_page"]);
+    assert_eq!(create_tools(DEFAULT_TOOLS, dir.path()).unwrap().len(), DEFAULT_TOOLS.len());
     assert!(create_tools(&["read", "nope"], dir.path()).is_err());
     assert!(create_tool("nope", dir.path()).is_none());
     assert!(tool_info("nope").is_none());
-    assert_eq!(tool_info("edit").unwrap().guidelines.len(), 4);
+    assert_eq!(tool_info("edit").unwrap().guidelines.len(), 1);
+    assert_eq!(tool_info("grep").unwrap().guidelines.len(), 1);
 }
 
 #[test]

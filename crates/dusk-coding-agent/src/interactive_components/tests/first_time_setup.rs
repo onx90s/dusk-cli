@@ -14,7 +14,7 @@ use crate::settings::SettingsManager;
 use crate::theme::tests::global_state;
 
 const OFFICIAL: DistributionMetadata<'static> =
-    DistributionMetadata { package_name: "@earendil-works/pi-coding-agent", app_name: "pi", config_dir_name: ".pi" };
+    DistributionMetadata { package_name: "@earendil-works/pi-coding-agent", app_name: "dusk", config_dir_name: ".pi" };
 
 fn env(vars: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
     let map: HashMap<String, String> = vars.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
@@ -144,8 +144,7 @@ fn renders_the_theme_step_first() {
     let (harness, _) = mount();
     let lines = trimmed(&harness);
     assert!(lines[0].starts_with("────"), "{lines:?}");
-    assert_eq!(&lines[2..6], [" ██████", " ██  ██", " ████  ██", " ██    ██"]);
-    assert!(lines.iter().any(|l| l == " Welcome to pi, the minimal coding agent."), "{lines:?}");
+    assert_eq!(lines[2], " Welcome to Dusk CLI, the minimal coding agent.", "{lines:?}");
     assert!(lines.iter().any(|l| l == " Pick a theme."));
     assert!(lines.iter().any(|l| l == " → System (matches your terminal colors)"));
     assert!(lines.iter().any(|l| l == "   Dark"));

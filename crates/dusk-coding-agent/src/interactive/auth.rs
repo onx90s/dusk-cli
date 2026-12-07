@@ -16,9 +16,10 @@ use super::model_refresh::{login_refresh_warning, refresh_after_login};
 use super::selector::SelectorSpec;
 use crate::agent_session::login::{NO_STORED_CREDENTIALS, logout_message};
 use crate::interactive_components::login::{
-    AuthSelectorMode, AuthSelectorProvider, LoginDialog, LoginMethodChoice, LoginMethodMenu, OAuthSelector,
-    RadiusLoginMenu, ambient_auth_dialog, api_key_login_details, format_auth_selector_provider_type,
-    llama_cpp_post_login_guidance, login_action_label, no_login_providers_message, run_dialog_login,
+    AuthSelectorMode, AuthSelectorProvider, LoginAccountAction, LoginAccountSelector, LoginDialog, LoginMethodChoice,
+    LoginMethodMenu, OAuthSelector, RadiusLoginMenu, ambient_auth_dialog, api_key_login_details,
+    format_auth_selector_provider_type, llama_cpp_post_login_guidance, login_action_label, no_login_providers_message,
+    run_dialog_account_login, run_dialog_login,
 };
 use crate::interactive_components::{ExtensionSelector, ExtensionSelectorOptions};
 use crate::llama::LLAMA_PROVIDER_ID;
@@ -27,6 +28,12 @@ use crate::model_resolver::default_model_for;
 const RADIUS_PROVIDER_ID: &str = "radius";
 
 type OnBack = Option<Rc<dyn Fn()>>;
+
+enum LoginTarget {
+    Provider,
+    Additional,
+    Existing(String),
+}
 /// Where an extension that started a login (`auth.login`) learns how it ended.
 type LoginDone = Option<tokio::sync::oneshot::Sender<Result<bool, String>>>;
 
@@ -34,12 +41,34 @@ fn auth_type_order(auth_type: AuthType) -> u8 {
     if auth_type == AuthType::OAuth { 0 } else { 1 }
 }
 
-/// One completion per provider id with its methods (upstream `getLoginProviderCompletionOptions`).
+fn visible_login_provider(provider: &AuthSelectorProvider) -> bool {
+    !crate::onx_defaults::is_excluded_provider(&provider.id)
+        && (!crate::onx_defaults::ENABLED
+            || !matches!(
+                (provider.id.as_str(), provider.auth_type),
+                (crate::onx_defaults::PROVIDER, AuthType::OAuth)
+                    | (crate::onx_defaults::CHATGPT_PROVIDER, AuthType::ApiKey)
+            ))
+}
+
+/// One command argument for the OpenAI key and the ChatGPT subscription in native Dusk.
+fn login_reference(provider: &AuthSelectorProvider) -> &str {
+    if crate::onx_defaults::ENABLED && provider.id == crate::onx_defaults::CHATGPT_PROVIDER {
+        "openai"
+    } else {
+        &provider.id
+    }
+}
+
+/// One completion per login reference, with all visible methods.
 fn login_completion_options(providers: &[AuthSelectorProvider]) -> Vec<(AuthSelectorProvider, Vec<AuthType>)> {
     let mut options: Vec<(AuthSelectorProvider, Vec<AuthType>)> = Vec::new();
-    for provider in providers {
-        match options.iter_mut().find(|(known, _)| known.id == provider.id) {
-            Some((_, types)) => {
+    for provider in providers.iter().filter(|provider| visible_login_provider(provider)) {
+        match options.iter_mut().find(|(known, _)| login_reference(known) == login_reference(provider)) {
+            Some((known, types)) => {
+                if provider.auth_type == AuthType::OAuth {
+                    known.subscription = provider.subscription;
+                }
                 if !types.contains(&provider.auth_type) {
                     types.push(provider.auth_type);
                     types.sort_by_key(|auth_type| auth_type_order(*auth_type));
@@ -61,7 +90,7 @@ impl InteractiveMode {
     pub(super) fn refresh_login_providers(&self) {
         let runtime = self.session().model_runtime().clone();
         self.spawn(move |mode| async move {
-            let task = tokio::spawn(async move { runtime.login_providers(None).await });
+            let task = tokio::task::spawn_blocking(move || runtime.login_catalog(None));
             if let Ok(providers) = task.await {
                 mode.state.borrow_mut().login_providers = providers.iter().map(AuthSelectorProvider::from).collect();
             }
@@ -96,7 +125,8 @@ impl InteractiveMode {
                 let labels = labels.join("/");
                 let description =
                     if provider.name == provider.id { labels } else { format!("{} · {labels}", provider.name) };
-                AutocompleteItem::new(provider.id.clone(), provider.id.clone()).with_description(description)
+                let reference = login_reference(&provider);
+                AutocompleteItem::new(reference, reference).with_description(description)
             })
             .collect();
         (!items.is_empty()).then_some(items)
@@ -112,27 +142,43 @@ impl InteractiveMode {
     pub(super) fn handle_login_command(&self, reference: Option<String>) {
         self.spawn(move |mode| async move {
             let Some(reference) = reference.filter(|reference| !reference.trim().is_empty()) else {
-                return mode.show_login_auth_type_selector(None).await;
+                return mode.show_login_auth_type_selector(None, None).await;
             };
             let wanted = reference.trim().to_lowercase();
             let matches: Vec<AuthSelectorProvider> = mode
                 .login_options(None)
                 .await
                 .into_iter()
-                .filter(|provider| provider.id.to_lowercase() == wanted || provider.name.to_lowercase() == wanted)
+                .filter(visible_login_provider)
+                .filter(|provider| {
+                    provider.id.to_lowercase() == wanted
+                        || provider.name.to_lowercase() == wanted
+                        || login_reference(provider).eq_ignore_ascii_case(&wanted)
+                })
                 .collect();
             if matches.len() == 1 {
                 return mode.show_login_dialog(matches[0].clone(), None);
             }
-            if matches.len() > 1 && matches.iter().all(|provider| provider.id == matches[0].id) {
-                return mode.show_login_auth_type_selector(Some(matches)).await;
+            if matches.len() > 1
+                && matches.iter().all(|provider| login_reference(provider) == login_reference(&matches[0]))
+            {
+                return mode.show_login_auth_type_selector(Some(matches), None).await;
             }
-            mode.show_login_provider_selector(None, Some(reference)).await;
+            if crate::onx_defaults::ENABLED {
+                mode.show_login_auth_type_selector(None, Some(reference)).await;
+            } else {
+                mode.show_login_provider_selector(None, Some(reference)).await;
+            }
         });
     }
 
-    async fn show_login_auth_type_selector(self: &Rc<Self>, providers: Option<Vec<AuthSelectorProvider>>) {
+    async fn show_login_auth_type_selector(
+        self: &Rc<Self>,
+        providers: Option<Vec<AuthSelectorProvider>>,
+        search: Option<String>,
+    ) {
         let radius = match providers {
+            None if crate::onx_defaults::ENABLED => None,
             Some(_) => None,
             None => self.login_options(Some(AuthType::OAuth)).await.into_iter().find(|p| p.id == RADIUS_PROVIDER_ID),
         };
@@ -140,7 +186,10 @@ impl InteractiveMode {
             .as_ref()
             .and_then(|providers| providers.iter().find(|p| p.auth_type == AuthType::OAuth))
             .and_then(|provider| provider.method_name.clone());
-        let menu = LoginMethodMenu::new(providers.as_deref(), radius.as_ref(), oauth_label.as_deref());
+        let oauth_label = oauth_label.as_deref().or_else(|| {
+            (crate::onx_defaults::ENABLED && providers.is_none()).then_some("Sign in with a subscription or account")
+        });
+        let menu = LoginMethodMenu::new(providers.as_deref(), radius.as_ref(), oauth_label);
         if menu.options.is_empty() {
             return self.show_status("No login methods available.");
         }
@@ -160,11 +209,15 @@ impl InteractiveMode {
                 select_done();
                 let Some(mode) = weak.upgrade() else { return };
                 let reopen_providers = providers.clone();
+                let reopen_search = search.clone();
                 let back_weak = mode.weak.clone();
                 let back: Rc<dyn Fn()> = Rc::new(move || {
                     let providers = reopen_providers.clone();
+                    let search = reopen_search.clone();
                     if let Some(mode) = back_weak.upgrade() {
-                        mode.spawn(move |mode| async move { mode.show_login_auth_type_selector(providers).await });
+                        mode.spawn(
+                            move |mode| async move { mode.show_login_auth_type_selector(providers, search).await },
+                        );
                     }
                 });
                 match choices.choice(option) {
@@ -179,9 +232,12 @@ impl InteractiveMode {
                                 mode.show_login_dialog(provider.clone(), Some(back));
                             }
                         }
-                        None => mode.spawn(move |mode| async move {
-                            mode.show_login_provider_selector(Some(auth_type), None).await
-                        }),
+                        None => {
+                            let search = search.clone();
+                            mode.spawn(move |mode| async move {
+                                mode.show_login_provider_selector(Some(auth_type), search).await
+                            });
+                        }
                     },
                 }
             };
@@ -214,7 +270,8 @@ impl InteractiveMode {
     }
 
     async fn show_login_provider_selector(self: &Rc<Self>, auth_type: Option<AuthType>, search: Option<String>) {
-        let providers = self.login_options(auth_type).await;
+        let mut providers = self.login_options(auth_type).await;
+        providers.retain(visible_login_provider);
         if providers.is_empty() {
             return self.show_status(no_login_providers_message(auth_type));
         }
@@ -224,6 +281,7 @@ impl InteractiveMode {
             let (select_weak, cancel_weak) = (weak.clone(), weak);
             let options = providers.clone();
             let reopen_search = search.clone();
+            let cancel_search = search.clone();
             let selector = OAuthSelector::new(
                 AuthSelectorMode::Login,
                 providers,
@@ -248,7 +306,12 @@ impl InteractiveMode {
                     cancel_done();
                     let Some(mode) = cancel_weak.upgrade() else { return };
                     match auth_type {
-                        Some(_) => mode.spawn(|mode| async move { mode.show_login_auth_type_selector(None).await }),
+                        Some(_) => {
+                            let search = cancel_search.clone();
+                            mode.spawn(
+                                move |mode| async move { mode.show_login_auth_type_selector(None, search).await },
+                            );
+                        }
                         None => mode.request_render(),
                     }
                 },
@@ -267,7 +330,7 @@ impl InteractiveMode {
         self.spawn(move |mode| async move {
             let options = mode.login_options(Some(AuthType::OAuth)).await;
             match options.into_iter().find(|option| option.id == provider) {
-                Some(option) => mode.show_login_dialog_then(option, None, Some(done)),
+                Some(option) => mode.show_login_dialog_then(option, None, Some(done), LoginTarget::Provider),
                 None => drop(done.send(Err(format!("{provider} has no OAuth login")))),
             }
         });
@@ -275,10 +338,133 @@ impl InteractiveMode {
 
     /// The login dialog in the editor slot, running the provider's flow until it ends.
     fn show_login_dialog(&self, provider: AuthSelectorProvider, on_back: OnBack) {
-        self.show_login_dialog_then(provider, on_back, None);
+        if crate::onx_defaults::ENABLED
+            && !provider.ambient
+            && !matches!(provider.id.as_str(), LLAMA_PROVIDER_ID | RADIUS_PROVIDER_ID)
+        {
+            self.show_login_accounts(provider, on_back);
+        } else {
+            self.show_login_dialog_then(provider, on_back, None, LoginTarget::Provider);
+        }
     }
 
-    fn show_login_dialog_then(&self, provider: AuthSelectorProvider, on_back: OnBack, done: LoginDone) {
+    fn show_login_accounts(&self, provider: AuthSelectorProvider, on_back: OnBack) {
+        let runtime = self.session().model_runtime().clone();
+        self.spawn(move |mode| async move {
+            let accounts = match runtime.login_account_list(&provider.id, provider.auth_type).await {
+                Ok(accounts) => accounts,
+                Err(error) => {
+                    mode.show_error(&format!("Could not read {} accounts: {error}", provider.name));
+                    if let Some(back) = on_back {
+                        back();
+                    }
+                    return;
+                }
+            };
+            let can_switch = !accounts.is_empty() && !runtime.login_method_selected(&provider.id, provider.auth_type);
+            let (edits, mut changes) = tokio::sync::mpsc::unbounded_channel();
+            let (id, method) = (provider.id.clone(), provider.auth_type);
+            mode.spawn(move |mode| async move {
+                let weak = mode.weak.clone();
+                drop(mode);
+                while let Some(edit) = changes.recv().await {
+                    let result = match &edit {
+                        LoginAccountAction::Move(account, delta) => {
+                            runtime.move_login_account(&id, method, account, *delta).await
+                        }
+                        LoginAccountAction::Delete(account) => runtime.logout(account).await,
+                        LoginAccountAction::UseMethod => runtime.select_login_method(&id, method).await,
+                        _ => continue,
+                    };
+                    if let Some(mode) = weak.upgrade() {
+                        if let Err(error) = result {
+                            let action = match edit {
+                                LoginAccountAction::Delete(_) => "remove account",
+                                _ => "save account priority",
+                            };
+                            mode.show_error(&format!("Could not {action}: {error}"));
+                        } else if matches!(edit, LoginAccountAction::UseMethod) {
+                            mode.show_status("Sign-in method updated.");
+                        } else if matches!(edit, LoginAccountAction::Delete(_)) {
+                            let label = if method == AuthType::ApiKey { "API key" } else { "account" };
+                            mode.show_status(&format!("Removed saved {label}."));
+                        }
+                    }
+                }
+            });
+            let weak = mode.weak.clone();
+            mode.selector.show(Box::new(move |done| {
+                let add_provider = provider.clone();
+                let selector = LoginAccountSelector::new(
+                    &provider.name,
+                    provider.auth_type,
+                    accounts,
+                    can_switch,
+                    move |action| match action {
+                        LoginAccountAction::Move(..) | LoginAccountAction::Delete(..) => {
+                            let _ = edits.send(action);
+                        }
+                        LoginAccountAction::UseMethod => {
+                            let _ = edits.send(action);
+                            done();
+                        }
+                        LoginAccountAction::Back => {
+                            done();
+                            if let Some(back) = &on_back {
+                                back();
+                            }
+                        }
+                        LoginAccountAction::Add => {
+                            done();
+                            let Some(mode) = weak.upgrade() else { return };
+                            let weak = mode.weak.clone();
+                            let (provider, back) = (add_provider.clone(), on_back.clone());
+                            let reopen: Rc<dyn Fn()> = Rc::new(move || {
+                                if let Some(mode) = weak.upgrade() {
+                                    mode.show_login_accounts(provider.clone(), back.clone());
+                                }
+                            });
+                            mode.show_login_dialog_then(
+                                add_provider.clone(),
+                                Some(reopen),
+                                None,
+                                LoginTarget::Additional,
+                            );
+                        }
+                    },
+                );
+                SelectorSpec::new(component(selector))
+            }));
+        });
+    }
+
+    pub(super) fn reconnect_usage_account(
+        &self,
+        provider: String,
+        account: String,
+        method: AuthType,
+        on_back: Rc<dyn Fn()>,
+    ) {
+        let name = crate::usage_cli::provider_name(&provider).to_owned();
+        let provider = AuthSelectorProvider {
+            id: provider,
+            name,
+            auth_type: method,
+            method_name: None,
+            status: None,
+            subscription: None,
+            ambient: false,
+        };
+        self.show_login_dialog_then(provider, Some(on_back), None, LoginTarget::Existing(account));
+    }
+
+    fn show_login_dialog_then(
+        &self,
+        provider: AuthSelectorProvider,
+        on_back: OnBack,
+        done: LoginDone,
+        target: LoginTarget,
+    ) {
         if provider.ambient {
             return self.show_ambient_auth_dialog(&provider, on_back);
         }
@@ -295,10 +481,27 @@ impl InteractiveMode {
         self.set_blocked_status("login", Some((BlockedKind::Auth, format!("Log in to {}", provider.name))));
         let settings = self.settings();
         let device_id: Arc<dyn Fn() -> String + Send + Sync> = Arc::new(move || settings.get_or_create_device_id());
-        let options = LoginOptions { device_id: Some(device_id), agent_name: None };
+        let options = LoginOptions { device_id: Some(device_id), ..LoginOptions::default() };
         let runtime = self.session().model_runtime().clone();
         self.spawn(move |mode| async move {
-            let result = run_dialog_login(&dialog, &runtime, &provider.id, provider.auth_type, &options).await;
+            let had_auth = runtime.has_configured_auth(&provider.id);
+            let return_to_list = !matches!(&target, LoginTarget::Provider);
+            let reconnecting = matches!(&target, LoginTarget::Existing(_));
+            let result = match target {
+                LoginTarget::Additional => {
+                    run_dialog_account_login(&dialog, &runtime, &provider.id, provider.auth_type, &options).await
+                }
+                LoginTarget::Existing(account) => {
+                    let interaction = crate::interactive_components::login::dialog_interaction(&dialog);
+                    let cancel = dialog.borrow().cancel_token();
+                    runtime
+                        .reconnect_login(&provider.id, &account, provider.auth_type, &interaction, &options, cancel)
+                        .await
+                }
+                LoginTarget::Provider => {
+                    run_dialog_login(&dialog, &runtime, &provider.id, provider.auth_type, &options).await
+                }
+            };
             mode.set_blocked_status("login", None);
             close();
             if let Some(done) = done {
@@ -310,7 +513,16 @@ impl InteractiveMode {
             }
             match result {
                 Ok(_) => {
-                    mode.complete_provider_authentication(&provider, previous_model).await;
+                    if reconnecting || (return_to_list && had_auth) {
+                        mode.refresh_login_providers();
+                        mode.update_available_provider_count();
+                        mode.footer.borrow_mut().invalidate();
+                    } else {
+                        mode.complete_provider_authentication(&provider, previous_model).await;
+                    }
+                    if return_to_list && let Some(back) = &on_back {
+                        back();
+                    }
                     if provider.id == RADIUS_PROVIDER_ID && provider.auth_type == AuthType::OAuth {
                         mode.offer_radius_mcp_server(&provider.id, &provider.name);
                     }
@@ -327,6 +539,9 @@ impl InteractiveMode {
                         AuthType::ApiKey => {
                             mode.show_error(&format!("Failed to save API key for {}: {message}", provider.name))
                         }
+                    }
+                    if return_to_list && let Some(back) = &on_back {
+                        back();
                     }
                 }
             }
@@ -393,7 +608,10 @@ impl InteractiveMode {
         let session = self.session();
         let mut selected: Option<Model> = None;
         let mut selection_error = None;
-        if previous.is_none() {
+        let switch_to_openai = provider.auth_type == AuthType::OAuth
+            && matches!(provider.id.as_str(), "openai" | "openai-codex")
+            && previous.as_ref().is_some_and(|model| model.provider != provider.id);
+        if previous.is_none() || switch_to_openai {
             let models: Vec<Model> =
                 session.model_runtime().available_models().into_iter().filter(|m| m.provider == provider.id).collect();
             let default_id = default_model_for(&provider.id);

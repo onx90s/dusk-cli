@@ -69,6 +69,10 @@ struct ReadArgs {
 }
 
 impl ReadTool {
+    pub(crate) fn cwd(&self) -> &std::path::Path {
+        &self.cwd
+    }
+
     pub fn new(cwd: PathBuf) -> Self {
         Self::with_options(cwd, ReadToolOptions::default())
     }

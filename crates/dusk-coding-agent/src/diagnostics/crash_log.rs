@@ -1,6 +1,7 @@
 //! Crash records in `crashes.json` for the next start's notice and `/bug` (upstream
 //! `core/crash-log.ts`), and a panic hook that writes them.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -146,11 +147,39 @@ pub fn panic_message(info: &std::panic::PanicHookInfo<'_>) -> String {
 /// Upstream `crashReportInstructions`: how to send the crash with `/bug`.
 pub fn crash_report_instructions(session_file: Option<&str>) -> String {
     let app = crate::resources::brand::APP_NAME;
+    if cfg!(feature = "onx-native") {
+        return match session_file {
+            Some(_) => format!("Crash details saved locally. Run `{app} -r` to resume the session."),
+            None => "Crash details saved locally.".into(),
+        };
+    }
     let resume = match session_file {
         Some(_) => format!("run `{app} -r` to resume the session, then"),
         None => format!("start {app} and"),
     };
     format!("To report this crash: {resume} run /bug. The report includes the crash details.")
+}
+
+fn is_broken_pipe_panic(info: &std::panic::PanicHookInfo<'_>) -> bool {
+    is_broken_pipe_message(&panic_message(info))
+}
+
+fn is_broken_pipe_message(message: &str) -> bool {
+    (message.contains("failed printing to stdout") || message.contains("failed printing to stderr"))
+        && (message.contains("Broken pipe") || message.contains("pipe is being closed"))
+}
+
+/// Exit quietly when a closed output pipe makes a print macro panic. A reader that closes early
+/// (`dusk ... | head`) is not a crash, and the default hook cannot report it: stderr is the pipe.
+pub fn install_broken_pipe_guard() {
+    let earlier = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if is_broken_pipe_panic(info) {
+            pi_tui::process_terminal::restore_terminal_after_crash();
+            std::process::exit(0);
+        }
+        earlier(info);
+    }));
 }
 
 /// Record panics as `uncaught_exception` crashes in `path` (upstream `uncaughtCrash`), then run
@@ -159,6 +188,11 @@ pub fn crash_report_instructions(session_file: Option<&str>) -> String {
 pub fn install_crash_hook(path: PathBuf, context: CrashContext) {
     let earlier = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        if is_broken_pipe_panic(info) {
+            crate::signals::kill_tracked_detached_children();
+            pi_tui::process_terminal::restore_terminal_after_crash();
+            std::process::exit(0);
+        }
         crate::signals::kill_tracked_detached_children();
         pi_tui::process_terminal::restore_terminal_after_crash();
         let (session_file, cwd) = context.snapshot();
@@ -169,7 +203,7 @@ pub fn install_crash_hook(path: PathBuf, context: CrashContext) {
         let recorded = record_crash(crash, &path).is_some();
         earlier(info);
         if recorded {
-            eprintln!("\n{instructions}");
+            let _ = writeln!(std::io::stderr(), "\n{instructions}");
         }
     }));
 }
@@ -200,12 +234,25 @@ mod tests {
         context.set_cwd(Path::new("/w"));
         let error = anyhow::anyhow!("disk full").context("Failed to resume session");
         let instructions = record_fatal_error(&path, &context, &error).unwrap();
-        assert_eq!(instructions, "To report this crash: start pi and run /bug. The report includes the crash details.");
+        let expected = if cfg!(feature = "onx-native") {
+            "Crash details saved locally."
+        } else {
+            "To report this crash: start dusk and run /bug. The report includes the crash details."
+        };
+        assert_eq!(instructions, expected);
         let record = &read_crash_log(&path)[0];
         assert_eq!((record.kind.as_str(), record.cwd.as_str()), ("fatal_error", "/w"));
         assert_eq!(record.message, "Failed to resume session: disk full");
         context.set_session_file(Some(Path::new("/s.jsonl")));
-        assert!(crash_report_instructions(Some("/s.jsonl")).starts_with("To report this crash: run `pi -r` to resume"));
+        assert!(crash_report_instructions(Some("/s.jsonl")).contains("`dusk -r` to resume"));
+    }
+
+    #[test]
+    fn broken_pipe_panics_are_not_crashes() {
+        assert!(is_broken_pipe_message("failed printing to stderr: Broken pipe (os error 32) at /rustc/stdio.rs:1"));
+        assert!(is_broken_pipe_message("failed printing to stdout: The pipe is being closed. (os error 232)"));
+        assert!(!is_broken_pipe_message("failed printing to stderr: No space left on device (os error 28)"));
+        assert!(!is_broken_pipe_message("boom from a worker at src/lib.rs:1"));
     }
 
     #[test]

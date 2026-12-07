@@ -1,7 +1,9 @@
 //! Session discovery: metadata for the resume picker, listing one project or all projects,
 //! lookup by exact or partial id, rename, and delete.
 
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
@@ -31,7 +33,7 @@ pub struct SessionInfo {
     /// First user message text, or `(no messages)`.
     pub first_message: String,
     /// All user and assistant text, for search.
-    pub all_messages_text: String,
+    pub all_messages_text: Arc<str>,
 }
 
 impl SessionInfo {
@@ -60,18 +62,40 @@ fn millis_of(time: SystemTime) -> i64 {
 
 /// Read one session file's metadata. `None` when the first parsed line is not a header.
 pub fn build_session_info(path: &Path) -> Option<SessionInfo> {
-    let text = std::fs::read(path).ok()?;
-    let file_time = std::fs::metadata(path).and_then(|metadata| metadata.modified()).ok();
-    let mut lines = text
-        .split(|byte| *byte == b'\n')
-        .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
-        .filter_map(|value| match value {
-            Value::Object(object) => Some(object),
-            _ => None,
-        });
+    read_session_info(path, SessionText::Full)
+}
+
+pub(crate) fn build_session_metadata(path: &Path) -> Option<SessionInfo> {
+    read_session_info(path, SessionText::Preview)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SessionText {
+    Preview,
+    Full,
+}
+
+fn read_session_info(path: &Path, session_text: SessionText) -> Option<SessionInfo> {
+    let file = std::fs::File::open(path).ok()?;
+    let file_time = file.metadata().and_then(|metadata| metadata.modified()).ok();
+    let mut reader = BufReader::new(file);
+    let mut line = Vec::new();
+    let mut lines = std::iter::from_fn(move || {
+        loop {
+            line.clear();
+            match reader.read_until(b'\n', &mut line) {
+                Ok(0) | Err(_) => return None,
+                Ok(_) => {
+                    if let Ok(Value::Object(object)) = serde_json::from_slice(&line) {
+                        return Some(object);
+                    }
+                }
+            }
+        }
+    });
     let header = header_from_raw(&lines.next()?)?;
     let (mut message_count, mut first_message, mut name, mut last_activity) = (0, String::new(), None, None::<i64>);
-    let mut all_messages = Vec::new();
+    let mut all_messages = String::new();
     for entry in lines {
         let kind = entry.get("type").and_then(Value::as_str).unwrap_or_default();
         if kind == "session_info" {
@@ -95,14 +119,23 @@ pub fn build_session_info(path: &Path) -> Option<SessionInfo> {
         if let Some(activity) = activity {
             last_activity = Some(last_activity.unwrap_or(0).max(activity));
         }
+        let needs_first = first_message.is_empty() && role == "user";
+        if session_text == SessionText::Preview && !needs_first {
+            continue;
+        }
         let text = message_text(&message["content"]);
         if text.is_empty() {
             continue;
         }
-        if first_message.is_empty() && role == "user" {
+        if needs_first {
             first_message = text.clone();
         }
-        all_messages.push(text);
+        if session_text == SessionText::Full {
+            if !all_messages.is_empty() {
+                all_messages.push(' ');
+            }
+            all_messages.push_str(&text);
+        }
     }
     let created = parse_iso(&header.timestamp);
     let activity = last_activity.filter(|time| *time > 0).or(created).or_else(|| file_time.map(millis_of));
@@ -118,7 +151,7 @@ pub fn build_session_info(path: &Path) -> Option<SessionInfo> {
         changed: UNIX_EPOCH + Duration::from_millis(activity.max(0) as u64),
         message_count,
         first_message: if first_message.is_empty() { "(no messages)".into() } else { first_message },
-        all_messages_text: all_messages.join(" "),
+        all_messages_text: all_messages.into(),
     })
 }
 
@@ -138,9 +171,13 @@ pub fn sort_session_infos(sessions: &mut [SessionInfo]) {
 
 /// Every session file in `dir`, newest activity first.
 pub fn list_sessions(dir: &Path) -> Vec<SessionInfo> {
+    list_sessions_with_text(dir, SessionText::Full)
+}
+
+fn list_sessions_with_text(dir: &Path, text: SessionText) -> Vec<SessionInfo> {
     let mut files = jsonl_files(dir);
     files.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
-    let mut sessions: Vec<SessionInfo> = files.iter().filter_map(|path| build_session_info(path)).collect();
+    let mut sessions: Vec<SessionInfo> = files.iter().filter_map(|path| read_session_info(path, text)).collect();
     sort_session_infos(&mut sessions);
     sessions
 }
@@ -148,17 +185,37 @@ pub fn list_sessions(dir: &Path) -> Vec<SessionInfo> {
 /// Sessions for one project: its default directory under `agent_dir`, or `session_dir`
 /// (filtered by cwd when that is a shared flat directory).
 pub fn list_project_sessions(cwd: &Path, session_dir_override: Option<&Path>, agent_dir: &Path) -> Vec<SessionInfo> {
+    list_project_sessions_with_text(cwd, session_dir_override, agent_dir, SessionText::Full)
+}
+
+pub(crate) fn list_project_sessions_with_text(
+    cwd: &Path,
+    session_dir_override: Option<&Path>,
+    agent_dir: &Path,
+    text: SessionText,
+) -> Vec<SessionInfo> {
     let default_dir = session_dir(agent_dir, cwd);
     let dir = session_dir_override.map(resolve_path).unwrap_or_else(|| default_dir.clone());
     let resolved_cwd = resolve_path(cwd);
     let filter = dir != default_dir;
-    list_sessions(&dir).into_iter().filter(|info| !filter || cwd_matches(&info.cwd, &resolved_cwd)).collect()
+    list_sessions_with_text(&dir, text)
+        .into_iter()
+        .filter(|info| !filter || cwd_matches(&info.cwd, &resolved_cwd))
+        .collect()
 }
 
 /// Sessions of every project under `<agent_dir>/sessions`, or every session in `custom_dir`.
 pub fn list_all_sessions(custom_dir: Option<&Path>, agent_dir: &Path) -> Vec<SessionInfo> {
+    list_all_sessions_with_text(custom_dir, agent_dir, SessionText::Full)
+}
+
+pub(crate) fn list_all_sessions_with_text(
+    custom_dir: Option<&Path>,
+    agent_dir: &Path,
+    text: SessionText,
+) -> Vec<SessionInfo> {
     if let Some(dir) = custom_dir {
-        return list_sessions(&resolve_path(dir));
+        return list_sessions_with_text(&resolve_path(dir), text);
     }
     let root = resolve_path(agent_dir).join("sessions");
     let Ok(read_dir) = std::fs::read_dir(&root) else { return Vec::new() };
@@ -173,7 +230,7 @@ pub fn list_all_sessions(custom_dir: Option<&Path>, agent_dir: &Path) -> Vec<Ses
         })
         .collect();
     files.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.file_name().cmp(&a.0.file_name())));
-    let mut sessions: Vec<SessionInfo> = files.iter().filter_map(|(path, _)| build_session_info(path)).collect();
+    let mut sessions: Vec<SessionInfo> = files.iter().filter_map(|(path, _)| read_session_info(path, text)).collect();
     sort_session_infos(&mut sessions);
     sessions
 }
@@ -220,11 +277,11 @@ pub fn resolve_session_arg(
     if let Some(path) = SessionManager::find_by_id(cwd, arg, session_dir_override, agent_dir) {
         return ResolvedSession::Local(path);
     }
-    let local = list_project_sessions(cwd, session_dir_override, agent_dir);
+    let local = list_project_sessions_with_text(cwd, session_dir_override, agent_dir, SessionText::Preview);
     if let Some(info) = local.into_iter().find(|info| info.id.starts_with(arg)) {
         return ResolvedSession::Local(info.path);
     }
-    let all = list_all_sessions(session_dir_override, agent_dir);
+    let all = list_all_sessions_with_text(session_dir_override, agent_dir, SessionText::Preview);
     let found = all.iter().find(|info| info.id == arg).or_else(|| all.iter().find(|info| info.id.starts_with(arg)));
     match found {
         Some(info) => ResolvedSession::Global { path: info.path.clone(), cwd: info.cwd.clone() },

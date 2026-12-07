@@ -1,4 +1,4 @@
-//! Session files for the `pi sessions` and `pi stats` tests, written straight into a temporary
+//! Session files for the `dusk sessions` and `dusk stats` tests, written straight into a temporary
 //! agent directory, and a runner for the `pi` binary with no keys and no network.
 #![allow(dead_code)]
 
@@ -142,7 +142,7 @@ impl Root {
 
     /// `pi <args>` in `work/`, in UTC, with stdin closed.
     pub fn pi(&self, args: &[&str]) -> Output {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_pi"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_dusk"));
         isolate(&mut command, self.dir.path())
             .args(args)
             .current_dir(self.dir.path().join("work"))

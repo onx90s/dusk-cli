@@ -141,7 +141,10 @@ impl ModelRuntime {
             if !hooks.has_refresh_models() && !hooks.has_modify_models() {
                 continue;
             }
-            let credential = self.resolver().store().read(&provider).await.ok().flatten();
+            let store = self.resolver().store();
+            let credential =
+                if options.allow_network { store.read(&provider).await } else { store.read_for_check(&provider).await };
+            let credential = credential.ok().flatten();
             let mut refreshed = None;
             if hooks.has_refresh_models() {
                 let context = RefreshModelsContext {

@@ -47,6 +47,71 @@ fn shown(component: &mut ToolExecutionComponent) -> String {
 }
 
 #[test]
+fn completed_builtin_tools_keep_the_pi_call_and_result_layout() {
+    let harness = Harness::new(120, 10, |_| pi_tui::Spacer::new(0));
+    let tui = &harness.tui;
+    let mut read = ToolExecutionComponent::new(
+        "read",
+        "read-1",
+        json!({"path":"src/a.rs"}),
+        ToolExecutionOptions::default(),
+        ToolDisplay::Renderer(Rc::new(crate::interactive::renderers::ReadRenderer)),
+        tui,
+        PathBuf::from("."),
+    );
+    read.update_result(
+        ToolResultView { content: vec![pi_ai::ContentBlock::text("a\nb\nc")], ..Default::default() },
+        false,
+    );
+    let text = shown(&mut read);
+    assert!(text.contains("read src/a.rs"), "{text}");
+    assert!(!text.lines().any(|line| line.trim() == "b"), "{text}");
+    read.set_expanded(true);
+    assert!(shown(&mut read).lines().any(|line| line.trim() == "b"));
+
+    let mut bash = ToolExecutionComponent::new(
+        "bash",
+        "bash-1",
+        json!({"command":"npm test"}),
+        ToolExecutionOptions::default(),
+        ToolDisplay::Renderer(Rc::new(crate::interactive::renderers::ShellRenderer { prompt: "$" })),
+        tui,
+        PathBuf::from("."),
+    );
+    bash.mark_execution_started();
+    bash.update_result(
+        ToolResultView { content: vec![pi_ai::ContentBlock::text("loading")], ..Default::default() },
+        true,
+    );
+    assert!(shown(&mut bash).contains("loading"));
+    bash.update_result(
+        ToolResultView {
+            content: vec![pi_ai::ContentBlock::text("first\nsecond\nthird\nfourth\nfifth\nsixth\n128 passed")],
+            ..Default::default()
+        },
+        false,
+    );
+    let text = shown(&mut bash);
+    assert!(text.contains("$ npm test"), "{text}");
+    assert!(text.contains("2 earlier lines") && text.contains("third") && text.contains("128 passed"), "{text}");
+    assert!(!text.contains("loading") && !text.contains("first"), "{text}");
+    bash.set_expanded(true);
+    assert!(shown(&mut bash).contains("first"));
+
+    let mut write = write_component(tui, json!({"path":"src/b.rs","content":"a\nb\n"}), Rc::new(WriteRenderer));
+    write.update_result(
+        ToolResultView {
+            content: vec![pi_ai::ContentBlock::text("Successfully wrote 4 bytes to src/b.rs")],
+            ..Default::default()
+        },
+        false,
+    );
+    let text = shown(&mut write);
+    assert!(text.contains("write src/b.rs"), "{text}");
+    assert!(text.lines().any(|line| line.trim() == "b"), "{text}");
+}
+
+#[test]
 fn renders_streamed_partial_arguments_once_per_frame_with_the_latest_arguments() {
     let harness = Harness::new(120, 10, |_| pi_tui::Spacer::new(0));
     let tui = &harness.tui;

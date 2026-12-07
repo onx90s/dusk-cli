@@ -11,10 +11,11 @@ use pi_ai::ThinkingLevel;
 use pi_ai::auth::{CredentialStore, OAuthLookup};
 use pi_ai::env::EnvLookup;
 
+use crate::agent_session::runtime::SessionStartReason;
 use crate::agent_session::{
-    AgentSessionRuntime, CreateAgentSessionOptions, CreateServicesOptions, McpSessionOptions, NoTools, ResourceOptions,
-    RuntimeDiagnostic, RuntimeFactory, RuntimeParts, RuntimeTarget, TrustPromptFn, create_agent_session,
-    create_agent_session_services, lock,
+    AgentSessionRuntime, CreateAgentSessionOptions, CreateServicesOptions, McpSessionOptions, ModelRuntime, NoTools,
+    ResourceOptions, RuntimeDiagnostic, RuntimeFactory, RuntimeParts, RuntimeTarget, TrustPromptFn,
+    create_agent_session, create_agent_session_services, lock,
 };
 use crate::cli::Args;
 use crate::config::home_dir;
@@ -44,6 +45,8 @@ pub struct AppOptions {
     pub provider: Option<String>,
     /// `--model` pattern, optionally with a `:<thinking>` suffix.
     pub model: Option<String>,
+    /// Restrict the model catalog to the ONX profile's OpenCode Go provider.
+    pub restrict_to_opencode_go: bool,
     /// `--api-key`: a runtime key for the selected model's provider, never written to disk.
     pub api_key: Option<String>,
     pub thinking: Option<ThinkingLevel>,
@@ -133,6 +136,7 @@ impl AppOptions {
         };
         Self {
             agent_dir: agent_dir.to_path_buf(),
+            restrict_to_opencode_go: false,
             provider: args.provider.clone(),
             model: args.model.clone(),
             api_key: args.api_key.clone(),
@@ -215,10 +219,17 @@ impl TrustCache {
     }
 }
 
+/// Resolve project trust before a headless run chooses where to open its session.
+pub async fn startup_trust_without_ui(options: &AppOptions, cwd: &Path) -> (bool, Vec<RuntimeDiagnostic>) {
+    let trust = TrustCache { store: ProjectTrustStore::new(&options.agent_dir), decided: Mutex::default() };
+    trust.project_trusted(options, cwd, &options.agent_dir, None, None).await
+}
+
 async fn create_runtime_parts(
     options: &AppOptions,
     trust: &TrustCache,
     target: RuntimeTarget,
+    model_runtime: Option<Arc<ModelRuntime>>,
 ) -> anyhow::Result<RuntimeParts> {
     let (project_trusted, trust_diagnostics) = trust
         .project_trusted(
@@ -236,13 +247,17 @@ async fn create_runtime_parts(
         agent_dir: target.agent_dir.clone(),
         settings: options.settings.clone(),
         project_trusted: Some(project_trusted),
-        model_runtime: None,
+        model_runtime,
         credentials: options.credentials.clone(),
         oauth: options.oauth.clone(),
         credential_env: options.credential_env.clone(),
         resources,
     })
     .await;
+    #[cfg(feature = "onx-native")]
+    if options.restrict_to_opencode_go {
+        services.model_runtime.restrict_to_providers(crate::onx_defaults::PROVIDERS).await;
+    }
     let mut diagnostics: Vec<RuntimeDiagnostic> = trust_diagnostics;
     diagnostics.extend(services.diagnostics.iter().cloned());
     // Extensions load before the model is chosen, so `--model` can name a provider they register.
@@ -260,13 +275,15 @@ async fn create_runtime_parts(
     }
     // Virtual models start offline refreshes too; `--model` resolves after they finish.
     services.model_runtime.wait_for_offline_refreshes().await;
+    // On `/new`, follow the user's latest persisted model rather than re-applying startup `--provider`/`--model`.
+    let apply_cli_model = target.reason != SessionStartReason::New;
     let inputs = setup::CliInputs {
-        provider: options.provider.as_deref(),
-        model: options.model.as_deref(),
+        provider: apply_cli_model.then_some(options.provider.as_deref()).flatten(),
+        model: apply_cli_model.then_some(options.model.as_deref()).flatten(),
         thinking: options.thinking,
         models: options.models.as_deref(),
         inline_api_key: options.api_key.is_some(),
-        has_existing_session: !target.session_manager.build_session_context().messages.is_empty(),
+        has_existing_session: target.session_manager.has_context_messages(),
     };
     let choice = setup::choose_cli_model(&inputs, &services.settings, services.model_runtime.as_ref());
     diagnostics.extend(choice.warnings.iter().map(RuntimeDiagnostic::warning));
@@ -298,6 +315,9 @@ async fn create_runtime_parts(
 
 /// Flags the extensions of `cwd` register, for `--help`.
 pub async fn extension_help_flags(options: &AppOptions, cwd: &Path) -> Vec<crate::cli::HelpFlag> {
+    if cfg!(feature = "onx-native") && options.inline_extensions.is_empty() {
+        return Vec::new();
+    }
     let trust = TrustCache { store: ProjectTrustStore::new(&options.agent_dir), decided: Mutex::default() };
     let (project_trusted, _) = trust.project_trusted(options, cwd, &options.agent_dir, None, None).await;
     let services = create_agent_session_services(CreateServicesOptions {
@@ -342,7 +362,7 @@ pub async fn extension_trust_decision(
     extensions::trust_decision(options, cwd, &options.agent_dir).await
 }
 
-/// `PackageCommandOptions.trust_extensions`: `pi install` and `pi config` ask the extensions'
+/// `PackageCommandOptions.trust_extensions`: `dusk install` and `dusk config` ask the extensions'
 /// `project_trust` handlers before the saved decision.
 pub fn package_trust_extensions(agent_dir: PathBuf) -> crate::packages::TrustExtensionsFn {
     let options = AppOptions { agent_dir, ..AppOptions::default() };
@@ -362,9 +382,19 @@ pub fn runtime_factory(options: AppOptions) -> RuntimeFactory {
     let trust =
         Arc::new(TrustCache { store: ProjectTrustStore::new(&options.agent_dir), decided: Mutex::new(decided) });
     let options = Arc::new(options);
+    // Model catalogs and credentials are agent-wide; only cwd-bound resources need a new loader.
+    let model_runtime = Arc::new(tokio::sync::Mutex::new(None::<Arc<ModelRuntime>>));
     Arc::new(move |target: RuntimeTarget| {
-        let (options, trust) = (options.clone(), trust.clone());
-        async move { create_runtime_parts(&options, &trust, target).await }.boxed()
+        let (options, trust, model_runtime) = (options.clone(), trust.clone(), model_runtime.clone());
+        async move {
+            let mut catalog = model_runtime.lock().await;
+            let parts = create_runtime_parts(&options, &trust, target, catalog.clone()).await?;
+            if catalog.is_none() {
+                *catalog = Some(parts.session.model_runtime().clone());
+            }
+            Ok(parts)
+        }
+        .boxed()
     })
 }
 

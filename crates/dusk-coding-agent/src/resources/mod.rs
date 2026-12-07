@@ -28,17 +28,21 @@ pub use loader::{
     ExtensionEntry, ExtensionResourcePaths, LoadedResources, ResourceLoader, ResourceLoaderOptions, ThemeFile,
 };
 pub use prompts::{PromptTemplate, expand_prompt_template, parse_command_args, substitute_args};
-pub use skills::{ParsedSkillBlock, Skill, expand_skill_command, format_skills_for_prompt, parse_skill_block};
+pub use skills::{
+    ParsedSkillBlock, PromptSegment, SKILL_MENTION_PREFIX, Skill, expand_skill_command, expand_skill_mentions,
+    format_skills_for_prompt, parse_skill_block, split_skill_blocks,
+};
 pub use source_info::{PathMetadata, ResolvedPaths, ResolvedResource, SourceInfo, SourceOrigin, SourceScope};
 pub use trust::{
     DefaultProjectTrust, ProjectTrustOption, ProjectTrustRequest, ProjectTrustResolution, ProjectTrustStore,
     has_trust_requiring_project_resources,
 };
 
-/// Expand user input the way upstream does before it reaches the agent: `/skill:name args`,
-/// then `/template args`. On an error, report it and send the original text.
+/// Expand user input the way upstream does before it reaches the agent: `@skill:name` mentions,
+/// `/skill:name args`, then `/template args`. On an error, report it and send the original text.
 pub fn expand_user_input(text: &str, skills: &[Skill], templates: &[PromptTemplate]) -> anyhow::Result<String> {
-    Ok(expand_prompt_template(&expand_skill_command(text, skills)?, templates))
+    let text = expand_skill_mentions(text, skills)?;
+    Ok(expand_prompt_template(&expand_skill_command(&text, skills)?, templates))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

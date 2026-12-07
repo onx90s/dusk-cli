@@ -103,7 +103,7 @@ impl BuiltinReplacement {
     pub fn warning(&self, builtin: &str) -> String {
         format!(
             "Extension {} registers {} `{}`, so built-in extension `{builtin}` was not loaded. To use `{builtin}`, run \
-             `pi config` and make sure it is enabled under Built-in extensions, then disable or remove the existing \
+             `dusk config` and make sure it is enabled under Built-in extensions, then disable or remove the existing \
              extension. We recommend only having one or the other loaded at a time.",
             self.extension_path, self.kind, self.registered
         )

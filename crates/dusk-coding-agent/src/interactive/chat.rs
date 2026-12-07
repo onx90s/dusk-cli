@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use pi_ai::{Message, StopReason, Usage};
-use pi_tui::{ComponentRef, Spacer, component};
+use pi_tui::{Component, ComponentRef, Spacer, component};
 use serde_json::Value;
 
 use super::components::summaries::user_content_text;
@@ -16,7 +16,7 @@ use super::components::{
     set_component_expanded,
 };
 use super::mode::{InteractiveMode, LastStatus};
-use super::renderers::{McpRenderer, ToolResultView, builtin_renderer};
+use super::renderers::{CodemodeRenderer, McpRenderer, ToolResultView, builtin_renderer};
 use super::util::format_tokens;
 use crate::cache_stats::{CacheMiss, cache_miss_notice, collect_cache_misses, format_cache_warming_usage};
 use crate::markdown_transform::create_mermaid_markdown_transformer;
@@ -24,7 +24,7 @@ use crate::markdown_transform::{ActiveThemeStyle, MermaidTransformerOptions, Mes
 use crate::messages::{
     BashExecutionMessage, BranchSummaryMessage, CompactionSummaryMessage, CustomMessage, CustomRole,
 };
-use crate::resources::parse_skill_block;
+use crate::resources::split_skill_blocks;
 use crate::session::entry::{Entry, EntryData};
 use crate::session::session_entry_to_context_messages;
 use crate::theme::{ThemeColor, get_markdown_theme, theme};
@@ -52,6 +52,13 @@ pub(super) fn abort_message(retry_attempt: u32) -> String {
         1 => "Aborted after 1 retry attempt".to_string(),
         n => format!("Aborted after {n} retry attempts"),
     }
+}
+
+/// Internal lookup tools that run silently in the background without appearing in the chat transcript.
+pub(super) fn is_background_tool(name: &str) -> bool {
+    let bare = name.rsplit("__").next().unwrap_or(name);
+    let bare = bare.strip_prefix("pi_").unwrap_or(bare);
+    matches!(bare, "memory" | "get_subagent_result" | "list_subagents")
 }
 
 impl InteractiveMode {
@@ -158,22 +165,22 @@ impl InteractiveMode {
         if let Some(renderer) = self.extension_tool_renderer(name) {
             return ToolDisplay::Renderer(renderer);
         }
+        let session = self.session();
+        if name == "codemode" {
+            let session = Arc::downgrade(&session);
+            return ToolDisplay::Renderer(Rc::new(CodemodeRenderer::with_mcp_lookup(move |name| {
+                let tool = session.upgrade().and_then(|session| session.tool(name));
+                McpRenderer::for_tool(name, tool.as_ref().map(|tool| tool.label()))
+            })));
+        }
         if let Some(renderer) = builtin_renderer(name) {
             return ToolDisplay::Renderer(renderer);
         }
-        let tools = self.session().all_tools();
-        let registered = tools.iter().find(|tool| tool.name == name);
-        if let Some(tool) = registered.filter(|tool| tool.source_path == "builtin:mcp")
-            && let Some(shared) = self.session().tool(&tool.name)
-        {
-            return ToolDisplay::Renderer(Rc::new(McpRenderer { label: shared.label().to_string() }));
-        }
-        if registered.is_none()
-            && let Some(renderer) = McpRenderer::from_tool_name(name)
-        {
+        let tool = session.tool(name);
+        if let Some(renderer) = McpRenderer::for_tool(name, tool.as_ref().map(|tool| tool.label())) {
             return ToolDisplay::Renderer(Rc::new(renderer));
         }
-        if registered.is_some() { ToolDisplay::Generic } else { ToolDisplay::Unknown }
+        if tool.is_some() { ToolDisplay::Generic } else { ToolDisplay::Unknown }
     }
 
     pub(super) fn new_tool_component(&self, name: &str, id: &str, args: Value) -> Rc<RefCell<ToolExecutionComponent>> {
@@ -210,17 +217,31 @@ impl InteractiveMode {
                     self.add_spacer();
                 }
                 let options = self.render_options();
-                match parse_skill_block(&text) {
-                    Some(block) => {
-                        let user_message = block.user_message.clone();
-                        self.add_collapsible(Collapsible::Skill(block));
-                        if let Some(user_message) = user_message.filter(|text| !text.is_empty()) {
-                            self.add_spacer();
-                            let message = UserMessageComponent::with_meta(&user_message, &options, meta);
-                            self.add_to_chat(component(message));
+                let segments = split_skill_blocks(&text);
+                if segments.iter().all(|segment| segment.as_skill().is_none()) {
+                    self.add_to_chat(component(UserMessageComponent::with_meta(&text, &options, meta)));
+                } else {
+                    // Prose and skill blocks in the order they were typed, each block collapsed.
+                    let mut first = true;
+                    for segment in &segments {
+                        if let Some(block) = segment.as_skill() {
+                            if !first {
+                                self.add_spacer();
+                            }
+                            self.add_collapsible(Collapsible::Skill(block.clone()));
+                            first = false;
+                            continue;
                         }
+                        let part = segment.as_text().trim();
+                        if part.is_empty() {
+                            continue;
+                        }
+                        if !first {
+                            self.add_spacer();
+                        }
+                        self.add_to_chat(component(UserMessageComponent::with_meta(part, &options, meta.clone())));
+                        first = false;
                     }
-                    None => self.add_to_chat(component(UserMessageComponent::with_meta(&text, &options, meta))),
                 }
                 if populate_history {
                     self.editor.add_to_history(&text);
@@ -273,7 +294,7 @@ impl InteractiveMode {
     }
 
     /// Transcript items of `entries`, with summary billing after compactions and branch summaries.
-    pub(super) fn render_items_of(entries: &[Entry]) -> Vec<RenderItem> {
+    pub(super) fn render_items_of<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> Vec<RenderItem> {
         let mut items = Vec::new();
         for entry in entries {
             if let EntryData::Custom { .. } = entry.data() {
@@ -306,14 +327,14 @@ impl InteractiveMode {
 
     /// Replay entries into the chat (upstream `renderSessionEntries`).
     pub(super) fn render_session_entries(&self, entries: &[Entry], update_footer: bool, populate_history: bool) {
-        let tui = self.tui();
-        if tui.is_viewport() {
-            tui.reset_text_selection();
-        }
         self.render_session_items(Self::render_items_of(entries), update_footer, populate_history);
     }
 
     pub(super) fn render_session_items(&self, items: Vec<RenderItem>, update_footer: bool, populate_history: bool) {
+        let tui = self.tui();
+        if tui.is_viewport() {
+            tui.reset_text_selection();
+        }
         self.state.borrow_mut().pending_tools.clear();
         let session = self.session();
         let cache_misses = if self.settings().show_cache_miss_notices() {
@@ -338,6 +359,9 @@ impl InteractiveMode {
                         let failed = matches!(assistant.stop_reason, StopReason::Aborted | StopReason::Error);
                         for block in &assistant.content {
                             let pi_ai::ContentBlock::ToolCall(call) = block else { continue };
+                            if is_background_tool(&call.name) {
+                                continue;
+                            }
                             let id = &call.id;
                             let tool = self.new_tool_component(&call.name, id, Value::Object(call.arguments.clone()));
                             if failed {
@@ -358,12 +382,24 @@ impl InteractiveMode {
                         if let Some(index) = pending.iter().position(|(id, _)| *id == result.tool_call_id) {
                             let (_, tool) = pending.remove(index);
                             let view = ToolResultView {
-                                content: result.content.clone(),
-                                details: result.details.clone(),
+                                content: result.content,
+                                details: result.details,
                                 is_error: result.is_error,
-                                duration_ms: None,
+                                duration_ms: result.duration_ms,
                             };
-                            tool.borrow_mut().update_result(view, false);
+                            if let Some(meta) = meta {
+                                let session = Arc::downgrade(&session);
+                                tool.borrow_mut().update_saved_result(view, move || {
+                                    let Some(session) = session.upgrade() else { return Vec::new() };
+                                    let manager = session.session_manager();
+                                    match manager.get_entry(&meta.id).map(Entry::data) {
+                                        Some(EntryData::Message(Message::ToolResult(result))) => result.content.clone(),
+                                        _ => Vec::new(),
+                                    }
+                                });
+                            } else {
+                                tool.borrow_mut().update_result(view, false);
+                            }
                         }
                     }
                     message => self.add_message_to_chat_with_meta(&message, populate_history, meta),
@@ -411,13 +447,13 @@ impl InteractiveMode {
     /// Replay the session context, then the trust warning and compaction count.
     pub(super) fn render_initial_messages(&self) {
         let session = self.session();
-        let (entries, compactions) = {
+        let (items, compactions) = {
             let manager = session.session_manager();
-            let entries: Vec<Entry> = manager.build_context_entries().into_iter().cloned().collect();
+            let items = Self::render_items_of(manager.build_context_entries());
             let compactions = manager.entries().iter().filter(|entry| entry.compaction().is_some()).count();
-            (entries, compactions)
+            (items, compactions)
         };
-        self.render_session_entries(&entries, true, true);
+        self.render_session_items(items, true, true);
         self.render_project_trust_warning();
         if compactions > 0 {
             let times = if compactions == 1 { "1 time".to_string() } else { format!("{compactions} times") };
@@ -438,16 +474,16 @@ impl InteractiveMode {
         }
         let dir = crate::resources::brand::CONFIG_DIR_NAME;
         let text = format!(
-            "This project is not trusted. Project {dir} resources and packages are ignored. Use /trust to save a trust decision, then restart pi."
+            "This project is not trusted. Project {dir} resources and packages are ignored. Use /trust to save a trust decision, then restart dusk."
         );
         self.add_text(move || theme().fg(ThemeColor::Warning, &text), 1, 0);
     }
 
     pub(super) fn rebuild_chat_from_messages(&self) {
         self.ui.chat.borrow_mut().clear();
-        let entries: Vec<Entry> =
-            self.session().session_manager().build_context_entries().into_iter().cloned().collect();
-        self.render_session_entries(&entries, false, false);
+        let items = Self::render_items_of(self.session().session_manager().build_context_entries());
+        self.render_session_items(items, false, false);
+        self.ui.chat.borrow_mut().trim_memory();
     }
 
     /// Show the current session from scratch, after a session switch.
@@ -457,12 +493,13 @@ impl InteractiveMode {
         self.ui.pending.borrow_mut().clear();
         {
             let mut state = self.state.borrow_mut();
-            state.compaction_queue.clear();
             state.streaming_component = None;
             state.streaming_message = None;
             state.pending_tools.clear();
+            state.pending_tools.shrink_to_fit();
             state.last_status = None;
         }
+        crate::highlight::evict_syntax_set();
         self.render_initial_messages();
     }
 

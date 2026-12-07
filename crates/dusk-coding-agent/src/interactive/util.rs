@@ -95,7 +95,7 @@ pub fn quote_if_needed(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
-/// `pi --session <id>` (with `--session-dir` when not the default) to continue this session, or
+/// `dusk --session <id>` (with `--session-dir` when not the default) to continue this session, or
 /// `None` without a terminal or a saved session file (upstream `formatResumeCommand`).
 pub fn resume_command(session: &crate::agent_session::AgentSession, agent_dir: &Path) -> Option<String> {
     use std::io::IsTerminal;

@@ -46,6 +46,34 @@ async fn branch_before(session: Arc<AgentSession>, prompt: BranchPrompt) -> anyh
 }
 
 impl InteractiveMode {
+    pub(super) fn last_run_hit_quota(&self) -> bool {
+        self.session().with_state(|state| {
+            state
+                .messages
+                .iter()
+                .rev()
+                .find_map(|message| match message {
+                    pi_ai::Message::Assistant(message) => Some(message),
+                    _ => None,
+                })
+                .is_some_and(|message| {
+                    message.stop_reason == pi_ai::StopReason::Error
+                        && message.error_message.as_deref().is_some_and(pi_ai::retry::is_account_quota_error)
+                })
+        })
+    }
+
+    /// Continue on the current branch so completed tool calls and their results stay in context.
+    pub(super) fn continue_after_quota(&self) {
+        if !self.session().is_idle() {
+            return self.show_error("Wait for the current run to settle before /continue.");
+        }
+        if !self.last_run_hit_quota() {
+            return self.show_status("The current branch did not stop on an account quota error.");
+        }
+        self.queue_prompt("Continue the interrupted task from the latest successful work in this session. Inspect the prior tool results before taking action. Do not redo changes already made; verify current state first if the outcome of an operation is uncertain.".into(), Vec::new());
+    }
+
     /// `/retry`: refused while the agent works and before the first prompt.
     pub(super) fn handle_retry_command(&self) {
         let session = self.session();

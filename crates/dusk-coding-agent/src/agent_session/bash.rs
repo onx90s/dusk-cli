@@ -292,7 +292,17 @@ impl AgentSession {
         id: Option<&str>,
         on_chunk: &mut (dyn FnMut(&str) + Send),
     ) -> anyhow::Result<BashResult> {
-        let cancel = CancellationToken::new();
+        self.execute_bash_with_cancel(command, exclude_from_context, id, on_chunk, CancellationToken::new()).await
+    }
+
+    pub(crate) async fn execute_bash_with_cancel(
+        &self,
+        command: &str,
+        exclude_from_context: bool,
+        id: Option<&str>,
+        on_chunk: &mut (dyn FnMut(&str) + Send),
+        cancel: CancellationToken,
+    ) -> anyhow::Result<BashResult> {
         let key = {
             let mut state = lock(&self.state);
             state.next_bash += 1;

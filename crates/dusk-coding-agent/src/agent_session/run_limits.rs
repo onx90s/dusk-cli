@@ -1,4 +1,4 @@
-//! Run limits (pi-rust extension): `--max-turns` stops a run after that many assistant
+//! Run limits (Dusk CLI extension): `--max-turns` stops a run after that many assistant
 //! responses, and `--max-cost` once the session's total cost, as the footer sums it, reaches
 //! the limit. A stop aborts the run the way Esc does, after the last turn's tool results.
 
@@ -120,8 +120,17 @@ impl AgentSession {
         lock(&self.run_limits.progress).turns = 0;
     }
 
-    fn session_cost(&self) -> f64 {
+    pub(in crate::agent_session) fn recorded_session_cost(&self) -> f64 {
         usage_totals(self.session_manager().entries()).cost
+    }
+
+    fn session_cost(&self) -> f64 {
+        #[cfg(feature = "onx-native")]
+        {
+            self.subagents.session_cost(self)
+        }
+        #[cfg(not(feature = "onx-native"))]
+        self.recorded_session_cost()
     }
 
     fn record_limit_stop(&self, kind: RunLimitKind, turns: u32) {

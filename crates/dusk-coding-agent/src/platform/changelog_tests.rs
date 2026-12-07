@@ -105,15 +105,15 @@ fn canonicalizes_old_repository_urls_without_changing_external_links() {
 }
 
 #[test]
-fn pi_rust_links_resolve_from_the_repository_root() {
-    let markdown = "![logo](assets/) [up](../x.md) [commit](https://github.com/yannelli/pi-rust/blob/main/src/lib.rs)";
+fn dusk_cli_links_resolve_from_the_repository_root() {
+    let markdown = "![logo](assets/) [up](../x.md) [commit](https://github.com/yannelli/dusk-cli/blob/main/src/lib.rs)";
     assert_eq!(
         normalize_changelog_links(markdown, "v0.2.0"),
-        "![logo](https://github.com/yannelli/pi-rust/tree/v0.2.0/assets/) [up](../x.md) \
-         [commit](https://github.com/yannelli/pi-rust/blob/v0.2.0/src/lib.rs)"
+        "![logo](https://github.com/yannelli/dusk-cli/tree/v0.2.0/assets/) [up](../x.md) \
+         [commit](https://github.com/yannelli/dusk-cli/blob/v0.2.0/src/lib.rs)"
     );
     assert_eq!(
         normalize_changelog_links("[Docs](docs/caf\u{e9}.md?plain=1)", "0.2.0"),
-        "[Docs](https://github.com/yannelli/pi-rust/blob/v0.2.0/docs/caf%C3%A9.md?plain=1)"
+        "[Docs](https://github.com/yannelli/dusk-cli/blob/v0.2.0/docs/caf%C3%A9.md?plain=1)"
     );
 }

@@ -1,6 +1,6 @@
 # ACP mode
 
-`pi --mode acp` runs pi as an [Agent Client Protocol](https://agentclientprotocol.com) (ACP) server over stdio. Editors such as Zed can then use pi as an external agent. Upstream pi needs the separate pi-acp adapter for this.
+`dusk --mode acp` runs pi as an [Agent Client Protocol](https://agentclientprotocol.com) (ACP) server over stdio. Editors such as Zed can then use pi as an external agent. Upstream pi needs the separate pi-acp adapter for this.
 
 ## Zed
 
@@ -42,7 +42,7 @@ Each editor session runs a pi session in its project directory. pi saves it in `
 These features of the editor work:
 
 - The model and thinking selectors.
-- The **Fast mode** selector (pi-rust extension, choices **Fast off** and **Fast on**). It shows only for models that have a fast mode. See [Fast mode](providers.md#fast-mode-pi-rust-extension).
+- The **Fast mode** selector (Dusk CLI extension, choices **Fast off** and **Fast on**). It shows only for models that have a fast mode. See [Fast mode](providers.md#fast-mode-dusk-cli-extension).
 - Tool call diffs and terminals. See [Bash calls](#bash-calls).
 - Context usage.
 - Slash commands:
@@ -52,8 +52,8 @@ These features of the editor work:
   - `/steering` and `/follow-up`
   - `/changelog`
 
-  pi sends the list after the extensions are bound, so it has the skills and prompt templates that extensions add. Skills kept out of the system prompt, such as deferred or user-only skills, are in the list too.
-- The pi-rust commands `/usage`, `/context`, `/extensions`, `/fast`, and `/reload`. They run in pi without a model call and answer with an agent message. [RPC mode](rpc.md#built-in-commands) describes each one. After `/reload` or an extension change, pi sends `available_commands_update` again.
+  dusk sends the list after the extensions are bound, so it has the skills and prompt templates that extensions add. Skills kept out of the system prompt, such as deferred or user-only skills, are in the list too.
+- The Dusk CLI commands `/usage`, `/context`, `/extensions`, `/fast`, and `/reload`. They run in pi without a model call and answer with an agent message. [RPC mode](rpc.md#built-in-commands) describes each one. After `/reload` or an extension change, pi sends `available_commands_update` again.
 - `/mcp` while MCP runs for the session. Its notices are agent messages with `_meta.piAcp.notify`.
 
 The text and thought chunks of each assistant message share one `messageId`. The notices of pi are agent messages with a `messageId` of their own, so clients show them apart from the model's reply. Examples are `Retrying (attempt n/max, waiting s)...`, the compaction notices, the queue notices, and the startup information.

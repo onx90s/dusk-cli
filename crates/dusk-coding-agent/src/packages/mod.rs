@@ -157,7 +157,7 @@ impl PackageInstallFailure {
     }
 }
 
-/// A `packages` entry of user or project settings, for `pi list`.
+/// A `packages` entry of user or project settings, for `dusk list`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConfiguredPackage {
     pub source: String,

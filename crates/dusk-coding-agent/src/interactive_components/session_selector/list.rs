@@ -1,6 +1,7 @@
 //! The session list: search input, threaded or flat rows, and the list key bindings.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -8,8 +9,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use pi_tui::components::Input;
 use pi_tui::list_overflow::{ListOverflowState, ListRow};
 use pi_tui::utils::{truncate_to_width, truncate_to_width_with, visible_width};
-use pi_tui::{Component, get_keybindings};
+use pi_tui::{Component, Loader, get_keybindings};
 
+use super::LiveStatus;
 use super::search::{NameFilter, SortMode, ThreadedSession, filter_and_sort_sessions, threaded_sessions};
 use crate::interactive_components::key_text;
 use crate::session::SessionInfo;
@@ -69,6 +71,9 @@ pub struct SessionList {
     all_sessions: Vec<SessionInfo>,
     filtered: Vec<ThreadedSession>,
     selected_index: usize,
+    /// The session the user last had under the cursor, so a filter change keeps its place instead of
+    /// jumping to the first row (deleting a search character used to scroll the list back to the top).
+    last_selected_path: Option<PathBuf>,
     selection_touched: bool,
     search_input: Input,
     submitted: Rc<Cell<bool>>,
@@ -78,6 +83,7 @@ pub struct SessionList {
     show_path: bool,
     confirming_delete_path: Option<PathBuf>,
     current_session_canonical_path: Option<PathBuf>,
+    current_path_cache: RefCell<HashMap<PathBuf, bool>>,
     max_visible: usize,
     overflow: ListOverflowState,
     pub on_select: Option<Box<dyn FnMut(PathBuf)>>,
@@ -91,6 +97,9 @@ pub struct SessionList {
     pub on_delete_session: Option<Box<dyn FnMut(PathBuf)>>,
     pub on_rename_session: Option<Box<dyn FnMut(PathBuf)>>,
     pub on_error: Option<Box<dyn FnMut(String)>>,
+    pub(super) live_status: Option<LiveStatus>,
+    pub(super) live_spinner_factory: Option<Rc<dyn Fn() -> Loader>>,
+    live_spinner: Option<Loader>,
 }
 
 impl SessionList {
@@ -109,6 +118,7 @@ impl SessionList {
             all_sessions: sessions,
             filtered: Vec::new(),
             selected_index: 0,
+            last_selected_path: None,
             selection_touched: false,
             search_input,
             submitted,
@@ -118,6 +128,7 @@ impl SessionList {
             show_path: false,
             confirming_delete_path: None,
             current_session_canonical_path: current_session_file_path.map(canonicalize),
+            current_path_cache: RefCell::new(HashMap::new()),
             max_visible: 10,
             overflow: ListOverflowState::default(),
             on_select: None,
@@ -131,6 +142,9 @@ impl SessionList {
             on_delete_session: None,
             on_rename_session: None,
             on_error: None,
+            live_status: None,
+            live_spinner_factory: None,
+            live_spinner: None,
         };
         list.filter_sessions("");
         list
@@ -157,6 +171,7 @@ impl SessionList {
     /// Replaces the sessions; keeps a selection the user moved, else selects the first row.
     pub fn set_sessions(&mut self, sessions: Vec<SessionInfo>, show_cwd: bool) {
         let selected_path = if self.selection_touched { self.selected_session_path() } else { None };
+        self.remember_selection();
         self.all_sessions = sessions;
         self.show_cwd = show_cwd;
         self.refilter();
@@ -166,6 +181,13 @@ impl SessionList {
             && let Some(index) = self.filtered.iter().position(|node| node.session.path == path)
         {
             self.selected_index = index;
+        }
+    }
+
+    /// Keep the row under the cursor as the anchor for the next filter change.
+    fn remember_selection(&mut self) {
+        if let Some(path) = self.selected_session_path() {
+            self.last_selected_path = Some(path);
         }
     }
 
@@ -185,7 +207,14 @@ impl SessionList {
         } else {
             filter_and_sort_sessions(&named, query, self.sort_mode, NameFilter::All).into_iter().map(flat).collect()
         };
-        self.selected_index = self.selected_index.min(self.filtered.len().saturating_sub(1));
+        // Stay on the session the user was on: deleting a search character must not scroll to the top.
+        let anchored = self
+            .last_selected_path
+            .as_ref()
+            .and_then(|path| self.filtered.iter().position(|node| node.session.path == *path));
+        self.selected_index =
+            anchored.unwrap_or_else(|| self.selected_index.min(self.filtered.len().saturating_sub(1)));
+        self.remember_selection();
     }
 
     fn set_confirming_delete_path(&mut self, path: Option<PathBuf>) {
@@ -203,11 +232,23 @@ impl SessionList {
             }
             return;
         }
+        if self.live_status.as_ref().is_some_and(|snapshot| snapshot().contains_key(&path)) {
+            if let Some(on_error) = self.on_error.as_mut() {
+                on_error("Cannot delete a running session; stop it with /multi-session first".to_string());
+            }
+            return;
+        }
         self.set_confirming_delete_path(Some(path));
     }
 
     fn is_current_session_path(&self, path: &Path) -> bool {
-        self.current_session_canonical_path.as_deref().is_some_and(|current| canonicalize(path) == current)
+        let Some(current) = self.current_session_canonical_path.as_deref() else { return false };
+        if let Some(matches) = self.current_path_cache.borrow().get(path) {
+            return *matches;
+        }
+        let matches = canonicalize(path) == current;
+        self.current_path_cache.borrow_mut().insert(path.to_path_buf(), matches);
+        matches
     }
 
     fn empty_message(&self) -> String {
@@ -225,7 +266,7 @@ impl SessionList {
         }
     }
 
-    fn render_row(&self, index: usize, width: usize, now: i64) -> ListRow {
+    fn render_row(&self, index: usize, width: usize, now: i64, activity: Option<&String>) -> ListRow {
         let theme = theme();
         let node = &self.filtered[index];
         let session = &node.session;
@@ -243,8 +284,20 @@ impl SessionList {
             right = format!("{} {right}", shorten_path(&session.path.display().to_string()));
         }
         let cursor = if selected { theme.fg(ThemeColor::Accent, "› ") } else { "  ".to_string() };
-        let available = width as i64 - 2 - visible_width(&prefix) as i64 - (visible_width(&right) + 2) as i64;
-        let truncated = truncate_to_width_with(normalized.trim(), available.max(10) as usize, "…", false);
+        let spinner = activity.map_or_else(String::new, |_| {
+            let frame = self.live_spinner.as_ref().map_or_else(
+                || theme.fg(ThemeColor::Success, Loader::FIRST_FRAME),
+                |spinner| spinner.rendered_indicator(),
+            );
+            format!("{frame} ")
+        });
+        if let Some(activity) = activity {
+            right = format!("{} {right}", theme.fg(ThemeColor::Muted, activity));
+        }
+        let available = width.saturating_sub(
+            visible_width(&cursor) + visible_width(&spinner) + visible_width(&prefix) + visible_width(&right) + 2,
+        );
+        let truncated = truncate_to_width_with(normalized.trim(), available.max(10), "…", false);
         let color = if confirming {
             Some(ThemeColor::Error)
         } else if self.is_current_session_path(&session.path) {
@@ -258,7 +311,7 @@ impl SessionList {
             let message = color.map(|color| theme.fg(color, text)).unwrap_or_else(|| text.to_string());
             if selected { theme.bold(&message) } else { message }
         };
-        let row_prefix = cursor + &theme.fg(ThemeColor::Dim, &prefix);
+        let row_prefix = cursor + &spinner + &theme.fg(ThemeColor::Dim, &prefix);
         let left = row_prefix.clone() + &style_message(&truncated);
         let spacing = (width as i64 - visible_width(&left) as i64 - visible_width(&right) as i64).max(1) as usize;
         let right = theme.fg(if confirming { ThemeColor::Error } else { ThemeColor::Dim }, &right);
@@ -272,6 +325,7 @@ impl SessionList {
     }
 
     fn pass_to_search(&mut self, data: &str) {
+        let before = self.search_input.get_value().to_owned();
         self.search_input.handle_input(data);
         if self.submitted.replace(false) {
             let selected = self.selected_session_path();
@@ -279,7 +333,9 @@ impl SessionList {
                 on_select(path);
             }
         }
-        self.refilter();
+        if self.search_input.get_value() != before {
+            self.refilter();
+        }
     }
 
     fn call(callback: &mut Callback) {
@@ -294,15 +350,28 @@ impl Component for SessionList {
         let mut lines = self.search_input.render(width);
         lines.push(String::new());
         if self.filtered.is_empty() {
+            self.live_spinner = None;
             let message = truncate_to_width_with(&self.empty_message(), width, "…", false);
             lines.push(theme().fg(ThemeColor::Muted, &message));
             return lines;
         }
         let len = self.filtered.len();
         let now = now_millis();
-        let rows: Vec<ListRow> = (0..len).map(|index| self.render_row(index, width, now)).collect();
-        let rendered = self.overflow.render(&rows, self.selected_index, self.max_visible, width);
-        let (start, end) = (rendered.range.start, rendered.range.end);
+        // Even wrapped rows occupy at least one line, so farther rows cannot be visible.
+        let first = self.selected_index.saturating_sub(self.max_visible.saturating_sub(1));
+        let last = (self.selected_index + self.max_visible).min(len);
+        let live = self.live_status.as_ref().map(|snapshot| snapshot());
+        let status = |index: usize| live.as_ref()?.get(&self.filtered[index].session.path);
+        if (first..last).any(|index| status(index).is_some()) {
+            if let Some(factory) = &self.live_spinner_factory {
+                self.live_spinner.get_or_insert_with(|| factory());
+            }
+        } else {
+            self.live_spinner = None;
+        }
+        let rows: Vec<ListRow> = (first..last).map(|index| self.render_row(index, width, now, status(index))).collect();
+        let rendered = self.overflow.render(&rows, self.selected_index - first, self.max_visible, width);
+        let (start, end) = (first + rendered.range.start, first + rendered.range.end);
         lines.extend(rendered.lines);
         if start > 0 || end < len {
             let scroll = format!("  ({}/{len})", self.selected_index + 1);
@@ -369,7 +438,9 @@ impl Component for SessionList {
             self.selected_index = self.selected_index.saturating_sub(self.max_visible);
         } else if kb.matches(data, "tui.select.pageDown") {
             self.selected_index = (self.selected_index + self.max_visible).min(last);
-        } else if kb.matches(data, "tui.select.confirm") {
+        }
+        self.remember_selection();
+        if kb.matches(data, "tui.select.confirm") {
             let selected = self.selected_session_path();
             if let (Some(path), Some(on_select)) = (selected, self.on_select.as_mut()) {
                 on_select(path);

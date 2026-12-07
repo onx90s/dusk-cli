@@ -1,4 +1,4 @@
-//! Shared pieces of `pi install/remove/update/list/config`: callbacks owned by other
+//! Shared pieces of `dusk install/remove/update/list/config`: callbacks owned by other
 //! streams, project trust for commands, settings warnings, and output styling.
 
 use std::io::Write;
@@ -14,10 +14,10 @@ use crate::resources::trust::{
 };
 use crate::settings::{SettingsManager, SettingsOptions};
 
-/// `pi update --models`: refresh model catalogs (owned by the model catalog stream).
+/// `dusk update --models`: refresh model catalogs (owned by the model catalog stream).
 pub type ModelsUpdateFn = Arc<dyn Fn(PathBuf) -> BoxFuture<'static, anyhow::Result<()>> + Send + Sync>;
 
-/// What `pi update --self` (or `pi update pi`) asks the self-update owner to do.
+/// What `dusk update --self` (or `dusk update dusk`) asks the self-update owner to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SelfUpdateRequest {
     pub force: bool,
@@ -126,7 +126,7 @@ pub(crate) struct TrustInputs<'a> {
     pub agent_dir: &'a Path,
     pub home: &'a Path,
     pub trust_override: Option<bool>,
-    /// `pi update` uses only the saved decision: no prompt, no extensions, no default.
+    /// `dusk update` uses only the saved decision: no prompt, no extensions, no default.
     pub saved_only: bool,
     pub has_ui: bool,
     pub prompt: Option<&'a TrustPromptFn>,

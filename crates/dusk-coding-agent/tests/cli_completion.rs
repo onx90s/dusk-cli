@@ -1,4 +1,4 @@
-//! `pi completion` through the binary: the scripts parse in their shells (shells that are not
+//! `dusk completion` through the binary: the scripts parse in their shells (shells that are not
 //! installed are skipped), list every option of the table, and ask pi for model values.
 
 use crate::cli_support;
@@ -10,7 +10,7 @@ use cli_support::{isolate, setup};
 use pi_coding_agent::cli::table::{CLI_COMMANDS, option_words};
 
 fn run_pi(root: &Path, args: &[&str]) -> Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_pi"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_dusk"));
     isolate(&mut command, root).args(args).current_dir(root.join("work")).stdin(Stdio::null());
     command.output().unwrap()
 }
@@ -74,7 +74,7 @@ mod unix {
                 eprintln!("skipping {shell} -n: {shell} is not installed");
                 continue;
             }
-            let path = root.path().join(format!("pi.{shell}"));
+            let path = root.path().join(format!("dusk.{shell}"));
             std::fs::write(&path, run_pi(root.path(), &["completion", shell]).stdout).unwrap();
             let check = Command::new(shell).arg("-n").arg(&path).output().unwrap();
             assert!(check.status.success(), "{shell} -n: {}", String::from_utf8_lossy(&check.stderr));
@@ -84,9 +84,9 @@ mod unix {
     #[test]
     fn bash_completes_options_subcommands_and_models() {
         let root = root();
-        let script = root.path().join("pi.bash");
+        let script = root.path().join("dusk.bash");
         std::fs::write(&script, run_pi(root.path(), &["completion", "bash"]).stdout).unwrap();
-        let bin = Path::new(env!("CARGO_BIN_EXE_pi")).parent().unwrap();
+        let bin = Path::new(env!("CARGO_BIN_EXE_dusk")).parent().unwrap();
         let path = std::env::join_paths(
             std::iter::once(bin.to_path_buf())
                 .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())),
@@ -96,7 +96,7 @@ mod unix {
         let probe = format!(
             "source '{}'
 t() {{ COMP_WORDS=(\"$@\"); COMP_CWORD=$(( ${{#COMP_WORDS[@]}} - 1 )); COMPREPLY=(); {function}; echo \"${{COMPREPLY[*]}}\"; }}
-t pi --thin; t pi --thinking x; t pi comp; t pi --model mock/; t pi --provider moc; t pi completion f; t pi auth check --no-r",
+t dusk --thin; t dusk --thinking x; t dusk comp; t dusk --model mock/; t dusk --provider moc; t dusk completion f; t dusk auth check --no-r",
             script.display()
         );
         let mut command = Command::new("bash");

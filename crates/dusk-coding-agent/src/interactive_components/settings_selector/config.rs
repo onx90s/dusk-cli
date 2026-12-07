@@ -74,6 +74,12 @@ impl DefaultProjectTrust {
 #[derive(Clone, Debug)]
 pub struct SettingsConfig {
     pub auto_compact: bool,
+    pub confirm_each_action: bool,
+    pub native_memory: bool,
+    pub subagent_use_cheapest_model: bool,
+    #[cfg(all(feature = "voice", any(target_os = "linux", windows)))]
+    pub voice_enabled: Option<bool>,
+    pub clarify_project_requests: bool,
     /// `provider/modelId`, or `not set`.
     pub default_model: String,
     pub current_model: Option<Model>,
@@ -133,6 +139,12 @@ impl Default for SettingsConfig {
     fn default() -> Self {
         Self {
             auto_compact: true,
+            confirm_each_action: false,
+            native_memory: true,
+            subagent_use_cheapest_model: true,
+            #[cfg(all(feature = "voice", any(target_os = "linux", windows)))]
+            voice_enabled: None,
+            clarify_project_requests: false,
             default_model: "not set".into(),
             current_model: None,
             available_default_models: Vec::new(),
@@ -204,6 +216,13 @@ pub type OnModel = Box<dyn FnMut(&str, &str)>;
 /// borrowed; use [`super::SettingsSelector::value_updater`] to correct a shown value.
 pub struct SettingsCallbacks {
     pub on_auto_compact_change: OnChange<bool>,
+    pub on_confirm_each_action_change: OnChange<bool>,
+    pub on_native_memory_change: OnChange<bool>,
+    pub on_native_memory_reset: Box<dyn FnMut()>,
+    pub on_subagent_use_cheapest_model_change: OnChange<bool>,
+    #[cfg(all(feature = "voice", any(target_os = "linux", windows)))]
+    pub on_voice_change: OnChange<bool>,
+    pub on_clarify_project_requests_change: OnChange<bool>,
     pub on_show_images_change: OnChange<bool>,
     pub on_image_width_cells_change: OnChange<u64>,
     pub on_auto_resize_images_change: OnChange<bool>,
@@ -267,6 +286,13 @@ impl Default for SettingsCallbacks {
     fn default() -> Self {
         Self {
             on_auto_compact_change: ignore(),
+            on_confirm_each_action_change: ignore(),
+            on_native_memory_change: ignore(),
+            on_native_memory_reset: Box::new(|| {}),
+            on_subagent_use_cheapest_model_change: ignore(),
+            #[cfg(all(feature = "voice", any(target_os = "linux", windows)))]
+            on_voice_change: ignore(),
+            on_clarify_project_requests_change: ignore(),
             on_show_images_change: ignore(),
             on_image_width_cells_change: ignore(),
             on_auto_resize_images_change: ignore(),

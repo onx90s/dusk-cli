@@ -57,7 +57,7 @@ fn lists_all_projects_under_the_agent_directory() {
     let info = &local[0];
     assert_eq!((info.first_message.as_str(), info.message_count), ("alpha", 2));
     assert_eq!(info.cwd, project_a.display().to_string());
-    assert_eq!(info.all_messages_text, "alpha reply to alpha");
+    assert_eq!(&*info.all_messages_text, "alpha reply to alpha");
     assert_eq!(info.display_name(), "alpha");
     assert_eq!(list_sessions(&session_dir(&agent, &project_a)).len(), 1);
 }

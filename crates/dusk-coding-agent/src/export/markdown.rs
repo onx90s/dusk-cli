@@ -1,5 +1,5 @@
 //! Markdown export of the current branch (pi-rust extension; upstream exports only HTML).
-//! `/export` and `pi --export` write it when the output path ends in `.md`.
+//! `/export` and `dusk --export` write it when the output path ends in `.md`.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -8,6 +8,7 @@ use serde_json::Value;
 
 use super::html::{resolve_export_input, strip_sgr};
 use super::session_file::SessionSnapshot;
+use crate::resources::split_skill_blocks;
 use crate::session::Entry;
 use crate::session::usage::usage_totals;
 
@@ -27,7 +28,7 @@ pub fn write_markdown(snapshot: &SessionSnapshot, output: &str) -> anyhow::Resul
     Ok(path)
 }
 
-/// `pi --export <input> <output.md>`: export any session file as Markdown.
+/// `dusk --export <input> <output.md>`: export any session file as Markdown.
 pub fn export_markdown_from_file(input: &str, output: &str) -> anyhow::Result<PathBuf> {
     let resolved = resolve_export_input(input)?;
     write_markdown(&SessionSnapshot::load(&resolved)?, output)
@@ -139,12 +140,19 @@ impl Writer<'_> {
             "user" => {
                 self.block("## User");
                 let text = content_text(&message["content"]);
-                match parse_skill(&text) {
-                    Some(skill) => {
-                        self.block(&details(&format!("Skill: {}", skill.name), skill.content));
-                        self.block(skill.message);
+                let segments = split_skill_blocks(&text);
+                if segments.iter().all(|segment| segment.as_skill().is_none()) {
+                    self.block(&text);
+                } else {
+                    for segment in &segments {
+                        match segment.as_skill() {
+                            Some(skill) => {
+                                self.block(&details(&format!("Skill: {}", skill.name), &skill.content));
+                            }
+                            None if segment.as_text().trim().is_empty() => {}
+                            None => self.block(segment.as_text().trim()),
+                        }
                     }
-                    None => self.block(&text),
                 }
                 self.images(&message["content"]);
             }
@@ -289,10 +297,12 @@ fn session_name(entries: &[Value]) -> Option<String> {
 fn first_prompt_title(entry: &Value) -> Option<String> {
     let message = entry.get("message").filter(|message| str_field(message, "role") == "user")?;
     let text = content_text(&message["content"]);
-    let text = match parse_skill(&text) {
-        Some(skill) if skill.message.trim().is_empty() => format!("Skill: {}", skill.name),
-        Some(skill) => skill.message.to_string(),
-        None => text,
+    let segments = split_skill_blocks(&text);
+    let prose: Vec<&str> = segments.iter().map(|segment| segment.as_text().trim()).filter(|t| !t.is_empty()).collect();
+    let text = match (prose.first(), segments.iter().find_map(|segment| segment.as_skill())) {
+        (Some(prose), _) => (*prose).to_string(),
+        (None, Some(skill)) => format!("Skill: {}", skill.name),
+        (None, None) => text,
     };
     let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
     if line.chars().count() <= TITLE_CHARS {
@@ -366,21 +376,4 @@ pub(crate) fn quoted(text: &str) -> String {
 pub(crate) fn details(summary: &str, body: &str) -> String {
     let body = body.trim().replace("</details>", "&lt;/details>");
     format!("<details>\n<summary>{summary}</summary>\n\n{body}\n\n</details>")
-}
-
-struct Skill<'t> {
-    name: &'t str,
-    content: &'t str,
-    message: &'t str,
-}
-
-/// A user prompt that starts with an expanded `/skill:name` block (upstream `parseSkillBlock`).
-fn parse_skill(text: &str) -> Option<Skill<'_>> {
-    let rest = text.strip_prefix("<skill name=\"")?;
-    let (name, rest) = rest.split_once('"')?;
-    let rest = rest.strip_prefix(" location=\"")?;
-    let (_, rest) = rest.split_once("\">\n")?;
-    let (content, message) = rest.split_once("\n</skill>")?;
-    let message = message.strip_prefix("\n\n").or_else(|| message.is_empty().then_some(""))?;
-    Some(Skill { name, content, message: message.trim() })
 }

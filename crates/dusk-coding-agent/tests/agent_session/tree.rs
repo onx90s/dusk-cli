@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+use base64::Engine;
 use pi_ai::auth::{
     AuthInteraction, AuthResult, Credential, LoginOptions, ModelAuth, OAuthAuth, OAuthCredential, UpdateFn,
 };
@@ -104,6 +105,23 @@ async fn names_labels_and_reports_stats() {
     assert!(std::fs::read_to_string(path).unwrap().contains("<html"));
     let forks = h.session.user_messages_for_forking();
     assert_eq!(forks.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>(), ["first question", "second question"]);
+}
+
+#[tokio::test]
+async fn html_export_uses_the_active_leaf_after_tree_navigation() {
+    let h = two_turns(Vec::new()).await;
+    let second = user_entry_ids(&h)[1].clone();
+    h.session.navigate_tree(&second, NavigateTreeOptions::default()).await.unwrap();
+    let leaf = h.session.session_manager().leaf_id().unwrap().to_owned();
+    assert_ne!(h.entries().last().unwrap()["id"], leaf);
+    let output = h.cwd.join("branch.html");
+    h.session.export_to_html(output.to_str()).unwrap();
+    let html = std::fs::read_to_string(output).unwrap();
+    let (_, data) = html.split_once("<script id=\"session-data\" type=\"application/json\">").unwrap();
+    let (data, _) = data.split_once("</script>").unwrap();
+    let bytes = base64::engine::general_purpose::STANDARD.decode(data).unwrap();
+    let data: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(data["leafId"], leaf);
 }
 
 #[tokio::test]

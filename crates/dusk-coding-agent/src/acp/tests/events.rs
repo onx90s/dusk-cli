@@ -353,7 +353,7 @@ fn dialog_titles_carry_the_message() {
     assert_eq!(title(event("Continue?", "The tests fail.")), "Continue? The tests fail.");
     assert_eq!(title(event("", "Only a message")), "Only a message");
     assert_eq!(title(json!({"method": "select", "title": "Pick one", "options": ["a"]})), "Pick one");
-    assert_eq!(title(json!({"method": "confirm"})), "Pi confirm");
+    assert_eq!(title(json!({"method": "confirm"})), "Dusk confirm");
 }
 
 #[tokio::test]
@@ -377,8 +377,8 @@ async fn unsupported_dialogs_are_cancelled_with_a_visible_note() {
     assert_eq!(
         texts,
         [
-            json!("Pi input UI request is not supported in ACP yet; cancelling it."),
-            json!("Pi editor UI request is not supported in ACP yet; cancelling it.")
+            json!("Dusk input UI request is not supported in ACP yet; cancelling it."),
+            json!("Dusk editor UI request is not supported in ACP yet; cancelling it.")
         ]
     );
 }

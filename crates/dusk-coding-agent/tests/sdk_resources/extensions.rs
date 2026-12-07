@@ -57,7 +57,7 @@ async fn trust_preload_loads_user_extensions_once_and_reuses_them() {
     assert_eq!(data["commands"], json!([["project-trusted"], ["user-trust"]]));
     assert_eq!(data["errors"], json!([]));
     assert_eq!(data["count"], 1, "the trust pass loaded user.ts and the final pass reused it");
-    let handlers = "DefaultResourceLoader.getExtensions() handlers of a file extension is not supported in pi-rust";
+    let handlers = "DefaultResourceLoader.getExtensions() handlers of a file extension is not supported in Dusk CLI";
     assert_eq!(data["handlers"], handlers);
     assert_eq!(data["reloaded"], 2, "reload() imports the module again");
 }
@@ -131,7 +131,7 @@ async fn factories_and_files_serve_one_child_session_per_reload() {
     assert_eq!(data["starts"], 1);
     assert_eq!(data["pongs"], json!(["pong early", "pong hi"]), "each bus listener ran once");
     let limit = "A second AgentSession on the extensions of one DefaultResourceLoader reload (call reload() first) \
-                 is not supported in pi-rust";
+                 is not supported in Dusk CLI";
     assert_eq!(data["second"], limit);
     assert_eq!(data["afterDispose"], limit);
     assert_eq!(data["again"], true);
@@ -217,7 +217,7 @@ async fn child_sessions_see_the_loader_trust_and_stored_overrides() {
     let (h, _root, data) = run(&body, |_, _| {}).await;
     assert_eq!(data["true"], json!({"entry": true, "prompt": true}));
     assert_eq!(data["false"], json!({"entry": false, "prompt": true}));
-    let refused = "createAgentSession.systemPrompt with a DefaultResourceLoader is not supported in pi-rust";
+    let refused = "createAgentSession.systemPrompt with a DefaultResourceLoader is not supported in Dusk CLI";
     assert_eq!(data["systemPrompt"], refused);
     assert!(h.provider.requests().is_empty());
 }

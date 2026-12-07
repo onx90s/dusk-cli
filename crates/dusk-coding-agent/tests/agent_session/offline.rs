@@ -14,7 +14,7 @@ use serde_json::json;
 use crate::agent_session::harness::{Options, harness};
 use crate::offline_guard::{app_runtime, assert_offline_model, is_offline};
 
-const FAKE_OPENAI_KEY: &str = "sk-pi-rust-test-fake-openai-key";
+const FAKE_OPENAI_KEY: &str = "sk-dusk-cli-test-fake-openai-key";
 /// Set in the child process that runs a test with [`FAKE_OPENAI_KEY`] in its environment.
 const FAKE_KEY_CHILD: &str = "PI_RUST_TEST_FAKE_KEY_CHILD";
 
@@ -81,7 +81,8 @@ fn run_with_fake_openai_key(name: &str) {
     for variable in credential_env_vars() {
         command.env_remove(variable);
     }
-    let output = command.env("OPENAI_API_KEY", FAKE_OPENAI_KEY).env(FAKE_KEY_CHILD, "1").output().unwrap();
+    let env_var = if cfg!(feature = "onx-native") { "ANTHROPIC_API_KEY" } else { "OPENAI_API_KEY" };
+    let output = command.env(env_var, FAKE_OPENAI_KEY).env(FAKE_KEY_CHILD, "1").output().unwrap();
     let (stdout, stderr) = (String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
     assert!(output.status.success() && stdout.contains(" 1 passed"), "{stdout}\n{stderr}");
 }
@@ -91,28 +92,30 @@ async fn an_openai_key_in_the_process_environment_stays_hidden_from_harness_sess
     if std::env::var_os(FAKE_KEY_CHILD).is_none() {
         return run_with_fake_openai_key("an_openai_key_in_the_process_environment_stays_hidden_from_harness_sessions");
     }
-    assert_eq!(std::env::var("OPENAI_API_KEY").as_deref(), Ok(FAKE_OPENAI_KEY));
+    let (provider, env_var) =
+        if cfg!(feature = "onx-native") { ("anthropic", "ANTHROPIC_API_KEY") } else { ("openai", "OPENAI_API_KEY") };
+    assert_eq!(std::env::var(env_var).as_deref(), Ok(FAKE_OPENAI_KEY));
     // A runtime with default options reads the process environment, as `pi` does.
     let dir = tempfile::tempdir().unwrap();
     let default = ModelRuntime::create(ModelRuntimeOptions::for_agent_dir(dir.path())).await;
-    assert!(default.has_configured_auth("openai") && default.check_auth("openai").await);
-    assert_eq!(default.api_key_for("openai").await.as_deref(), Some(FAKE_OPENAI_KEY));
+    assert!(default.has_configured_auth(provider) && default.check_auth(provider).await);
+    assert_eq!(default.api_key_for(provider).await.as_deref(), Some(FAKE_OPENAI_KEY));
 
     let h = harness(Options { responses: vec![FauxResponse::text("hi")], ..Options::default() }).await;
     let runtime = &h.services.model_runtime;
-    assert!(!runtime.has_configured_auth("openai") && !runtime.check_auth("openai").await);
-    assert_eq!(runtime.api_key_for("openai").await, None);
-    assert!(runtime.available_models().iter().all(|model| model.provider != "openai"));
-    let gpt = runtime.all_models().into_iter().find(|model| model.provider == "openai").unwrap();
-    let error = h.session.set_model(gpt.clone(), false).await.unwrap_err();
-    assert!(error.to_string().contains("No API key for openai/"), "{error}");
-    assert!(request_auth(runtime, &gpt).await.is_err());
+    assert!(!runtime.has_configured_auth(provider) && !runtime.check_auth(provider).await);
+    assert_eq!(runtime.api_key_for(provider).await, None);
+    assert!(runtime.available_models().iter().all(|model| model.provider != provider));
+    let model = runtime.all_models().into_iter().find(|model| model.provider == provider).unwrap();
+    let error = h.session.set_model(model.clone(), false).await.unwrap_err();
+    assert!(error.to_string().contains(&format!("No API key for {provider}/")), "{error}");
+    assert!(request_auth(runtime, &model).await.is_err());
     assert_eq!(h.session.model().unwrap().provider, "local");
 
     let app = app_runtime(h.app_options(), SessionManager::in_memory(&h.cwd)).await;
     let session = app.session();
-    assert!(!app.services().model_runtime.check_auth("openai").await);
-    assert!(session.set_model(gpt, false).await.is_err());
+    assert!(!app.services().model_runtime.check_auth(provider).await);
+    assert!(session.set_model(model, false).await.is_err());
     session.prompt("hello", Vec::new()).await.unwrap();
     assert_eq!(h.requests().len(), 1);
 }

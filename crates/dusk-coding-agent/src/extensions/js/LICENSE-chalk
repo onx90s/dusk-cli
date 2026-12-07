@@ -1,4 +1,4 @@
-The pi extension host file crates/pi-coding-agent/src/extensions/js/context_color.js, built into pi, ports
+The pi extension host file crates/dusk-coding-agent/src/extensions/js/context_color.js, built into pi, ports
 code from chalk 6.0.0 (source/index.js, source/utilities.js, source/vendor/supports-color/index.js,
 source/vendor/ansi-styles/index.js), the version upstream pi locks at
 35dfa757378bd7a8570670e99c2687bdd1039a06. The chalk license follows.

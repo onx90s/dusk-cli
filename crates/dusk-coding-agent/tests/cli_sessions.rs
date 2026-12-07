@@ -1,4 +1,4 @@
-//! `pi sessions list`, `rm`, and `prune` through the binary, on session files written into a
+//! `dusk sessions list`, `rm`, and `prune` through the binary, on session files written into a
 //! temporary agent directory.
 
 use crate::session_fixtures;

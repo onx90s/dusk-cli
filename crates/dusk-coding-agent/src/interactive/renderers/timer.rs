@@ -1,5 +1,5 @@
 //! The `Elapsed` and `Took` line of tool rows (upstream `startToolTimer` and `toolTimerText` in
-//! `render-utils.ts`), shared by shell and codemode rows.
+//! `render-utils.ts`), used by the shell renderer.
 
 use std::time::{Duration, Instant};
 

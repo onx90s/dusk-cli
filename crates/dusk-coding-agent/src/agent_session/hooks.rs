@@ -10,7 +10,7 @@ use pi_agent::{
     AfterToolCallFn, AgentContext, AgentHooks, AgentLoopTurnUpdate, AgentTurnDecision, BeforeToolCallFn,
     CallableToolsFn, ConvertToLlmFn, FinishTurnFn, PrepareNextTurnFn, PrepareRequestFn, TransformContextFn,
 };
-use pi_ai::Message;
+use pi_ai::{ContentBlock, Message};
 
 use super::{AgentSession, lock};
 use crate::images::{ProcessImageOptions, block_images, normalize_tool_result_images};
@@ -29,8 +29,9 @@ impl AgentSession {
         self.compact_before_next_response().await;
         self.mcp_turn_start().await;
         let options = self.effective_prompt_options();
-        let context = self.projected_context();
+        let mut context = self.projected_context();
         let update = self.prepare_prompt_and_tool_loadout(&options, &context.messages);
+        context.tools = self.with_state(|state| state.tools.clone());
         let (model, thinking_level) = self.with_state(|state| (state.model.clone(), state.thinking_level));
         AgentLoopTurnUpdate {
             context: Some(context),
@@ -77,7 +78,7 @@ fn prepare_next_turn_hook(weak: Weak<AgentSession>) -> PrepareNextTurnFn {
 }
 
 /// `tool_result` handlers, then image normalization of the final content.
-fn after_tool_call_hook(weak: Weak<AgentSession>) -> AfterToolCallFn {
+pub(crate) fn after_tool_call_hook(weak: Weak<AgentSession>) -> AfterToolCallFn {
     Arc::new(move |call, _cancel| {
         let weak = weak.clone();
         async move {
@@ -86,11 +87,27 @@ fn after_tool_call_hook(weak: Weak<AgentSession>) -> AfterToolCallFn {
             let content = hooked.as_ref().and_then(|hooked| hooked.content.clone());
             let base = content.clone().unwrap_or_else(|| call.result.content.clone());
             let normalized = session.normalize_tool_images(&base);
-            if hooked.is_none() && normalized.is_none() {
+            let instructions = if call.tool_call.name == "read" && !call.is_error {
+                call.context
+                    .tools
+                    .iter()
+                    .find(|tool| tool.name() == "read")
+                    .map(|tool| session.missing_scoped_instructions(tool, call.args, call.context))
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            if hooked.is_none() && normalized.is_none() && instructions.is_empty() {
                 return None;
             }
             let mut result = hooked.unwrap_or_default();
             result.content = normalized.or(content);
+            if !instructions.is_empty() {
+                if result.content.is_none() {
+                    result.structured_content = call.result.structured_content.clone();
+                }
+                result.content.get_or_insert(base).extend(instructions.into_iter().map(ContentBlock::text));
+            }
             Some(result)
         }
         .boxed()
@@ -123,17 +140,21 @@ fn callable_tools_hook(weak: Weak<AgentSession>) -> CallableToolsFn {
 /// Requests leave out the declarations `prepare_loadout` hooks hide (upstream
 /// `_installHiddenDeclarationsProjection`).
 fn transform_context_hook(weak: Weak<AgentSession>) -> TransformContextFn {
-    Arc::new(move |messages, _cancel| {
+    Arc::new(move |messages, cancel| {
         let weak = weak.clone();
         async move {
             let Some(session) = weak.upgrade() else { return messages };
             let messages = session.extension_context(messages).await;
             let messages = hide_tool_declarations(messages, &session.hidden_declarations());
             let forced = lock(&session.state).run_prompt.as_ref().and_then(|run| run.force_system_prompt.clone());
-            match forced {
+            let mut messages = match forced {
                 Some(forced) => force_system_prompt(messages, forced),
                 None => messages,
+            };
+            if !cancel.is_cancelled() {
+                session.add_work_memory(&mut messages).await;
             }
+            messages
         }
         .boxed()
     })
@@ -145,7 +166,7 @@ fn transform_context_hook(weak: Weak<AgentSession>) -> TransformContextFn {
 fn force_system_prompt(messages: Vec<Message>, forced: String) -> Vec<Message> {
     let current = pi_ai::transcript::current_system_message(&messages);
     let head = pi_ai::SystemMessage {
-        content: pi_ai::UserContent::Text(forced),
+        content: pi_ai::UserContent::Text(crate::system_prompt::with_reasoning_language(&forced)),
         sections: None,
         tools_added: current.as_ref().and_then(|current| current.tools_added.clone()),
         tools_removed: None,
@@ -157,7 +178,7 @@ fn force_system_prompt(messages: Vec<Message>, forced: String) -> Vec<Message> {
 
 /// A call waits for the MCP servers it needs (upstream MCP `tool_call` handler).
 /// Extension `tool_call` handlers run after the wait and may block or edit the call.
-fn before_tool_call_hook(weak: Weak<AgentSession>) -> BeforeToolCallFn {
+pub(crate) fn before_tool_call_hook(weak: Weak<AgentSession>) -> BeforeToolCallFn {
     Arc::new(move |call, cancel| {
         let weak = weak.clone();
         async move {
@@ -175,9 +196,23 @@ fn before_tool_call_hook(weak: Weak<AgentSession>) -> BeforeToolCallFn {
                 session.emit_tool_call_blocked(&call, input, reason, "extension", blocker.as_deref());
                 return result;
             }
+            let args = result.as_ref().and_then(|result| result.args.as_ref()).unwrap_or(call.args);
+            if matches!(call.tool_call.name.as_str(), "edit" | "write")
+                && let Some(reason) = super::scoped_instructions::before_mutation(&session.missing_scoped_instructions(
+                    call.tool,
+                    args,
+                    call.context,
+                ))
+            {
+                session.emit_tool_call_blocked(&call, args, Some(&reason), "project_instructions", None);
+                return Some(pi_agent::BeforeToolCallResult {
+                    block: true,
+                    reason: Some(reason),
+                    ..Default::default()
+                });
+            }
             let authorize = lock(&session.tool_authorizer).clone();
             if let Some(authorize) = authorize {
-                let args = result.as_ref().and_then(|result| result.args.as_ref()).unwrap_or(call.args);
                 let checked = pi_agent::BeforeToolCall { args, ..call };
                 if let Some(denied) = authorize(checked, cancel).await {
                     if denied.block {
@@ -203,6 +238,9 @@ impl AgentSession {
         });
         self.agent.set_hooks(AgentHooks {
             stream_fn: Some(AgentSession::loop_stream_fn(weak.clone())),
+            loop_recovery_model: Some(crate::onx_defaults::loop_recovery_model(self.model_runtime())),
+            loop_advisor: cfg!(feature = "onx-native").then(|| loop_advisor_usage(weak.clone(), self.session_id())),
+            loop_recovery_limit: Some(loop_recovery_limit(weak.clone(), self.session_id())),
             convert_to_llm: Some(convert),
             prepare_request: Some(prepare_request_hook(weak.clone())),
             prepare_next_turn: Some(prepare_next_turn_hook(weak.clone())),
@@ -216,4 +254,29 @@ impl AgentSession {
             ..AgentHooks::default()
         });
     }
+}
+
+pub(crate) fn loop_advisor_usage(weak: Weak<AgentSession>, owner: String) -> pi_agent::agent_loop::LoopAdvisorUsageFn {
+    Arc::new(move |message| {
+        let Some(session) = weak.upgrade() else { return };
+        let saved = {
+            let mut journal = session.session_manager();
+            if journal.id() != owner {
+                return;
+            }
+            let model = message.response_model.as_deref().unwrap_or(&message.model);
+            journal.append_usage("loop_advisor", &message.provider, model, &message.usage, None)
+        };
+        match saved {
+            Ok(id) => session.emit_entry(&id),
+            Err(error) => eprintln!("Warning: could not save loop advisor usage: {error:#}"),
+        }
+    })
+}
+
+pub(crate) fn loop_recovery_limit(
+    weak: Weak<AgentSession>,
+    owner: String,
+) -> pi_agent::agent_loop::LoopRecoveryLimitFn {
+    Arc::new(move || weak.upgrade().is_none_or(|session| session.session_id() != owner || session.cost_limit_reached()))
 }

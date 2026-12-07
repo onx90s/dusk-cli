@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use pi_ai::Message;
 use pi_ai::providers::faux::FauxResponse;
+use pi_coding_agent::messages::{CustomMessage, CustomRole};
 use serde_json::json;
 
 use crate::agent_session::harness::{Options, harness, text, wait_until};
@@ -39,6 +40,49 @@ async fn records_bash_results_and_sends_them_to_the_model() {
     let sent: Vec<String> = request.messages.iter().map(text).collect();
     assert!(sent.iter().any(|message| message.contains("echo $GREETING") && message.contains("hello")));
     assert!(!sent.iter().any(|message| message.contains("secret")));
+}
+
+#[tokio::test]
+async fn background_commands_report_real_statuses_after_the_initial_reply() {
+    use std::sync::Arc;
+    use tokio_util::sync::CancellationToken;
+
+    let h =
+        harness(Options { responses: vec![FauxResponse::text("The independent work is done.")], ..Options::default() })
+            .await;
+    let bash = h.session.tool("bash").unwrap();
+    // Hold both processes until after the AI's initial reply, without a timing-dependent sleep in the test.
+    for (expected, code) in [(1, 0), (2, 7)] {
+        let result = bash.execute("launch", json!({"command":format!("while [ ! -f release-{expected} ]; do sleep 0.05; done; printf outcome; exit {code}"), "background":true, "timeout":10}), CancellationToken::new(), Arc::new(|_| {})).await.unwrap();
+        let pending = result.structured_content.unwrap();
+        assert_eq!(pending["job_id"], expected);
+        assert_eq!(pending["status"], "running");
+    }
+    h.session.prompt("Finish the other work first", Vec::new()).await.unwrap();
+    assert_eq!(h.requests().len(), 1);
+    for (id, code, status) in [(1, 0, "succeeded"), (2, 7, "failed")] {
+        h.provider.push(FauxResponse::text(format!("The command {status}.")));
+        std::fs::write(h.cwd.join(format!("release-{id}")), "").unwrap();
+        wait_until(|| {
+            h.session.messages().iter().any(|entry| {
+                CustomMessage::from_message(entry).is_some_and(|message| {
+                    message.custom_type == "background-command-completion"
+                        && message.details.is_some_and(|details| {
+                            details["jobId"] == id && details["exitCode"] == code && details["status"] == status
+                        })
+                })
+            })
+        })
+        .await;
+        h.session.wait_for_idle().await;
+    }
+    let requests = h.requests();
+    assert_eq!(requests.len(), 3);
+    for (request, status) in requests[1..].iter().zip(["succeeded (exit 0)", "failed (exit 7)"]) {
+        assert!(
+            request.messages.iter().map(text).any(|message| message.contains(status) && message.contains("outcome"))
+        );
+    }
 }
 
 #[tokio::test]

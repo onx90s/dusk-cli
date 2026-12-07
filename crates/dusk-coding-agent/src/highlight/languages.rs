@@ -1,11 +1,57 @@
 //! Language names and aliases (highlight.js spelling) resolved to syntect syntaxes.
 
-use std::sync::LazyLock;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use syntect::parsing::{SyntaxReference, SyntaxSet};
 
-/// The bundled syntax definitions (syntect defaults plus the two-face extras, fancy-regex compatible).
-pub(crate) static SYNTAX_SET: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_newlines);
+/// Idle lifetime after which the bundled syntax definitions can be evicted to reclaim RAM.
+const SYNTAX_CACHE_TTL: Duration = Duration::from_secs(120);
+
+struct CachedSyntaxSet {
+    set: Arc<SyntaxSet>,
+    last_used: Instant,
+}
+
+/// The bundled syntax definitions (syntect defaults plus the two-face extras, fancy-regex compatible),
+/// cached on demand and evictable when idle or after compaction.
+static SYNTAX_CACHE: Mutex<Option<CachedSyntaxSet>> = Mutex::new(None);
+
+pub(crate) fn syntax_set() -> Arc<SyntaxSet> {
+    {
+        let mut cache = SYNTAX_CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(entry) = cache.as_mut() {
+            entry.last_used = Instant::now();
+            return Arc::clone(&entry.set);
+        }
+    }
+    let loaded = Arc::new(two_face::syntax::extra_newlines());
+    let mut cache = SYNTAX_CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let entry = cache.get_or_insert_with(|| CachedSyntaxSet { set: loaded, last_used: Instant::now() });
+    entry.last_used = Instant::now();
+    Arc::clone(&entry.set)
+}
+
+/// Drop the cached syntax definitions so the allocator can return their memory to the OS.
+/// They reload transparently on the next highlight call. Returns `true` if a cache was evicted.
+pub fn evict_syntax_set() -> bool {
+    SYNTAX_CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take().is_some()
+}
+
+/// Drop the cached syntax definitions if they have not been used for [`SYNTAX_CACHE_TTL`].
+pub fn evict_syntax_set_if_idle() -> bool {
+    let mut cache = SYNTAX_CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if cache.as_ref().is_some_and(|entry| entry.last_used.elapsed() >= SYNTAX_CACHE_TTL) {
+        *cache = None;
+        return true;
+    }
+    false
+}
+
+#[cfg(test)]
+pub(crate) fn is_syntax_set_loaded() -> bool {
+    SYNTAX_CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).is_some()
+}
 
 /// highlight.js language names and aliases, and the syntect syntax that highlights them.
 const ALIASES: &[(&str, &str)] = &[
@@ -217,14 +263,25 @@ const ALIASES: &[(&str, &str)] = &[
     ("zig", "Zig"),
 ];
 
-/// The syntax for a language name or alias, matched case-insensitively.
-pub(crate) fn resolve_syntax(language: &str) -> Option<&'static SyntaxReference> {
+/// The syntect syntax name for a language name or alias, matched case-insensitively,
+/// without loading [`SYNTAX_CACHE`].
+pub(crate) fn lookup_syntax_name(language: &str) -> Option<&'static str> {
     let lower = language.trim().to_ascii_lowercase();
-    let (_, name) = ALIASES.iter().find(|(alias, _)| *alias == lower)?;
-    SYNTAX_SET.find_syntax_by_name(name)
+    ALIASES.iter().find(|(alias, _)| *alias == lower).map(|(_, name)| *name)
+}
+
+/// The syntax for a language name or alias inside `set`, matched case-insensitively.
+pub(crate) fn resolve_syntax<'a>(set: &'a SyntaxSet, language: &str) -> Option<&'a SyntaxReference> {
+    let name = lookup_syntax_name(language)?;
+    set.find_syntax_by_name(name)
 }
 
 /// Every language name and alias that [`resolve_syntax`] accepts.
 pub fn supported_languages() -> Vec<&'static str> {
-    ALIASES.iter().filter(|(_, name)| SYNTAX_SET.find_syntax_by_name(name).is_some()).map(|(alias, _)| *alias).collect()
+    ALIASES.iter().map(|(alias, _)| *alias).collect()
+}
+
+#[cfg(test)]
+pub(crate) fn all_aliases() -> &'static [(&'static str, &'static str)] {
+    ALIASES
 }

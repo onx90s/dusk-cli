@@ -1,4 +1,4 @@
-//! `pi stats` through the binary, on session files written into a temporary agent directory.
+//! `dusk stats` through the binary, on session files written into a temporary agent directory.
 
 use crate::session_fixtures;
 

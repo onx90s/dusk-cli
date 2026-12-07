@@ -1,5 +1,5 @@
 //! `install` and `remove` for every source kind, with progress events and the settings
-//! updates of `pi install` and `pi remove`.
+//! updates of `dusk install` and `dusk remove`.
 
 use anyhow::bail;
 

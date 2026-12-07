@@ -11,7 +11,7 @@ fn reports_deleted_cwd_for_version_help_and_normal_startup() {
         let output = Command::new("/bin/sh")
             .args(["-c", "/bin/rmdir \"$1\" && shift && exec \"$@\"", "deleted-cwd"])
             .arg(&cwd)
-            .arg(env!("CARGO_BIN_EXE_pi"))
+            .arg(env!("CARGO_BIN_EXE_dusk"))
             .args(["--offline", "--no-extensions"])
             .args(args)
             .current_dir(&cwd)

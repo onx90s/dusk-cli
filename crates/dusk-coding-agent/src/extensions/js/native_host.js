@@ -137,7 +137,7 @@ function settingsSet(ctx, { namespace, value, scope = "global" }) {
 	if (typeof namespace !== "string" || namespace === "") throw rpcError(-32602, "namespace must be a non-empty string");
 	if (!SCOPES.has(scope)) throw rpcError(-32602, `scope must be "global" or "project", not ${JSON.stringify(scope)}`);
 	if (scope === "project" && !ctx.isProjectTrusted()) {
-		throw rpcError(-32003, "The project is not trusted; pi does not write its settings");
+		throw rpcError(-32003, "The project is not trusted; Dusk does not write its settings");
 	}
 	try {
 		call("action.setSettings", 0, scope, namespace, value === undefined ? null : value);
@@ -233,7 +233,7 @@ export function hostMethods(state) {
 	const ctx = () => state.currentCtx();
 	const ui = () => {
 		const current = ctx();
-		if (!current.hasUI) throw rpcError(-32001, "pi has no UI in this mode");
+		if (!current.hasUI) throw rpcError(-32001, "Dusk has no UI in this mode");
 		return current.ui;
 	};
 	const dialog = (params, signal) => ({ timeout: params.timeout, signal });
@@ -318,7 +318,7 @@ export function hostMethods(state) {
 			if (!state.oauthProviders.has(p.provider)) {
 				throw rpcError(-32602, `This extension registered no provider ${JSON.stringify(p.provider)} with oauth`);
 			}
-			if (ui() && ctx().mode !== "tui") throw rpcError(-32001, "pi has no login dialog in this mode");
+			if (ui() && ctx().mode !== "tui") throw rpcError(-32001, "Dusk CLI has no login dialog in this mode");
 			return Boolean(await callAsync("ui.login", 0, p.provider));
 		},
 		"usage.get": async (p) => toJson(await callAsync("models.usage", 0, p.provider ?? null, Boolean(p.refresh))),

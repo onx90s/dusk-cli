@@ -8,7 +8,7 @@ use super::mode::InteractiveMode;
 const TMUX_QUERY_TIMEOUT: Duration = Duration::from_secs(2);
 
 const EXTENDED_KEYS_OFF: &str = "tmux extended-keys is off. Modified Enter keys may not work. Add `set -g extended-keys on` to ~/.tmux.conf and restart tmux."; // concise-ignore
-const XTERM_FORMAT: &str = "tmux extended-keys-format is xterm. Pi works best with csi-u. Add `set -g extended-keys-format csi-u` to ~/.tmux.conf and restart tmux.";
+const XTERM_FORMAT: &str = "tmux extended-keys-format is xterm. Dusk CLI works best with csi-u. Add `set -g extended-keys-format csi-u` to ~/.tmux.conf and restart tmux.";
 
 /// The warning for the `extended-keys` and `extended-keys-format` values; none when tmux could
 /// not be queried.

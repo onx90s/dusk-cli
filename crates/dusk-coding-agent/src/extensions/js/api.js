@@ -183,7 +183,7 @@ export function createRuntime(onChange) {
 		rejectNativeProvider({ id, extensionPath }) {
 			const error =
 				typeof id === "string" && id.trim()
-					? `Provider ${id}: registering a Provider object with getModels() is not supported in pi-rust. ` +
+					? `Provider ${id}: registering a Provider object with getModels() is not supported in Dusk CLI. ` +
 						`Use pi.registerProvider("${id}", { api, baseUrl, models, streamSimple }).`
 					: "Provider id must not be empty.";
 			call("error", { extensionPath, event: "register_provider", error, stack: null });

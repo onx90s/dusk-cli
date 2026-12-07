@@ -255,7 +255,7 @@ pub fn theme_json_schema() -> Value {
     }
     serde_json::json!({
         "title": "Pi Coding Agent Theme",
-        "description": "Theme schema for Pi coding agent",
+        "description": "Theme schema for Dusk CLI",
         "type": "object",
         "additionalProperties": false,
         "required": ["name", "colors"],

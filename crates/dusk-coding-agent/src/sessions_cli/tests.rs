@@ -1,4 +1,4 @@
-//! Unit tests for `pi sessions` and `pi stats`: durations, flags, short ids, the terminal
+//! Unit tests for `dusk sessions` and `dusk stats`: durations, flags, short ids, the terminal
 //! confirmation, and stats over every kind of billed entry.
 
 use std::path::{Path, PathBuf};
@@ -91,6 +91,38 @@ fn user(text: &str, at: i64) -> Value {
 fn assistant(provider: &str, model: &str, input: u64, cost: f64, at: i64) -> Value {
     json!({"type": "message", "message": {"role": "assistant", "content": [], "api": "x", "provider": provider,
         "model": model, "usage": usage(input, cost), "stopReason": "stop", "timestamp": at}})
+}
+
+#[test]
+fn prune_uses_project_session_settings_only_after_trust() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = tmp.path().join("agent");
+    let cwd = tmp.path().join("project");
+    let config = crate::resources::brand::project_config_dir(&cwd);
+    std::fs::create_dir_all(&config).unwrap();
+    let outside =
+        write_session(&tmp.path().join("separate"), &cwd, "outside-session", pi_ai::now_ms() - 48 * HOUR, &[]);
+    std::fs::write(config.join("settings.json"), json!({"sessionDir":outside.parent().unwrap()}).to_string()).unwrap();
+    let args = strings(&["prune", "--all", "--older-than", "1d", "--dry-run"]);
+    assert!(run_sessions(&args, &cwd, &agent, None).stdout.contains("No sessions"));
+
+    crate::resources::trust::ProjectTrustStore::new(&agent).set(&cwd, Some(true)).unwrap();
+    assert!(run_sessions(&args, &cwd, &agent, None).stdout.contains("Would delete 1 session"));
+    assert!(outside.exists());
+}
+
+#[test]
+fn session_commands_read_metadata_without_collecting_the_search_text() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cwd = tmp.path().join("project");
+    let at = pi_ai::now_ms() - 48 * HOUR;
+    let path = write_session(tmp.path(), &cwd, "fixture", at, &[user("first", at), user("searchable", at + 1)]);
+    let metadata = crate::session::listing::build_session_metadata(&path).unwrap();
+    let full = crate::session::listing::build_session_info(&path).unwrap();
+    assert_eq!(metadata.first_message, "first");
+    assert_eq!(metadata.modified, full.modified);
+    assert!(metadata.all_messages_text.is_empty());
+    assert_eq!(full.all_messages_text.as_ref(), "first searchable");
 }
 
 #[test]

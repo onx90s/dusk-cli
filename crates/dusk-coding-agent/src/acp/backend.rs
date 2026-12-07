@@ -1,5 +1,5 @@
 //! What ACP mode needs from pi, in the shapes of pi's RPC commands (upstream drives a
-//! `pi --mode rpc` child; here [`super::runtime::RuntimeBackend`] drives the session in-process).
+//! `dusk --mode rpc` child; here [`super::runtime::RuntimeBackend`] drives the session in-process).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -66,7 +66,7 @@ pub trait PiBackend: Send + Sync {
     async fn dispose(&self);
 }
 
-/// Creates pi sessions: a new one in `cwd`, or the stored one at `session_file`, with the MCP
+/// Creates dusk sessions: a new one in `cwd`, or the stored one at `session_file`, with the MCP
 /// servers the ACP client supplied for it.
 #[async_trait]
 pub trait BackendFactory: Send + Sync {

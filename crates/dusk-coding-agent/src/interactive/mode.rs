@@ -8,9 +8,10 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::agent_session::activity_feed::ActivityFeed;
 use pi_ai::{AssistantMessage, ContentBlock};
 use pi_tui::{ComponentRef, Container, EditorOptions, ProcessTerminal, TerminalRef, Tui, component, ui_loop};
-use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
 use super::InteractiveOptions;
 use super::bridge::EventBridge;
@@ -33,8 +34,10 @@ pub(super) const DEFAULT_WORKING_MESSAGE: &str = "Working";
 
 /// A prompt for the prompt worker, which runs them one after another.
 pub(super) struct PromptRequest {
+    pub session: Arc<AgentSession>,
     pub text: String,
     pub images: Vec<ContentBlock>,
+    queued_at: Option<Instant>,
 }
 
 /// A message typed while compaction runs, sent once it ends.
@@ -75,22 +78,35 @@ pub(super) struct ModeState {
     pub hidden_thinking_label: String,
     pub chat_style: crate::extension_ui::ChatStyle,
     pub skill_commands: HashMap<String, PathBuf>,
+    pub slash_commands: Vec<String>,
     pub is_bash_mode: bool,
     pub bash_component: Option<Rc<RefCell<BashExecutionComponent>>>,
     pub pending_bash_components: Vec<Rc<RefCell<BashExecutionComponent>>>,
     pub compaction_escape: Option<Option<Action>>,
     pub retry_escape: Option<Option<Action>>,
-    pub compaction_queue: Vec<CompactionQueued>,
+    pub compaction_queue: std::collections::HashMap<String, Vec<CompactionQueued>>,
     pub active_status: Option<SharedIndicator>,
     pub active_status_embedded: bool,
     pub working_visible: bool,
+    pub run_started_at: Option<Instant>,
+    pub main_activity: super::activity::RunActivity,
+    pub activity_feed: ActivityFeed,
+    pub placeholder_index: usize,
+    pub goal_workers: HashMap<String, tokio_util::sync::CancellationToken>,
     pub header: Option<Rc<RefCell<ExpandableText>>>,
+    #[cfg(not(feature = "onx-native"))]
     pub bug_hint_shown: bool,
     /// Login options for `/login` completion, refreshed after each login and logout.
     pub login_providers: Vec<crate::interactive_components::login::AuthSelectorProvider>,
     pub main_screen_state: Option<pi_tui::TuiMainScreenRenderState>,
     pub extensions: super::extension_view::ExtensionUiState,
     pub message_display: super::message_display::MessageDisplayCache,
+    /// The ticker that refreshes the `/swarm` status row while a run is active.
+    #[cfg(feature = "onx-native")]
+    pub swarm_watch: Option<tokio::task::AbortHandle>,
+    /// The swarm run whose final report was already printed.
+    #[cfg(feature = "onx-native")]
+    pub swarm_report_shown: Option<String>,
 }
 
 impl ModeState {
@@ -114,23 +130,34 @@ impl ModeState {
             hide_thinking_block: settings.hide_thinking_block(),
             output_pad: usize::from(settings.output_pad()),
             hidden_thinking_label: DEFAULT_HIDDEN_THINKING_LABEL.to_string(),
-            chat_style: Default::default(),
+            chat_style: crate::extension_ui::default_chat_style(),
             skill_commands: HashMap::new(),
+            slash_commands: Vec::new(),
             is_bash_mode: false,
             bash_component: None,
             pending_bash_components: Vec::new(),
             compaction_escape: None,
             retry_escape: None,
-            compaction_queue: Vec::new(),
+            compaction_queue: std::collections::HashMap::new(),
             active_status: None,
             active_status_embedded: false,
             working_visible: true,
+            run_started_at: None,
+            main_activity: super::activity::RunActivity::default(),
+            activity_feed: ActivityFeed::default(),
+            placeholder_index: 0,
+            goal_workers: HashMap::new(),
             header: None,
+            #[cfg(not(feature = "onx-native"))]
             bug_hint_shown: false,
             login_providers: Vec::new(),
             main_screen_state: None,
             extensions: Default::default(),
             message_display: Default::default(),
+            #[cfg(feature = "onx-native")]
+            swarm_watch: None,
+            #[cfg(feature = "onx-native")]
+            swarm_report_shown: None,
         }
     }
 }
@@ -148,6 +175,8 @@ pub struct InteractiveMode {
     pub(super) bridge: Arc<EventBridge>,
     pub(super) ui: Layout,
     pub(super) editor: EditorHandle,
+    #[cfg(all(feature = "voice", any(target_os = "linux", windows)))]
+    pub(super) voice: RefCell<super::voice::Voice>,
     pub(super) selector: Rc<SelectorSlot>,
     pub(super) dialogs: RefCell<super::prompts::DialogStack>,
     pub(super) footer: Rc<RefCell<FooterComponent>>,
@@ -155,8 +184,7 @@ pub struct InteractiveMode {
     theme: RefCell<Option<InteractiveThemeController>>,
     pub(super) program_status: RefCell<ProgramStatusReporter>,
     pub(super) state: RefCell<ModeState>,
-    prompts: UnboundedSender<PromptRequest>,
-    prompt_receiver: RefCell<Option<UnboundedReceiver<PromptRequest>>>,
+    prompt_workers: RefCell<HashMap<String, UnboundedSender<PromptRequest>>>,
 }
 
 impl InteractiveMode {
@@ -173,7 +201,6 @@ impl InteractiveMode {
             Some(terminal) => (terminal, false),
             None => (Rc::new(RefCell::new(ProcessTerminal::new())) as TerminalRef, true),
         };
-        let (prompts, prompt_receiver) = unbounded_channel();
         let mode = Rc::new_cyclic(|weak: &Weak<InteractiveMode>| {
             let tui = create_tui(tui_mode, terminal.clone(), &settings, &agent_dir, weak.clone());
             tui.set_clear_on_shrink(settings.clear_on_shrink());
@@ -183,6 +210,9 @@ impl InteractiveMode {
             };
             let custom_editor = CustomEditor::new(&tui, get_editor_theme(), editor_options, true);
             let editor = custom_editor.handle();
+            if cfg!(feature = "onx-native") {
+                editor.set_plain_editor(true);
+            }
             let editor_component: ComponentRef = component(custom_editor);
             let mut editor_container = Container::new();
             editor_container.add_child(editor_component.clone());
@@ -206,6 +236,8 @@ impl InteractiveMode {
                 bridge: EventBridge::new(ui_loop::waker()),
                 ui,
                 editor,
+                #[cfg(all(feature = "voice", any(target_os = "linux", windows)))]
+                voice: RefCell::default(),
                 selector,
                 dialogs: RefCell::default(),
                 footer,
@@ -213,18 +245,46 @@ impl InteractiveMode {
                 theme: RefCell::new(None),
                 program_status: RefCell::new(ProgramStatusReporter::default()),
                 state: RefCell::new(ModeState::new(&settings)),
-                prompts,
-                prompt_receiver: RefCell::new(Some(prompt_receiver)),
+                prompt_workers: RefCell::new(HashMap::new()),
             }
         });
         mode.install_theme_controller();
+        mode.editor.set_placeholder(super::placeholders::prompt_hint(0));
         mode.install_debug_handler(&mode.tui());
         let bridge = mode.bridge.clone();
+        runtime.set_multi_session(true);
         runtime.set_rebind_session(Some(Arc::new(move |session: &Arc<AgentSession>| bridge.rebind(session))));
         let bridge = Arc::downgrade(&mode.bridge);
         runtime.set_before_session_invalidate(Some(Arc::new(move || match bridge.upgrade() {
-            Some(bridge) => bridge.call_and_wait(|mode| mode.reset_extension_ui()),
+            Some(bridge) => bridge.call_and_wait(|mode| {
+                mode.bridge.detach();
+                mode.reset_extension_ui();
+            }),
             None => Box::pin(async {}),
+        })));
+        let change_bridge = Arc::downgrade(&mode.bridge);
+        runtime.set_change_callback(Some(Arc::new(move |change| {
+            if let Some(bridge) = change_bridge.upgrade() {
+                bridge.call(move |mode| {
+                    if let crate::agent_session::SessionRuntimeChange::CompactionEnd { session_id, will_retry } = change
+                    {
+                        if let Some(session) = mode.runtime.retained_session(&session_id) {
+                            mode.flush_compaction_queue_for(session, will_retry);
+                        }
+                    } else if let crate::agent_session::SessionRuntimeChange::Settled { session_id } = &change {
+                        let runtime = mode.runtime.clone();
+                        let session = runtime.retained_session(session_id);
+                        mode.spawn(move |_| async move {
+                            if let Some(session) = session {
+                                session.wait_for_idle().await;
+                            }
+                            runtime.prune_background().await;
+                        });
+                    }
+                    mode.prune_prompt_workers();
+                    mode.request_render();
+                });
+            }
         })));
         mode
     }
@@ -309,27 +369,46 @@ impl InteractiveMode {
     }
 
     pub(super) fn queue_prompt(&self, text: String, images: Vec<ContentBlock>) {
-        let _ = self.prompts.send(PromptRequest { text, images });
+        self.queue_prompt_for(self.session(), text, images);
     }
 
-    /// Run queued prompts one at a time on the runtime, reporting failures in the chat.
-    pub(super) fn start_prompt_worker(&self) {
-        let Some(mut receiver) = self.prompt_receiver.borrow_mut().take() else { return };
-        let weak = self.weak.clone();
-        tokio::task::spawn_local(async move {
-            while let Some(request) = receiver.recv().await {
-                let Some(session) = weak.upgrade().map(|mode| mode.session()) else { break };
-                let run = tokio::spawn(async move { session.prompt(&request.text, request.images).await });
-                let error = match run.await {
-                    Ok(Ok(_)) => None,
-                    Ok(Err(error)) => Some(format!("{error:#}")),
-                    Err(error) => Some(error.to_string()),
-                };
-                if let (Some(error), Some(mode)) = (error, weak.upgrade()) {
-                    mode.show_error(&error);
+    pub(super) fn queue_prompt_for(&self, session: Arc<AgentSession>, text: String, images: Vec<ContentBlock>) {
+        let id = session.session_id();
+        let mut workers = self.prompt_workers.borrow_mut();
+        let sender = workers.entry(id.clone()).or_insert_with(|| {
+            let (sender, mut receiver) = unbounded_channel::<PromptRequest>();
+            let weak = self.weak.clone();
+            tokio::task::spawn_local(async move {
+                while let Some(request) = receiver.recv().await {
+                    let Some(mode) = weak.upgrade() else { break };
+                    if let Some(queued_at) = request.queued_at {
+                        eprintln!("Prompt queue: {}ms", queued_at.elapsed().as_millis());
+                    }
+                    let active = Arc::ptr_eq(&mode.session(), &request.session);
+                    let run = tokio::spawn(async move { request.session.prompt(&request.text, request.images).await });
+                    if let Err(error) = super::shutdown::joined(run.await) {
+                        if active {
+                            mode.show_error(&format!("{error:#}"));
+                        } else {
+                            eprintln!("Warning: background session prompt failed: {error:#}");
+                        }
+                    }
+                    if active {
+                        mode.update_pending_messages_display();
+                    }
                 }
-            }
+            });
+            sender
         });
+        let queued_at = crate::diagnostics::timings::timer().enabled().then(Instant::now);
+        let _ = sender.send(PromptRequest { session, text, images, queued_at });
+    }
+
+    /// Drop prompt workers for sessions the runtime no longer retains.
+    pub(super) fn prune_prompt_workers(&self) {
+        let retained: std::collections::HashSet<_> =
+            self.runtime.session_summaries().into_iter().map(|session| session.id).collect();
+        self.prompt_workers.borrow_mut().retain(|id, _| retained.contains(id));
     }
 
     fn install_theme_controller(&self) {
@@ -463,7 +542,6 @@ impl InteractiveMode {
             });
         }
         self.init().await;
-        self.start_prompt_worker();
         self.show_startup_warnings();
         self.send_startup_messages();
         while !self.is_exited() {

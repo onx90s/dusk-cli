@@ -1,5 +1,5 @@
-//! `pi mcp` through the binary: servers added with `pi mcp add` connect in `pi mcp list` and
-//! give print mode their tools, `--no-mcp` leaves them out, and `pi mcp remove` drops them.
+//! `dusk mcp` through the binary: servers added with `dusk mcp add` connect in `dusk mcp list` and
+//! give print mode their tools, `--no-mcp` leaves them out, and `dusk mcp remove` drops them.
 
 #[cfg(unix)]
 mod unix {

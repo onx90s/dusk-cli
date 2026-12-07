@@ -31,8 +31,7 @@ fn sorted(mut sessions: Vec<SessionInfo>) -> Vec<SessionInfo> {
     sessions
 }
 
-/// Reads `files` in order, reporting each one and publishing the partial list on the first
-/// file, every `interval` files, and the last file.
+/// Reads files in order, publishing the first and periodic partial lists before the final result.
 fn load_infos(
     files: &[PathBuf],
     interval: usize,
@@ -46,13 +45,13 @@ fn load_infos(
         if cancel.is_cancelled() {
             break;
         }
-        sessions.extend(build_session_info(path));
+        sessions.extend(build_session_info(path).filter(include));
         let loaded = index + 1;
-        let publish = loaded == 1 || loaded % interval == 0 || loaded == total;
-        let partial = publish.then(|| sorted(sessions.iter().filter(|session| include(session)).cloned().collect()));
-        report(loaded, total, partial);
+        if loaded < total && (loaded == 1 || loaded % interval == 0) {
+            report(loaded, total, Some(sorted(sessions.clone())));
+        }
     }
-    sorted(sessions.into_iter().filter(|session| include(session)).collect())
+    sorted(sessions)
 }
 
 fn sessions_in_dir(
@@ -73,11 +72,12 @@ fn spawn_listing(
     cancel: CancellationToken,
 ) -> SessionsFuture {
     Box::pin(async move {
-        let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+        // A slow UI must not retain an unbounded queue of full search snapshots.
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(1);
         let token = cancel.clone();
         let handle = tokio::task::spawn_blocking(move || {
             let report = move |loaded, total, partial| {
-                let _ = sender.send((loaded, total, partial));
+                let _ = sender.blocking_send((loaded, total, partial));
             };
             job(&report, &token)
         });

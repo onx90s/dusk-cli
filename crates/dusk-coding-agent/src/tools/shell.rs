@@ -65,7 +65,12 @@ pub type ShellSpawnHook = Arc<dyn Fn(ShellSpawnContext) -> ShellSpawnContext + S
 /// Supplies the `PI_*` session variables; the default reads [`set_session_environment`].
 pub type SessionEnvironmentFn = Arc<dyn Fn() -> BTreeMap<String, String> + Send + Sync>;
 
+pub(crate) type BackgroundCommand =
+    Box<dyn FnOnce(CancellationToken) -> futures::future::BoxFuture<'static, anyhow::Result<AgentToolResult>> + Send>;
+pub(crate) type BackgroundLauncher = Arc<dyn Fn(String, BackgroundCommand) -> anyhow::Result<u64> + Send + Sync>;
+
 /// A shell tool. `bash` and `powershell` are both this type with different configs.
+#[derive(Clone)]
 pub struct ShellTool {
     pub(super) config: ShellToolConfig,
     pub(super) cwd: PathBuf,
@@ -75,12 +80,15 @@ pub struct ShellTool {
     pub(super) expose_session_environment: bool,
     pub(super) spawn_hook: Option<ShellSpawnHook>,
     pub(super) session_environment: Option<SessionEnvironmentFn>,
+    pub(crate) background_launcher: Option<BackgroundLauncher>,
 }
 
 #[derive(Deserialize)]
 struct ShellArgs {
     command: String,
     timeout: Option<f64>,
+    #[serde(default)]
+    background: bool,
 }
 
 impl ShellTool {
@@ -99,6 +107,7 @@ impl ShellTool {
             expose_session_environment: true,
             spawn_hook: None,
             session_environment: None,
+            background_launcher: None,
         }
     }
 
@@ -225,18 +234,26 @@ impl AgentTool for ShellTool {
     }
 
     fn parameters(&self) -> Value {
-        json!({
+        let mut schema = json!({
             "type": "object",
             "properties": {
                 "command": { "type": "string", "description": "Shell command to execute" },
                 "timeout": { "type": "number", "description": "Timeout in seconds (optional, no default timeout)" }
             },
             "required": ["command"]
-        })
+        });
+        if self.background_launcher.is_some() {
+            schema["properties"]["background"] = json!({"type":"boolean", "description":"Start a tracked background job and return its ID immediately. Dusk will deliver success or failure automatically; tell the user which command is running in background and that you will report back when it finishes."});
+        }
+        schema
     }
 
     fn output_schema(&self) -> Option<Value> {
-        Some(shell_output_schema())
+        let mut schema = shell_output_schema();
+        if self.background_launcher.is_some() {
+            schema = json!({"oneOf":[schema, {"type":"object", "properties":{"job_id":{"type":"integer"},"status":{"const":"running"},"command":{"type":"string"}}, "required":["job_id","status"]}]});
+        }
+        Some(schema)
     }
 
     fn constrained_sampling(&self) -> Option<Value> {
@@ -248,10 +265,15 @@ impl AgentTool for ShellTool {
     }
 
     fn prompt_guidelines(&self) -> Vec<String> {
-        if !self.expose_session_environment {
-            return Vec::new();
+        let mut guidelines: Vec<String> = if self.expose_session_environment {
+            self.config.prompt_guidelines.iter().map(|guideline| guideline.to_string()).collect()
+        } else {
+            Vec::new()
+        };
+        if self.background_launcher.is_some() {
+            guidelines.push("For long-running independent shell commands, use background: true instead of &, nohup, or polling. Immediately report the command and job ID as running (not finished), and report its final outcome only after Dusk delivers completion.".into());
         }
-        self.config.prompt_guidelines.iter().map(|guideline| guideline.to_string()).collect()
+        guidelines
     }
 
     async fn execute(
@@ -262,6 +284,67 @@ impl AgentTool for ShellTool {
         on_update: ToolUpdateCallback,
     ) -> anyhow::Result<AgentToolResult> {
         let args: ShellArgs = parse_args(self.config.name, args)?;
+        if args.background {
+            anyhow::ensure!(!cancel.is_cancelled(), "Command aborted");
+            super::shell_process::resolve_timeout(args.timeout)?;
+            let launch = self
+                .background_launcher
+                .as_ref()
+                .ok_or_else(|| anyhow!("Background commands are not enabled in this session"))?;
+            let mut tool = self.clone();
+            tool.background_launcher = None;
+            let command = args.command.clone();
+            let label = summarize_command_label(&command);
+            let job =
+                launch(command, Box::new(move |token| Box::pin(async move { tool.run(args, token, None).await })))?;
+            let mut result = AgentToolResult::text(format!(
+                "Background command #{job} started (running in background, NOT finished yet): `{label}`.\nInform the user clearly that `{label}` (job #{job}) is running in the background and that you will notify them once it finishes. Completion will arrive automatically; do not poll."
+            ));
+            result.details = Some(json!({
+                "background": true,
+                "jobId": job,
+                "command": label,
+                "status": "running",
+            }));
+            result.structured_content = Some(json!({"job_id":job,"status":"running","command":label}));
+            return Ok(result);
+        }
+        self.run(args, cancel, Some(on_update)).await
+    }
+}
+
+pub(crate) fn summarize_command_label(command: &str) -> String {
+    const MAX_CHARS: usize = 120;
+    let mut label = String::new();
+    let mut count = 0usize;
+    for part in command.split_whitespace() {
+        let mut wrote_part = false;
+        for ch in part.chars().filter(|ch| !ch.is_control()) {
+            if !wrote_part && !label.is_empty() {
+                if count >= MAX_CHARS {
+                    return label;
+                }
+                label.push(' ');
+                count += 1;
+            }
+            if count >= MAX_CHARS {
+                return label;
+            }
+            label.push(ch);
+            count += 1;
+            wrote_part = true;
+        }
+    }
+    label
+}
+
+impl ShellTool {
+    async fn run(
+        &self,
+        args: ShellArgs,
+        cancel: CancellationToken,
+        on_update: Option<ToolUpdateCallback>,
+    ) -> anyhow::Result<AgentToolResult> {
         let spawn = self.spawn_context(&args.command);
         let stream = Arc::new(Mutex::new(Stream {
             acc: OutputAccumulator::new(self.config.temp_file_prefix),
@@ -269,7 +352,9 @@ impl AgentTool for ShellTool {
             dirty: false,
             last_update: None,
         }));
-        on_update(AgentToolResult::default());
+        if let Some(update) = &on_update {
+            update(AgentToolResult::default());
+        }
         let on_data = {
             let (stream, on_update) = (stream.clone(), on_update.clone());
             Arc::new(move |data: &[u8]| {
@@ -281,7 +366,9 @@ impl AgentTool for ShellTool {
                     stream.acc.append(data);
                     stream.dirty = true;
                 }
-                if let Some(update) = take_update(&stream, false) {
+                if let Some(on_update) = &on_update
+                    && let Some(update) = take_update(&stream, false)
+                {
                     on_update(update);
                 }
             })
@@ -290,19 +377,21 @@ impl AgentTool for ShellTool {
         let options = ShellExecOptions { on_data, cancel, timeout: args.timeout, env: Some(spawn.env) };
         let exec = self.operations.exec(&spawn.command, &spawn.cwd, options);
         tokio::pin!(exec);
-        let mut ticker = tokio::time::interval(UPDATE_THROTTLE);
-        let result = loop {
-            tokio::select! {
-                result = &mut exec => break result,
-                _ = ticker.tick() => {
-                    if let Some(update) = take_update(&stream, false) {
-                        on_update(update);
+        let result = if let Some(on_update) = &on_update {
+            let mut ticker = tokio::time::interval(UPDATE_THROTTLE);
+            loop {
+                tokio::select! {
+                    result = &mut exec => break result,
+                    _ = ticker.tick() => {
+                        if let Some(update) = take_update(&stream, false) { on_update(update); }
                     }
                 }
             }
+        } else {
+            exec.await
         };
 
-        let mut stream = finish(&stream, &on_update);
+        let mut stream = finish(&stream, on_update.as_ref());
         let snap = stream.acc.snapshot(true);
         stream.acc.close_temp_file();
         let exit_code = match result {
@@ -322,6 +411,8 @@ impl AgentTool for ShellTool {
         let Some(code) = exit_code else {
             return Err(anyhow!(append_status(&text, "Command terminated without an exit code")));
         };
+        let mut details = details.unwrap_or_else(|| json!({}));
+        details["exitCode"] = json!(code);
         let wall_time = (started.elapsed().as_millis() as f64 / 100.0).round() / 10.0;
         let full = stream.acc.read_full_output(STRUCTURED_OUTPUT_MAX_BYTES);
         let mut structured = json!({ "output": full.content, "truncated": full.truncated });
@@ -337,7 +428,7 @@ impl AgentTool for ShellTool {
         };
         Ok(AgentToolResult {
             content: vec![ContentBlock::text(text)],
-            details,
+            details: Some(details),
             structured_content: Some(structured),
             is_error,
             ..Default::default()
@@ -346,13 +437,15 @@ impl AgentTool for ShellTool {
 }
 
 /// Stop taking output, finish decoding, and emit the last pending update.
-fn finish<'a>(stream: &'a Mutex<Stream>, on_update: &ToolUpdateCallback) -> std::sync::MutexGuard<'a, Stream> {
+fn finish<'a>(stream: &'a Mutex<Stream>, on_update: Option<&ToolUpdateCallback>) -> std::sync::MutexGuard<'a, Stream> {
     {
         let mut guard = stream.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         guard.accepting = false;
         guard.acc.finish();
     }
-    if let Some(update) = take_update(stream, true) {
+    if let Some(on_update) = on_update
+        && let Some(update) = take_update(stream, true)
+    {
         on_update(update);
     }
     stream.lock().unwrap_or_else(|poisoned| poisoned.into_inner())

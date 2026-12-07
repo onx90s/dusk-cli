@@ -9,17 +9,21 @@ pub(in crate::interactive) mod support;
 use serde_json::json;
 
 use crate::packages::marketplace::host_target;
+#[cfg(not(feature = "onx-native"))]
+use crate::settings::ResourceKind;
+use crate::settings::SettingsScope;
 use crate::settings::schema::PackageSource;
-use crate::settings::{ResourceKind, SettingsScope};
 use support::{BINARY, MockMarketplace, Ui, local, start};
 
 const CTRL_I: &str = "\x1b[105;5u";
 const CTRL_D: &str = "\x1b[100;5u";
+#[cfg(not(feature = "onx-native"))]
 const CTRL_R: &str = "\x1b[114;5u";
 const CTRL_U: &str = "\x1b[117;5u";
 const ESCAPE: &str = "\x1b[27u";
 const SOURCE: &str = "marketplace:todo";
 
+#[cfg(not(feature = "onx-native"))]
 const HELLO: &str = r#"export default function (pi) {
 	pi.registerCommand("hello-browser", { description: "Say hello", handler: async () => {} });
 }
@@ -34,6 +38,7 @@ fn todo_dir(ui: &Ui) -> std::path::PathBuf {
     ui.agent_dir.join("marketplace/packages/todo")
 }
 
+#[cfg(not(feature = "onx-native"))]
 fn hello_loaded(ui: &Ui) -> bool {
     ui.loaded_extensions().iter().any(|path| path.ends_with("hello.ts"))
 }
@@ -57,7 +62,7 @@ async fn installs_and_removes_a_marketplace_extension() {
         ui.wait_for("Ctrl+R to reload").await;
         let manifest: serde_json::Value =
             serde_json::from_slice(&std::fs::read(todo_dir(&ui).join("package.json")).unwrap()).unwrap();
-        assert_eq!(manifest["name"], "@pi-rust-extensions/todo");
+        assert_eq!(manifest["name"], "@dusk-cli-extensions/todo");
         assert_eq!(manifest["pi"]["native"][0]["args"], json!(["todo"]));
         assert_eq!(manifest["piMarketplace"]["tag"], "v1.0.0");
 
@@ -119,6 +124,7 @@ async fn ctrl_u_updates_an_installed_marketplace_extension() {
     .await;
 }
 
+#[cfg(not(feature = "onx-native"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn disabling_a_js_extension_unloads_it_after_reload() {
     local(async {

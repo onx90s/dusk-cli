@@ -1,6 +1,7 @@
 //! Login UI: the provider selector, the Radius menu, the login dialog with its auth URL, and
 //! the bridge that runs a login flow (OAuth, API key, llama.cpp URL) through the dialog.
 
+mod accounts;
 mod auth_url;
 mod dialog;
 mod interaction;
@@ -9,8 +10,10 @@ mod menu;
 mod provider_selector;
 mod radius_menu;
 
+pub(crate) use accounts::{LoginAccountAction, LoginAccountSelector};
 pub use auth_url::{AuthUrl, BrowserOpenFn, ClipboardCopyFn, system_browser, system_clipboard};
 pub use dialog::{DeviceCodeInfo, LoginDialog};
+pub(crate) use interaction::run_dialog_account_login;
 pub use interaction::{DialogInteraction, RADIUS_LOGIN_INTRO, dialog_interaction, notify_dialog, run_dialog_login};
 pub use llama_cpp::llama_cpp_post_login_guidance;
 pub use menu::{

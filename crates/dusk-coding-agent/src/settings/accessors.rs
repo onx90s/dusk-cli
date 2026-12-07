@@ -46,6 +46,7 @@ pub struct CompactionConfig {
     pub enabled: bool,
     pub reserve_tokens: u64,
     pub keep_recent_tokens: u64,
+    pub max_context_percent: Option<u8>,
 }
 
 /// Resource list kinds that both settings scopes can contribute.
@@ -155,7 +156,15 @@ impl SettingsManager {
         fullscreen_scrollbar,
         FullscreenScrollbar
     );
-    nested_flag!(show_images, set_show_images, "terminal", "showImages", terminal, show_images, true);
+    nested_flag!(
+        show_images,
+        set_show_images,
+        "terminal",
+        "showImages",
+        terminal,
+        show_images,
+        !cfg!(feature = "onx-native")
+    );
     nested_flag!(
         show_terminal_progress,
         set_show_terminal_progress,
@@ -189,6 +198,30 @@ impl SettingsManager {
         self.state().merged.default_model.clone()
     }
 
+    pub fn subagent_model(&self) -> Option<String> {
+        self.state().global_typed.subagent_model.clone()
+    }
+
+    pub fn subagent_use_cheapest_model(&self) -> bool {
+        self.state().global_typed.subagent_use_cheapest_model.unwrap_or(true)
+    }
+
+    pub fn set_subagent_use_cheapest_model(&self, enabled: bool) {
+        self.set_global_value("subagentUseCheapestModel", Some(json!(enabled)));
+    }
+
+    pub fn subagent_thinking_level(&self) -> Option<ThinkingLevel> {
+        self.state().global_typed.subagent_thinking_level
+    }
+
+    pub fn swarm_model(&self) -> Option<String> {
+        self.state().global_typed.swarm_model.clone()
+    }
+
+    pub fn swarm_thinking_level(&self) -> Option<ThinkingLevel> {
+        self.state().global_typed.swarm_thinking_level
+    }
+
     pub fn set_default_provider(&self, provider: &str) {
         self.set_global_value("defaultProvider", Some(json!(provider)));
     }
@@ -211,7 +244,7 @@ impl SettingsManager {
 
     /// The `theme` setting as written, including `light/dark` pairs.
     pub fn theme_setting(&self) -> Option<String> {
-        self.state().merged.theme.clone()
+        self.state().merged.theme.clone().or_else(|| cfg!(feature = "onx-native").then(|| "mono".to_string()))
     }
 
     /// A fixed theme name; `None` for automatic `light/dark` pairs.
@@ -299,6 +332,11 @@ impl SettingsManager {
                 .keep_recent_tokens
                 .or(compaction.keep_recent_tokens)
                 .unwrap_or(COMPACTION_KEEP_RECENT_TOKENS),
+            max_context_percent: entry
+                .max_context_percent
+                .or(compaction.max_context_percent)
+                .filter(|&percent| percent > 0)
+                .map(|percent| percent.min(100)),
         }
     }
 
@@ -436,6 +474,7 @@ impl SettingsManager {
         match self.state().merged.quiet_startup {
             Some(Value::Bool(true)) => QuietStartup::On,
             Some(Value::String(ref value)) if value == "header" => QuietStartup::Header,
+            None if cfg!(feature = "onx-native") => QuietStartup::On,
             _ => QuietStartup::Off,
         }
     }

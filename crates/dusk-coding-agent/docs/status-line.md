@@ -1,11 +1,11 @@
 # Status line
 
-The custom status line is the `marketplace:statusline` extension. Earlier pi-rust versions had it built in.
+The custom status line is the `marketplace:statusline` extension. Earlier Dusk CLI versions had it built in.
 
 To install it:
 
 ```bash
-pi install marketplace:statusline
+dusk install marketplace:statusline
 ```
 
 You can also install it from `/extensions`. The extension adds `/statusline` and reads the `statusLine` setting in `~/.pi/agent/settings.json`, so an existing setting continues to work. See the extension's documentation in [yannelli/pi-rust-extensions](https://github.com/yannelli/pi-rust-extensions).
@@ -22,4 +22,4 @@ When `statusLine` is set and the extension is not installed, interactive mode as
 - **Not now** asks again at the next start.
 - **Do not ask again** saves the choice in `~/.pi/agent/marketplace/migrations.json`. pi does not change `settings.json`.
 
-If pi cannot get the extension, for example offline, it shows the `pi install marketplace:statusline` command. Without the extension, `/statusline` shows the same command. `pi doctor` shows a warning when `statusLine` is set and the extension is not installed.
+If pi cannot get the extension, for example offline, it shows the `dusk install marketplace:statusline` command. Without the extension, `/statusline` shows the same command. `dusk doctor` shows a warning when `statusLine` is set and the extension is not installed.

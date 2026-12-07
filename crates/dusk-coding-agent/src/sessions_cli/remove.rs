@@ -1,4 +1,4 @@
-//! `pi sessions rm` and `pi sessions prune`: delete session files after a confirmation, or
+//! `dusk sessions rm` and `dusk sessions prune`: delete session files after a confirmation, or
 //! with `--yes`. A target that does not resolve to exactly one session stops the whole command.
 
 use std::path::Path;
@@ -12,7 +12,7 @@ use crate::cli::CommandOutput;
 use crate::resources::brand::APP_NAME;
 use crate::session::SessionInfo;
 use crate::session::ids::resolve_path_from;
-use crate::session::listing::build_session_info;
+use crate::session::listing::build_session_metadata;
 
 fn failure(stderr: String) -> CommandOutput {
     CommandOutput { code: 1, stdout: String::new(), stderr }
@@ -37,7 +37,7 @@ impl Lookup<'_> {
     fn resolve(&mut self, target: &str) -> Result<SessionInfo, String> {
         if target.contains(['/', '\\']) || target.ends_with(".jsonl") {
             let path = resolve_path_from(Path::new(target), &self.scope.cwd);
-            return build_session_info(&path).ok_or_else(|| format!("Not a session file: {}", path.display()));
+            return build_session_metadata(&path).ok_or_else(|| format!("Not a session file: {}", path.display()));
         }
         if target.is_empty() {
             return Err("Empty session id".into());
