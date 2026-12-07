@@ -8,7 +8,7 @@ use super::report::{Item, Section};
 use super::scan::Lang;
 
 const CODING_AGENT: &str = "packages/coding-agent/src";
-const RUST_AGENT: &str = "crates/pi-coding-agent/src";
+const RUST_AGENT: &str = "crates/dusk-coding-agent/src";
 
 /// Run `fill` on a fresh section; an error becomes a skipped section with that reason.
 pub fn build(id: &'static str, title: &'static str, fill: impl FnOnce(&mut Section) -> Result<(), String>) -> Section {
@@ -125,7 +125,7 @@ pub fn slash_commands(upstream: &Path, root: &Path) -> Section {
             .iter()
             .filter_map(|path| std::fs::read_to_string(path).ok())
             .find_map(|text| const_array_entries(&text, "BUILTIN_SLASH_COMMANDS", Lang::Rust))
-            .ok_or("no BUILTIN_SLASH_COMMANDS under crates/pi-coding-agent/src/interactive")?;
+            .ok_or("no BUILTIN_SLASH_COMMANDS under crates/dusk-coding-agent/src/interactive")?;
         compare(section, &set(up), &set(local), "built-in slash commands");
         Ok(())
     })
@@ -202,8 +202,11 @@ pub fn packages(upstream: &Path, root: &Path) -> Section {
         if up.is_empty() {
             return Err("upstream directory not found or empty: packages".into());
         }
-        let crates = child_dirs(&root.join("crates"));
-        let local: BTreeSet<String> = crates.iter().filter(|name| name.starts_with("pi-")).cloned().collect();
+        let local: BTreeSet<String> = child_dirs(&root.join("crates"))
+            .iter()
+            .filter_map(|name| name.strip_prefix("dusk-"))
+            .map(|name| format!("pi-{name}"))
+            .collect();
         let mapped: BTreeSet<String> = up.iter().map(|name| format!("pi-{name}")).collect();
         section.notes.push(format!(
             "Upstream package `x` maps to crate `pi-x`. Upstream has {} packages; pi-rust has {} crates.",
@@ -240,6 +243,22 @@ mod tests {
         let stems = tool_stems(dir.path(), "ts", |stem, text| text.contains(&format!("name: \"{stem}\""))).unwrap();
         assert_eq!(stems, BTreeSet::from(["bash".to_string()]));
         assert!(tool_stems(&dir.path().join("none"), "ts", |_, _| true).is_err());
+    }
+
+    #[test]
+    fn dusk_directories_map_to_pi_package_names() {
+        let upstream = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        for path in ["packages/ai", "packages/tui"] {
+            std::fs::create_dir_all(upstream.path().join(path)).unwrap();
+        }
+        for path in ["crates/dusk-ai", "crates/dusk-coding-agent", "crates/pi-tui"] {
+            std::fs::create_dir_all(root.path().join(path)).unwrap();
+        }
+
+        let section = packages(upstream.path(), root.path());
+        assert_eq!(section.missing.iter().map(|item| item.name.as_str()).collect::<Vec<_>>(), ["tui"]);
+        assert_eq!(section.extra.iter().map(|item| item.name.as_str()).collect::<Vec<_>>(), ["pi-coding-agent"]);
     }
 
     #[test]

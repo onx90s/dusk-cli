@@ -6,10 +6,10 @@ Upstream pi makes its edit diffs with the npm package `diff` ([jsdiff](https://g
 
 | pi-rust | Upstream and jsdiff |
 | --- | --- |
-| `pi_durable::diff::diff_tokens` ([mod.rs](../../crates/pi-durable/src/diff/mod.rs)) | `Diff.diff`: the greedy Myers search, its tie-breaks, and its diagonal pruning |
-| `line_changes` ([line_tokens.rs](../../crates/pi-durable/src/diff/line_tokens.rs)) | `diffLines`: the line tokens and the search on them |
-| `generate_diff_string`, `generate_unified_patch`, `generate_edit_diff` ([lines.rs](../../crates/pi-durable/src/diff/lines.rs)) | Upstream `generateDiffString` and `generateUnifiedPatch`: `diffLines`, and `createTwoFilesPatch` with `FILE_HEADERS_ONLY` and the context size of the caller (default 4) |
-| `diff_words` ([words.rs](../../crates/pi-durable/src/diff/words.rs)), used by the diff view | `diffWords` and its whitespace cleanup, `dedupeWhitespaceInChangeObjects` |
+| `pi_durable::diff::diff_tokens` ([mod.rs](../../crates/dusk-durable/src/diff/mod.rs)) | `Diff.diff`: the greedy Myers search, its tie-breaks, and its diagonal pruning |
+| `line_changes` ([line_tokens.rs](../../crates/dusk-durable/src/diff/line_tokens.rs)) | `diffLines`: the line tokens and the search on them |
+| `generate_diff_string`, `generate_unified_patch`, `generate_edit_diff` ([lines.rs](../../crates/dusk-durable/src/diff/lines.rs)) | Upstream `generateDiffString` and `generateUnifiedPatch`: `diffLines`, and `createTwoFilesPatch` with `FILE_HEADERS_ONLY` and the context size of the caller (default 4) |
+| `diff_words` ([words.rs](../../crates/dusk-durable/src/diff/words.rs)), used by the diff view | `diffWords` and its whitespace cleanup, `dedupeWhitespaceInChangeObjects` |
 
 Extensions can give `contextLines` to `generateDiffString` and `generateUnifiedPatch`. The SDK accepts a non-negative integer or `Infinity`, and throws `ERR_PI_UNSUPPORTED` for other values.
 
@@ -39,7 +39,7 @@ An edit result stores the numbered display diff in `details.diff` and the unifie
    ```
 
    The script runs upstream `generateDiffString`, `createTwoFilesPatch`, and `diffWords` on about 38,000 generated inputs. The test compares each result with the port. Set `SEED` to try other inputs.
-3. Copy new results into the expected values in [tests.rs](../../crates/pi-durable/src/diff/tests.rs) and in the tests of `words.rs`. If the large case changes, put the new `largeSha256` of the script output into `large_diff_matches_upstream`.
+3. Copy new results into the expected values in [tests.rs](../../crates/dusk-durable/src/diff/tests.rs) and in the tests of `words.rs`. If the large case changes, put the new `largeSha256` of the script output into `large_diff_matches_upstream`.
 
 The check on 2026-11-21 used jsdiff 8.0.4 and found no differences in 7,935 line cases and 30,225 word cases.
 
@@ -47,6 +47,6 @@ For the large inputs, append `--large /path/to/sqlite3.c` to the oracle script c
 
 ## License
 
-jsdiff uses the BSD 3-Clause license, and the port is a close translation of its code, so pi-rust keeps the notice. The notice is in [LICENSE-jsdiff](../../crates/pi-durable/src/diff/LICENSE-jsdiff) and in the README license table. `about.hbs` adds it to `THIRD-PARTY-LICENSES.md`, which goes into each release archive.
+jsdiff uses the BSD 3-Clause license, and the port is a close translation of its code, so pi-rust keeps the notice. The notice is in [LICENSE-jsdiff](../../crates/dusk-durable/src/diff/LICENSE-jsdiff) and in the README license table. `about.hbs` adds it to `THIRD-PARTY-LICENSES.md`, which goes into each release archive.
 
-To do: `release.yml` copies the `LICENSE-*` file of each other ported part into the release archives. Add `crates/pi-durable/src/diff/LICENSE-jsdiff` to that `cp` line with a token that has the `workflow` scope.
+To do: `release.yml` copies the `LICENSE-*` file of each other ported part into the release archives. Add `crates/dusk-durable/src/diff/LICENSE-jsdiff` to that `cp` line with a token that has the `workflow` scope.

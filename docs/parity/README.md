@@ -10,7 +10,7 @@ pi-rust ports each feature of the TypeScript pi monorepo ([earendil-works/pi](ht
 | Upstream commit that this port is synced to | [`upstream.json`](upstream.json) (`syncedCommit`) |
 | Accepted differences | [`allowlist.json`](allowlist.json), each with a reason |
 | Open gaps | [`GAPS.md`](GAPS.md) |
-| Node API gaps in the extension runtime | `crates/pi-js/src/unsupported.rs` (`UNSUPPORTED_APIS`, `DIFFERENCES`) |
+| Node API gaps in the extension runtime | `crates/dusk-js/src/unsupported.rs` (`UNSUPPORTED_APIS`, `DIFFERENCES`) |
 | User-facing differences | "Differences from upstream pi" in the [README](../../README.md) |
 
 Compatibility rule: where upstream defines these items, they must match upstream byte for byte. The items are JSON field names, session files, settings keys, config paths, RPC and JSON event shapes, and the HTML export.
@@ -33,13 +33,13 @@ cargo xtask parity --upstream ../pi-upstream --out parity-report.md
 | Section | Upstream | pi-rust |
 | --- | --- | --- |
 | Commits after `syncedCommit` | `git log` on `packages/` | commit messages that name the upstream short SHA |
-| CLI flags | `packages/coding-agent/src/cli/args.ts` | `crates/pi-coding-agent/src/cli.rs`, `cli_help.rs` |
-| Settings keys | `packages/coding-agent/src/core/settings-schema.ts` | `crates/pi-coding-agent/src/settings/schema.rs` |
-| Slash commands | `packages/coding-agent/src/core/slash-commands.ts` | `crates/pi-coding-agent/src/interactive/` |
-| Built-in tools | `packages/coding-agent/src/core/tools/` | `crates/pi-coding-agent/src/tools/` |
-| Model catalog | `packages/ai/src/providers/data/*.json` (generated, not in git) | `crates/pi-ai/models.json` |
-| Extension API | `ExtensionAPI` in `packages/coding-agent/src/core/extensions/types.ts` | `crates/pi-coding-agent/src/extensions/` |
-| Node built-ins | `require("module").builtinModules` (Node 22) | `crates/pi-js/src/resolve/mod.rs`, `unsupported.rs` |
+| CLI flags | `packages/coding-agent/src/cli/args.ts` | `crates/dusk-coding-agent/src/cli.rs`, `cli_help.rs` |
+| Settings keys | `packages/coding-agent/src/core/settings-schema.ts` | `crates/dusk-coding-agent/src/settings/schema.rs` |
+| Slash commands | `packages/coding-agent/src/core/slash-commands.ts` | `crates/dusk-coding-agent/src/interactive/` |
+| Built-in tools | `packages/coding-agent/src/core/tools/` | `crates/dusk-coding-agent/src/tools/` |
+| Model catalog | `packages/ai/src/providers/data/*.json` (generated, not in git) | `crates/dusk-ai/models.json` |
+| Extension API | `ExtensionAPI` in `packages/coding-agent/src/core/extensions/types.ts` | `crates/dusk-coding-agent/src/extensions/` |
+| Node built-ins | `require("module").builtinModules` (Node 22) | `crates/dusk-js/src/resolve/mod.rs`, `unsupported.rs` |
 | Packages | `packages/*` | `crates/pi-*` |
 | Edit diff dependency | `dependencies.diff` in `packages/coding-agent/package.json` | `jsdiffVersion` in `docs/parity/upstream.json` |
 
@@ -56,16 +56,16 @@ For each finding:
    - List it in `GAPS.md` with what blocks it.
 3. Put one upstream commit or one gap in each change. A large item (for example the chord2 runtime) gets its own branch and PR.
 
-To fix a model catalog finding, do not edit `crates/pi-ai/models.json` by hand. Regenerate it from the data of a Parity run:
+To fix a model catalog finding, do not edit `crates/dusk-ai/models.json` by hand. Regenerate it from the data of a Parity run:
 
 ```sh
 gh run download <run-id> -R yannelli/pi-rust -n upstream-model-data -D ../model-data
 cargo xtask models ../model-data
 ```
 
-`cargo xtask models` does not change `crates/pi-ai/models.extra.json`. That file holds the providers and models that only pi-rust has, such as `anthropic/claude-mythos-5-2`. When the regenerated `models.json` lists a model of that file, delete the model from `models.extra.json`.
+`cargo xtask models` does not change `crates/dusk-ai/models.extra.json`. That file holds the providers and models that only pi-rust has, such as `anthropic/claude-mythos-5-2`. When the regenerated `models.json` lists a model of that file, delete the model from `models.extra.json`.
 
-`cargo xtask models` also copies `generatedAt` from the `.manifest.json` of the data to `crates/pi-ai/models.manifest.json`. It stops when the manifest is missing. The Parity artifact includes the hidden `.manifest.json` only when its upload step sets `include-hidden-files: true`. Without the manifest, run `npm ci --ignore-scripts` and `npm run hydrate-model-data -w packages/ai` in an upstream checkout, then use `packages/ai/src/providers/data`.
+`cargo xtask models` also copies `generatedAt` from the `.manifest.json` of the data to `crates/dusk-ai/models.manifest.json`. It stops when the manifest is missing. The Parity artifact includes the hidden `.manifest.json` only when its upload step sets `include-hidden-files: true`. Without the manifest, run `npm ci --ignore-scripts` and `npm run hydrate-model-data -w packages/ai` in an upstream checkout, then use `packages/ai/src/providers/data`.
 
 The provider names, base URLs, and auth labels of `@earendil-works/pi-ai/providers/all` come from upstream `builtinProviders()`. Regenerate them in the same upstream checkout, after the model data:
 

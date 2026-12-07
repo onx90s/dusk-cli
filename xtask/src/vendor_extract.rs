@@ -208,7 +208,7 @@ pub fn extract(file: &str, source: &str, names: &[&str]) -> Result<String, Strin
 
 /// Archive keys of the upstream modules the extension host answers with its own (`SHIMS` in `modules.rs`).
 pub fn shim_keys(root: &std::path::Path) -> Result<Vec<String>, String> {
-    let path = root.join("crates/pi-coding-agent/src/extensions/modules.rs");
+    let path = root.join("crates/dusk-coding-agent/src/extensions/modules.rs");
     let source = std::fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))?;
     let table = source.split_once("const SHIMS").and_then(|(_, rest)| rest.split_once("\n];")).map(|(table, _)| table);
     let table = table.ok_or_else(|| format!("{}: no SHIMS table", path.display()))?;
@@ -218,7 +218,7 @@ pub fn shim_keys(root: &std::path::Path) -> Result<Vec<String>, String> {
 
 /// Archive keys of the host modules (`HOST_FILES` in `modules.rs`), such as `host/context_color.js`.
 pub fn host_keys(root: &std::path::Path) -> Result<Vec<String>, String> {
-    let path = root.join("crates/pi-coding-agent/src/extensions/modules.rs");
+    let path = root.join("crates/dusk-coding-agent/src/extensions/modules.rs");
     let source = std::fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))?;
     let table =
         source.split_once("const HOST_FILES").and_then(|(_, rest)| rest.split_once("\n];")).map(|(table, _)| table);

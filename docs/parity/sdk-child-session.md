@@ -6,7 +6,7 @@ This file records which members of the SDK `AgentSession` that `createAgentSessi
 
 ## How it works
 
-- Each member calls the matching native `AgentSession` method through `sdk.read`, `sdk.control`, or an async `sdk.<name>` op (`crates/pi-coding-agent/src/extensions/ops_sdk/child.rs`). `js/sdk_session.js` passes arguments and results only.
+- Each member calls the matching native `AgentSession` method through `sdk.read`, `sdk.control`, or an async `sdk.<name>` op (`crates/dusk-coding-agent/src/extensions/ops_sdk/child.rs`). `js/sdk_session.js` passes arguments and results only.
 - `subscribe` stays active until its unsubscribe function, the last unsubscribe, or `dispose`. Events outside a prompt reach the listeners. Rust keeps one session listener per child and one task that calls the JavaScript callback in order. Unsubscribing the last listener, `dispose`, and the shutdown of the extension runner remove the listener and stop the task.
 - `prompt` resolves after its events reach the listeners. When a listener throws, the run is aborted and `prompt` rejects with that error.
 - `setModel`, `cycleModel`, `setThinkingLevel`, and `cycleThinkingLevel` save to settings only with `{ persist: true }`, as upstream. The `ctx` actions of extensions keep their own defaults.

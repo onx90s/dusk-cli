@@ -1,5 +1,5 @@
 //! `cargo xtask models <data-dir> [--out <path>]`: flatten the upstream per-provider catalog
-//! (`packages/ai/src/providers/data/*.json`) into the bundled `crates/pi-ai/models.json`, and copy
+//! (`packages/ai/src/providers/data/*.json`) into the bundled `crates/dusk-ai/models.json`, and copy
 //! the generation time of `.manifest.json` to `models.manifest.json` beside it.
 
 use std::collections::BTreeMap;
@@ -23,7 +23,7 @@ pub fn run(args: &[String], root: &Path) -> Result<(), String> {
         }
     }
     let dir = dir.ok_or("models needs the upstream data directory")?;
-    let out = out.unwrap_or_else(|| root.join("crates/pi-ai/models.json"));
+    let out = out.unwrap_or_else(|| root.join("crates/dusk-ai/models.json"));
     let catalog = flatten_dir(&dir)?;
     let manifest = manifest_json(&dir)?;
     std::fs::write(&out, render(&catalog.models)).map_err(|error| format!("{}: {error}", out.display()))?;

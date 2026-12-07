@@ -4,7 +4,7 @@ Created: 2026-10-29. Last updated: 2026-11-21.
 
 | Document | Use it when |
 | --- | --- |
-| [../crates/pi-coding-agent/docs/settings.md](../crates/pi-coding-agent/docs/settings.md) | You configure list overflow or reduced-motion behavior in selectable TUI lists. |
+| [../crates/dusk-coding-agent/docs/settings.md](../crates/dusk-coding-agent/docs/settings.md) | You configure list overflow or reduced-motion behavior in selectable TUI lists. |
 | [parity/README.md](parity/README.md) | You look for gaps against upstream pi or port an upstream commit. |
 | [parity/GAPS.md](parity/GAPS.md) | You need the open parity gaps and the pi-rust extensions. |
 | [parity/sdk-child-session.md](parity/sdk-child-session.md) | You change the SDK `AgentSession` of `createAgentSession`. It lists the members that run and the ones that still throw. |
@@ -15,9 +15,9 @@ Created: 2026-10-29. Last updated: 2026-11-21.
 | [agents/daily-gap-check.md](agents/daily-gap-check.md) | You run the scheduled gap review. |
 | [providers/usage.md](providers/usage.md) | You change `/usage`, `pi usage`, or `usage.get`. It records the usage endpoints of each provider and their sources. |
 | [providers/subscription-providers.md](providers/subscription-providers.md) | You change the Cursor or Google Antigravity provider. It records their login flows and wire protocols. |
-| [../crates/pi-coding-agent/docs/rpc.md](../crates/pi-coding-agent/docs/rpc.md) | You change RPC mode. It lists the pi-rust additions: built-in commands with `command_output`, and `agentInvoked`. |
-| [../crates/pi-coding-agent/docs/deferred-context.md](../crates/pi-coding-agent/docs/deferred-context.md) | You change deferred skills or context entries, the `contextExposure` setting, or what `tool_search` returns for them. It has the extension API for `contextEntries`. |
-| [../crates/pi-coding-agent/docs/acp-providers.md](../crates/pi-coding-agent/docs/acp-providers.md) | You change the ACP client provider, the `/acp` browser, or the `acpAgents` setting. It records the ACP registry format and how Kiro CLI and Amp run over ACP. |
-| [../crates/pi-coding-agent/docs/mcp.md](../crates/pi-coding-agent/docs/mcp.md) | You change when MCP servers connect (`lifecycle`) or the MCP tool cache in `mcp-cache/`. |
-| [../crates/pi-tui/docs/fancy-regex.md](../crates/pi-tui/docs/fancy-regex.md) | You change a markdown rule in pi-tui that uses `fancy-regex`. It records which calls panic and how the lexer handles a backtrack-limit error. |
-| [../crates/pi-js/docs/rsa.md](../crates/pi-js/docs/rsa.md) | You change RSA in `node:crypto`. It records the `rsa` 0.10 rules that pi-js depends on and the OpenSSL 3.5 error order that pi-js copies. |
+| [../crates/dusk-coding-agent/docs/rpc.md](../crates/dusk-coding-agent/docs/rpc.md) | You change RPC mode. It lists the pi-rust additions: built-in commands with `command_output`, and `agentInvoked`. |
+| [../crates/dusk-coding-agent/docs/deferred-context.md](../crates/dusk-coding-agent/docs/deferred-context.md) | You change deferred skills or context entries, the `contextExposure` setting, or what `tool_search` returns for them. It has the extension API for `contextEntries`. |
+| [../crates/dusk-coding-agent/docs/acp-providers.md](../crates/dusk-coding-agent/docs/acp-providers.md) | You change the ACP client provider, the `/acp` browser, or the `acpAgents` setting. It records the ACP registry format and how Kiro CLI and Amp run over ACP. |
+| [../crates/dusk-coding-agent/docs/mcp.md](../crates/dusk-coding-agent/docs/mcp.md) | You change when MCP servers connect (`lifecycle`) or the MCP tool cache in `mcp-cache/`. |
+| [../crates/dusk-tui/docs/fancy-regex.md](../crates/dusk-tui/docs/fancy-regex.md) | You change a markdown rule in pi-tui that uses `fancy-regex`. It records which calls panic and how the lexer handles a backtrack-limit error. |
+| [../crates/dusk-js/docs/rsa.md](../crates/dusk-js/docs/rsa.md) | You change RSA in `node:crypto`. It records the `rsa` 0.10 rules that pi-js depends on and the OpenSSL 3.5 error order that pi-js copies. |

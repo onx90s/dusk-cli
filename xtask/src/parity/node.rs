@@ -32,7 +32,7 @@ const BUILTINS_SCRIPT: &str = "const m = require('module'); JSON.stringify([...m
 
 pub fn section(root: &Path) -> super::report::Section {
     build("nodeBuiltins", "Node built-ins", |section| {
-        let source = read_local(root, "crates/pi-js/src/resolve/mod.rs")?;
+        let source = read_local(root, "crates/dusk-js/src/resolve/mod.rs")?;
         let local: BTreeSet<String> = const_array_literals(&source, "NODE_BUILTINS", Lang::Rust)
             .ok_or("no NODE_BUILTINS in resolve/mod.rs")?
             .into_iter()
@@ -42,7 +42,7 @@ pub fn section(root: &Path) -> super::report::Section {
         let up = parse_builtins(&node(&args)?)?;
         let version = node(&["--version"]).unwrap_or_default();
         section.notes.push(format!("Node {version} lists {} built-in modules; pi-js lists {}.", up.len(), local.len()));
-        let unsupported = read_local(root, "crates/pi-js/src/unsupported.rs").unwrap_or_default();
+        let unsupported = read_local(root, "crates/dusk-js/src/unsupported.rs").unwrap_or_default();
         let count =
             |name: &str| const_array_literals(&unsupported, name, Lang::Rust).map(|items| items.len().to_string());
         let (apis, differences) = (count("UNSUPPORTED_APIS"), count("DIFFERENCES"));

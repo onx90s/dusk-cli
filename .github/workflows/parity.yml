@@ -36,7 +36,7 @@ jobs:
         run: |
           npm ci --ignore-scripts
           npm run hydrate-model-data -w packages/ai
-      # Input for `cargo xtask models <dir>`, which regenerates crates/pi-ai/models.json.
+      # Input for `cargo xtask models <dir>`, which regenerates crates/dusk-ai/models.json.
       - uses: actions/upload-artifact@v4
         with:
           name: upstream-model-data

@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const upstream = resolve(process.argv[2] ?? "");
 if (!process.argv[2]) throw new Error("Usage: node scripts/builtin-providers.mjs <upstream-root>");
-const out = join(dirname(fileURLToPath(import.meta.url)), "../crates/pi-coding-agent/src/extensions/js/builtin_providers.js");
+const out = join(dirname(fileURLToPath(import.meta.url)), "../crates/dusk-coding-agent/src/extensions/js/builtin_providers.js");
 
 const PACKAGES = { "pi-ai": "ai", "pi-telemetry": "telemetry", "pi-tui": "tui", "pi-agent-core": "agent" };
 registerHooks({

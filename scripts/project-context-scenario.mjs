@@ -25,7 +25,7 @@ if (!root || root.startsWith("--") || !parent || !(filesystem in GOLDENS)) {
 }
 const upstream = resolve(root);
 const tempParent = realpathSync(resolve(parent));
-const fixtures = join(dirname(fileURLToPath(import.meta.url)), "../crates/pi-coding-agent/tests/fixtures/extensions");
+const fixtures = join(dirname(fileURLToPath(import.meta.url)), "../crates/dusk-coding-agent/tests/fixtures/extensions");
 
 // The kind is checked on the volume the scenario uses: a file written in lower case, looked up in upper case.
 const probeDir = mkdtempSync(join(tempParent, "pi-context-case-probe-"));

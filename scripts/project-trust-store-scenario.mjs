@@ -51,7 +51,7 @@ const hashes = Object.fromEntries(
 const generator = { node: process.version, upstream: PIN, packages: versions, sha256: hashes };
 if (win32) Object.assign(generator, { platform: process.platform, arch: arch(), release: release() });
 const tempParent = realpathSync(resolve(parent));
-const fixtures = join(dirname(fileURLToPath(import.meta.url)), "../crates/pi-coding-agent/tests/fixtures/extensions");
+const fixtures = join(dirname(fileURLToPath(import.meta.url)), "../crates/dusk-coding-agent/tests/fixtures/extensions");
 
 const manager = await import(pathToFileURL(managerPath).href);
 const { scenario } = await import(pathToFileURL(join(fixtures, "project_trust_store_scenario.mjs")).href);

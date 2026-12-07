@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const upstream = resolve(process.argv[2] ?? "");
 if (!process.argv[2]) throw new Error("Usage: node scripts/ai-compat-scenario.mjs <upstream-root>");
-const fixtures = join(dirname(fileURLToPath(import.meta.url)), "../crates/pi-coding-agent/tests/fixtures/extensions");
+const fixtures = join(dirname(fileURLToPath(import.meta.url)), "../crates/dusk-coding-agent/tests/fixtures/extensions");
 
 const PACKAGES = { "pi-ai": "ai", "pi-telemetry": "telemetry", "pi-tui": "tui", "pi-agent-core": "agent" };
 registerHooks({

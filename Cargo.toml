@@ -1,24 +1,24 @@
 [workspace]
 resolver = "3"
 members = [
-    "crates/pi-ai",
-    "crates/pi-agent",
-    "crates/pi-chord",
-    "crates/pi-client",
-    "crates/pi-codemode",
-    "crates/pi-coding-agent",
-    "crates/pi-durable",
-    "crates/pi-embedded",
-    "crates/pi-env",
-    "crates/pi-env-daemon",
-    "crates/pi-evals",
-    "crates/pi-js",
-    "crates/pi-mcp",
-    "crates/pi-protocol",
-    "crates/pi-schema",
-    "crates/pi-server",
-    "crates/pi-telemetry",
-    "crates/pi-tui",
+    "crates/dusk-ai",
+    "crates/dusk-agent",
+    "crates/dusk-chord",
+    "crates/dusk-client",
+    "crates/dusk-codemode",
+    "crates/dusk-coding-agent",
+    "crates/dusk-durable",
+    "crates/dusk-embedded",
+    "crates/dusk-env",
+    "crates/dusk-env-daemon",
+    "crates/dusk-evals",
+    "crates/dusk-js",
+    "crates/dusk-mcp",
+    "crates/dusk-protocol",
+    "crates/dusk-schema",
+    "crates/dusk-server",
+    "crates/dusk-telemetry",
+    "crates/dusk-tui",
     "xtask",
 ]
 
@@ -31,10 +31,10 @@ rust-version = "1.85"
 publish = false
 
 [workspace.dependencies]
-pi-ai = { path = "crates/pi-ai" }
-pi-agent = { path = "crates/pi-agent" }
-pi-schema = { path = "crates/pi-schema" }
-pi-telemetry = { path = "crates/pi-telemetry" }
+pi-ai = { path = "crates/dusk-ai" }
+pi-agent = { path = "crates/dusk-agent" }
+pi-schema = { path = "crates/dusk-schema" }
+pi-telemetry = { path = "crates/dusk-telemetry" }
 anyhow = "1"
 async-trait = "0.1"
 futures = "0.3"

@@ -132,7 +132,7 @@ jobs:
         run: node pi-rust/scripts/project-trust-store-scenario.mjs pi-upstream --temp-parent "$RUNNER_TEMP"
       - name: Record provenance
         run: |
-          fixtures=pi-rust/crates/pi-coding-agent/tests/fixtures/extensions
+          fixtures=pi-rust/crates/dusk-coding-agent/tests/fixtures/extensions
           if grep -l '"_status"' "$fixtures"/project_trust_store_*.win32.json "$fixtures"/project_trust_store_windows_scenario.json; then
             echo "a placeholder was not replaced" >&2
             exit 1
@@ -159,6 +159,6 @@ jobs:
           if-no-files-found: error
           path: |
             provenance.txt
-            pi-rust/crates/pi-coding-agent/tests/fixtures/extensions/project_trust_store_scenario.win32.json
-            pi-rust/crates/pi-coding-agent/tests/fixtures/extensions/project_trust_store_windows_scenario.json
-            pi-rust/crates/pi-coding-agent/tests/fixtures/extensions/project_trust_store_exit.win32.json
+            pi-rust/crates/dusk-coding-agent/tests/fixtures/extensions/project_trust_store_scenario.win32.json
+            pi-rust/crates/dusk-coding-agent/tests/fixtures/extensions/project_trust_store_windows_scenario.json
+            pi-rust/crates/dusk-coding-agent/tests/fixtures/extensions/project_trust_store_exit.win32.json

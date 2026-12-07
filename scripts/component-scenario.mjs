@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const upstream = resolve(process.argv[2] ?? "");
 if (!process.argv[2]) throw new Error("Usage: node scripts/component-scenario.mjs <upstream-root>");
-const fixtures = join(dirname(fileURLToPath(import.meta.url)), "../crates/pi-coding-agent/tests/fixtures/extensions");
+const fixtures = join(dirname(fileURLToPath(import.meta.url)), "../crates/dusk-coding-agent/tests/fixtures/extensions");
 // Upstream keybinding defaults depend on the platform when their module loads, so it is set first.
 const platform = process.argv[3] === "--platform" ? process.argv[4] : undefined;
 if (platform) Object.defineProperty(process, "platform", { value: platform, configurable: true });
@@ -30,7 +30,7 @@ registerHooks({
 // them as custom themes of a temporary agent directory, so its selector renders the same list.
 const agentDir = mkdtempSync(join(tmpdir(), "pi-component-scenario-"));
 mkdirSync(join(agentDir, "themes"));
-const builtinThemes = join(dirname(fileURLToPath(import.meta.url)), "../crates/pi-coding-agent/src/theme/builtin");
+const builtinThemes = join(dirname(fileURLToPath(import.meta.url)), "../crates/dusk-coding-agent/src/theme/builtin");
 for (const name of ["ghostty", "darcula-islands", "nord", "catppuccin"]) {
 	copyFileSync(join(builtinThemes, `${name}.json`), join(agentDir, "themes", `${name}.json`));
 }

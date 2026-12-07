@@ -23,7 +23,7 @@ fn usage() -> String {
   prepare <version>                                        set the version, refresh Cargo.lock, update CHANGELOG.md
   notes <version>                                          print the CHANGELOG.md section for a version
   check-tag <tag>                                          fail unless the tag matches the workspace version
-  models <upstream-data-dir> [--out <path>]                regenerate crates/pi-ai/models.json from upstream
+  models <upstream-data-dir> [--out <path>]                regenerate crates/dusk-ai/models.json from upstream
   vendor-js <upstream-root> [--out <path>]                 bundle the upstream JavaScript the extension host embeds
   parity --upstream <path> [--out <file>] [--strict]       write a Markdown gap report against an upstream pi checkout"
         .into()

@@ -2,7 +2,7 @@
 
 Created 2026-10-29. Last updated 2026-11-02.
 
-A native extension is a program that pi starts as a child process. pi and the child exchange JSON-RPC 2.0 messages. The built-in bridge (`crates/pi-coding-agent/src/extensions/js/native*.js`) runs in the extension runtime and maps each message onto the `pi` and `ctx` objects of the JavaScript extension API. The Rust SDK is `crates/pi-ext-sdk` in `yannelli/pi-rust-extensions`.
+A native extension is a program that pi starts as a child process. pi and the child exchange JSON-RPC 2.0 messages. The built-in bridge (`crates/dusk-coding-agent/src/extensions/js/native*.js`) runs in the extension runtime and maps each message onto the `pi` and `ctx` objects of the JavaScript extension API. The Rust SDK is `crates/pi-ext-sdk` in `yannelli/pi-rust-extensions`.
 
 ## Manifest
 
@@ -101,7 +101,7 @@ Params:
 - `theme_changed`
 - `ui.working`
 - `ui.chatStyle`
-- `contextEntries`: a `resources_discover` result can have `contextEntries`. See [Deferred context](../../crates/pi-coding-agent/docs/deferred-context.md#extension-api-context-entries).
+- `contextEntries`: a `resources_discover` result can have `contextEntries`. See [Deferred context](../../crates/dusk-coding-agent/docs/deferred-context.md#extension-api-context-entries).
 - `toolResultExpander`
 - `providerAuth`: the `before_provider_auth` event. See [pi-rust events](#pi-rust-events).
 - `contextEvents`: see [Events](#events).
@@ -210,7 +210,7 @@ pi builds no result for `before_agent_start`: a built `systemPrompt` would repla
 
 A `session_before_compact` result with `customInstructions` and no `compaction` sets the instructions of pi's summary for that compaction. The text replaces `event.customInstructions` (the text of `/compact <text>`), so add to that text to keep it. When several handlers return a result, pi uses the last one. A result with `customInstructions` and no `compaction` keeps the `compaction` of an earlier result.
 
-A `resources_discover` result can also have `contextEntries` (pi-rust only): entries such as agent configs that pi lists in the system prompt or defers to `tool_search`. See [Deferred context](../../crates/pi-coding-agent/docs/deferred-context.md#extension-api-context-entries).
+A `resources_discover` result can also have `contextEntries` (pi-rust only): entries such as agent configs that pi lists in the system prompt or defers to `tool_search`. See [Deferred context](../../crates/dusk-coding-agent/docs/deferred-context.md#extension-api-context-entries).
 
 `message_display` (pi-rust only) changes how the text of an assistant message shows in `tui` mode. pi sends it once for each complete assistant message that has text, and once for each such message when pi draws a saved session.
 

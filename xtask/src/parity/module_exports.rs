@@ -1,5 +1,5 @@
 //! Section 8: runtime exports of the modules upstream gives extensions (`virtual-modules.ts`)
-//! against the bundled modules of `crates/pi-coding-agent/src/extensions/modules.rs`.
+//! against the bundled modules of `crates/dusk-coding-agent/src/extensions/modules.rs`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
@@ -14,8 +14,8 @@ use super::scan::{Lang, group_after, literal_at, member_names, skip_lexeme, top_
 use super::sections::{build, files_under, read_local, read_upstream};
 
 const UPSTREAM_TABLE: &str = "packages/coding-agent/src/core/extensions/virtual-modules.ts";
-const EXTENSIONS: &str = "crates/pi-coding-agent/src/extensions";
-const ALIASES: &str = "crates/pi-js/src/virtual_modules.rs";
+const EXTENSIONS: &str = "crates/dusk-coding-agent/src/extensions";
+const ALIASES: &str = "crates/dusk-js/src/virtual_modules.rs";
 
 /// Module names in table order, grouped by the module instance they share.
 pub fn upstream_modules(src: &str) -> Vec<(String, Vec<String>)> {

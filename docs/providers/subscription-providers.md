@@ -2,14 +2,14 @@
 
 Created: 2026-10-29. Last updated: 2026-10-30.
 
-These two providers are pi-rust extensions. Upstream pi does not have them. Their models are in `crates/pi-ai/models.extra.json`. `cargo xtask models` regenerates `models.json` from the upstream catalog and does not change this file.
+These two providers are pi-rust extensions. Upstream pi does not have them. Their models are in `crates/dusk-ai/models.extra.json`. `cargo xtask models` regenerates `models.json` from the upstream catalog and does not change this file.
 
 | Provider ID | API | Login | Code |
 | --- | --- | --- | --- |
 | `cursor` | `cursor-agent` | Cursor CLI browser login, then pi polls for the result | `providers/cursor/`, `auth/oauth/cursor.rs` |
 | `google-antigravity` | `antigravity-acp` | Google login of the installed Antigravity ACP server | `providers/antigravity_acp/`, `auth/oauth/antigravity_acp.rs` |
 
-All paths are in `crates/pi-ai/src`. The tests use local mock servers. No test calls a live service.
+All paths are in `crates/dusk-ai/src`. The tests use local mock servers. No test calls a live service.
 
 ## Cursor
 

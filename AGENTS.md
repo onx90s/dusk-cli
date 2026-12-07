@@ -5,7 +5,7 @@
 - Tests must not use real provider APIs or keys: use `pi_ai::providers::faux` or a local mock HTTP server.
 - Providers emit events only through `pi_ai::MessageBuilder`, and every stream must end with `Done` or `Error`.
 - Keep comments short and only where the code cannot say it. No `unsafe` code.
-- Regenerate `crates/pi-ai/models.json` from upstream catalog data instead of editing many entries by hand.
+- Regenerate `crates/dusk-ai/models.json` from upstream catalog data instead of editing many entries by hand.
 - Commit messages use Conventional Commits (`feat(scope): ...`, `fix: ...`, `feat!:` for breaking changes); the release workflow derives versions and CHANGELOG.md from them. Never edit versions or CHANGELOG.md by hand; use `cargo xtask`.
 - Never commit unless asked.
 
@@ -27,8 +27,8 @@
 | Ship a change | [docs/agents/release.md](docs/agents/release.md) |
 | Run the scheduled gap review | [docs/agents/daily-gap-check.md](docs/agents/daily-gap-check.md) |
 | Change the Cursor or Google Antigravity provider | [docs/providers/subscription-providers.md](docs/providers/subscription-providers.md) |
-| Change a `fancy-regex` markdown rule in pi-tui | [crates/pi-tui/docs/fancy-regex.md](crates/pi-tui/docs/fancy-regex.md) |
-| Change RSA in `node:crypto` | [crates/pi-js/docs/rsa.md](crates/pi-js/docs/rsa.md) |
+| Change a `fancy-regex` markdown rule in pi-tui | [crates/dusk-tui/docs/fancy-regex.md](crates/dusk-tui/docs/fancy-regex.md) |
+| Change RSA in `node:crypto` | [crates/dusk-js/docs/rsa.md](crates/dusk-js/docs/rsa.md) |
 
 All documents are listed in [docs/INDEX.md](docs/INDEX.md).
 

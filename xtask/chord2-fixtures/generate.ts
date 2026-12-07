@@ -1,6 +1,6 @@
 // Golden fixtures for pi-chord's chord2 foundation (host2): hash64, canonical JSON, contract descriptions and
 // fingerprints, schema checks (here) and wire frames (wire.ts). Run against an upstream checkout with node_modules:
-//   node --experimental-strip-types xtask/chord2-fixtures/generate.ts <upstream-dir> crates/pi-chord/tests/fixtures/chord2
+//   node --experimental-strip-types xtask/chord2-fixtures/generate.ts <upstream-dir> crates/dusk-chord/tests/fixtures/chord2
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";

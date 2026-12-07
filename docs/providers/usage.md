@@ -6,8 +6,8 @@ Created: 2026-10-30. Last updated: 2026-10-31.
 
 The code is in:
 
-- `crates/pi-ai/src/usage/`
-- `crates/pi-ai/src/providers/antigravity_acp/usage.rs`
+- `crates/dusk-ai/src/usage/`
+- `crates/dusk-ai/src/providers/antigravity_acp/usage.rs`
 
 The tests use local mock servers and an in-process ACP agent. No test calls a live service.
 

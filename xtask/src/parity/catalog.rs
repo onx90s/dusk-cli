@@ -1,4 +1,4 @@
-//! Section 6: provider ids and model ids of the upstream catalog against `crates/pi-ai/models.json`.
+//! Section 6: provider ids and model ids of the upstream catalog against `crates/dusk-ai/models.json`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -104,11 +104,11 @@ pub fn section(upstream: &Path, root: &Path) -> Section {
         }
         catalog.insert(provider.clone(), models);
     }
-    let bundled_path = root.join("crates/pi-ai/models.json");
+    let bundled_path = root.join("crates/dusk-ai/models.json");
     let bundled =
         match std::fs::read_to_string(&bundled_path).map_err(|e| e.to_string()).and_then(|t| bundled_models(&t)) {
             Ok(bundled) => bundled,
-            Err(error) => return skipped(format!("cannot read crates/pi-ai/models.json: {error}")),
+            Err(error) => return skipped(format!("cannot read crates/dusk-ai/models.json: {error}")),
         };
     let mut section = Section::new(ID, TITLE);
     let total = |catalog: &Catalog| catalog.values().map(BTreeSet::len).sum::<usize>();

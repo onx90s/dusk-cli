@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-const ASSET_DIR: &str = "crates/pi-coding-agent/src/export/assets/vendor";
+const ASSET_DIR: &str = "crates/dusk-coding-agent/src/export/assets/vendor";
 const CJK_FRIENDLY_SCRIPT: &str = "marked-cjk-friendly.min.js";
 const CJK_FRIENDLY_LICENSE_FILE: &str = "marked-cjk-friendly.LICENSE";
 /// What the IIFE build defines; the module exports it.
@@ -42,7 +42,7 @@ mod tests {
     }
 
     fn archive() -> BTreeMap<String, String> {
-        crate::vendor_js::read_archive(&root().join("crates/pi-coding-agent/src/extensions/vendor.json.gz")).unwrap()
+        crate::vendor_js::read_archive(&root().join("crates/dusk-coding-agent/src/extensions/vendor.json.gz")).unwrap()
     }
 
     #[test]

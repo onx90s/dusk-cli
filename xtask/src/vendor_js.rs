@@ -153,7 +153,7 @@ pub fn run(args: &[String], root: &Path) -> Result<(), String> {
         }
     }
     let upstream = upstream.ok_or("vendor-js needs the upstream pi checkout")?;
-    let out = out.unwrap_or_else(|| root.join("crates/pi-coding-agent/src/extensions/vendor.json.gz"));
+    let out = out.unwrap_or_else(|| root.join("crates/dusk-coding-agent/src/extensions/vendor.json.gz"));
     let mut files = if update_sdk { read_archive(&out)? } else { collect(&upstream)? };
     add_sdk(&upstream, &mut files)?;
     crate::vendor_tui_capture::apply(&mut files)?;
@@ -299,7 +299,7 @@ mod tests {
     #[test]
     fn the_archive_holds_the_generated_constants_modules() {
         let archive =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates/pi-coding-agent/src/extensions/vendor.json.gz");
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates/dusk-coding-agent/src/extensions/vendor.json.gz");
         let files = read_archive(&archive).unwrap();
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let mut shims = crate::vendor_extract::shim_keys(&root).unwrap();

@@ -21,7 +21,7 @@ If a job runs much longer than usual, it is hung. To get its logs before the tim
 
 ## Hangs and flaky tests
 
-- If a pi-js test starts servers or child processes, use `run_cjs_within` from `crates/pi-js/tests/common/mod.rs`. Record each step in the script with `fs.appendFileSync(path.join(__dirname, "stage"), "<step>\n")`. If the script fails or times out, the test prints the last step.
+- If a pi-js test starts servers or child processes, use `run_cjs_within` from `crates/dusk-js/tests/common/mod.rs`. Record each step in the script with `fs.appendFileSync(path.join(__dirname, "stage"), "<step>\n")`. If the script fails or times out, the test prints the last step.
 - If a test passes locally and fails on CI, the cause is usually a race. Run it many times in parallel before and after the fix:
 
 ```sh
@@ -43,7 +43,7 @@ Most Windows-only failures to date had one of these causes:
 | A named pipe stream never ends | Named pipes cannot be half-closed. pi-js closes the pipe 50 ms after `end()`, as libuv does. |
 | `ECONNRESET` after the parent passes a socket to a child | The parent closed its copy before the child imported it. Handles wait for `NODE_HANDLE_ACK`. |
 | Code takes the Unix branch in a forked child | A module read `process.platform` at load time, before `process` was built. Read it at the time of use. |
-| `fs` error codes are different | Map Windows errors with the libuv table in `crates/pi-durable/src/env/local/`. |
+| `fs` error codes are different | Map Windows errors with the libuv table in `crates/dusk-durable/src/env/local/`. |
 
 When you change `cfg(windows)` code, cross-build for Windows locally:
 
