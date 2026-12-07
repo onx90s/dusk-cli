@@ -105,6 +105,27 @@ fn error_message(text: &str) -> AssistantMessage {
 }
 
 #[test]
+fn classifies_overload_but_not_usage_limits_as_retryable() {
+    let overload = ProviderRequestError {
+        status: Some(429),
+        message: "Provider HTTP 429: The inference service is overloaded. Please try again later".into(),
+        ..Default::default()
+    };
+    assert!(is_retryable_provider_error(&overload));
+    let reset = ProviderRequestError::transport(
+        "Request failed: error sending request: Connection reset by peer (os error 104)",
+    );
+    assert!(is_retryable_provider_error(&reset));
+    let usage = ProviderRequestError {
+        status: Some(429),
+        message: "Provider HTTP 429: OpenCode Go usage limit reached".into(),
+        body: Some(r#"{"error":{"type":"UsageLimitError"}}"#.into()),
+        ..Default::default()
+    };
+    assert!(!is_retryable_provider_error(&usage));
+}
+
+#[test]
 fn classifies_retryable_assistant_errors() {
     for text in [
         "An error occurred while processing your request. You can retry your request, or contact us.",

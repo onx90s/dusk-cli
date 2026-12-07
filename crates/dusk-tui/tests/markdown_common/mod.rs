@@ -65,6 +65,7 @@ pub fn default_theme() -> MarkdownTheme {
         hr: chalk(&[DIM]),
         list_bullet: chalk(&[CYAN]),
         bold: chalk(&[BOLD]),
+        attention: None,
         italic: chalk(&[ITALIC]),
         strikethrough: chalk(&[STRIKETHROUGH]),
         underline: chalk(&[UNDERLINE]),

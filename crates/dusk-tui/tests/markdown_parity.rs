@@ -28,6 +28,7 @@ fn theme() -> MarkdownTheme {
         hr: wrap("2", "22"),
         list_bullet: wrap("36", "39"),
         bold: wrap("1", "22"),
+        attention: None,
         italic: wrap("3", "23"),
         strikethrough: wrap("9", "29"),
         underline: wrap("4", "24"),

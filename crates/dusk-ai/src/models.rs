@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use crate::auth::ProviderAuthConfig;
 use crate::env::get_env_api_key;
@@ -14,13 +14,14 @@ mod json;
 
 /// `models.json` is generated from the upstream catalog; `models.extra.json` holds the providers
 /// and models only pi-rust has, so regenerating the first keeps them.
-static BUILTIN: LazyLock<Vec<Model>> = LazyLock::new(|| {
+static BUILTIN: LazyLock<Arc<Vec<Model>>> = LazyLock::new(|| {
     let mut models: Vec<Model> =
         serde_json::from_str(include_str!("../models.json")).expect("bundled models.json is valid");
     let extra: Vec<Model> =
         serde_json::from_str(include_str!("../models.extra.json")).expect("bundled models.extra.json is valid");
     models.extend(extra);
-    models
+    models.shrink_to_fit();
+    Arc::new(models)
 });
 
 /// Models shipped with this crate.
@@ -82,7 +83,7 @@ pub fn provider_base_urls(text: &str) -> HashMap<String, String> {
 /// Available models and the `models.json` auth settings per provider.
 #[derive(Clone, Debug, Default)]
 pub struct ModelRegistry {
-    models: Vec<Model>,
+    models: Arc<Vec<Model>>,
     auth_configs: HashMap<String, ProviderAuthConfig>,
     provider_names: HashMap<String, String>,
     /// Providers known to have usable auth; replaces the key heuristic when set.
@@ -92,9 +93,34 @@ pub struct ModelRegistry {
 }
 
 impl ModelRegistry {
-    /// The bundled catalog only.
+    /// The bundled catalog only, sharing [`BUILTIN`] copy-on-write without cloning.
     pub fn builtin() -> Self {
-        Self { models: builtin_models().to_vec(), ..Self::default() }
+        Self { models: Arc::clone(&BUILTIN), ..Self::default() }
+    }
+
+    /// Build a registry from `models`, deduplicating by `(provider, id, type)` in linear time
+    /// while preserving catalog order and letting later entries replace earlier ones.
+    pub fn from_models(models: Vec<Model>) -> Self {
+        let mut deduped = Vec::with_capacity(models.len());
+        let mut positions: HashMap<(String, String, String), usize> = HashMap::with_capacity(models.len());
+        for model in models {
+            let key =
+                (model.provider.clone(), model.id.clone(), model.model_type.as_deref().unwrap_or("chat").to_string());
+            match positions.get(&key) {
+                Some(&index) => deduped[index] = model,
+                None => {
+                    positions.insert(key, deduped.len());
+                    deduped.push(model);
+                }
+            }
+        }
+        deduped.shrink_to_fit();
+        Self { models: Arc::new(deduped), ..Self::default() }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn shares_builtin_storage(&self) -> bool {
+        Arc::ptr_eq(&self.models, &BUILTIN)
     }
 
     /// The bundled catalog plus `path` when it exists.
@@ -128,8 +154,13 @@ impl ModelRegistry {
     /// Apply a `models.json` document (comments allowed). Nothing changes when it is invalid.
     pub fn apply_json(&mut self, text: &str) -> Result<(), String> {
         let file = json::parse_models_file(text)?;
-        let mut models = self.models.clone();
+        if file.providers.is_empty() {
+            return Ok(());
+        }
+        let mut models = (*self.models).clone();
         let mut auth_configs = self.auth_configs.clone();
+        let mut model_overrides = self.model_overrides.clone();
+        let mut provider_names = self.provider_names.clone();
         for (provider, config) in &file.providers {
             let (own, rest): (Vec<Model>, Vec<Model>) =
                 models.into_iter().partition(|model| &model.provider == provider);
@@ -138,27 +169,33 @@ impl ModelRegistry {
             models.extend(applied);
             auth_configs.insert(provider.clone(), json::auth_config(config));
             if let Some(overrides) = config.model_overrides.as_ref().filter(|overrides| !overrides.is_empty()) {
-                self.model_overrides.insert(provider.clone(), overrides.clone());
+                model_overrides.insert(provider.clone(), overrides.clone());
             }
             if let Some(name) = &config.name {
-                self.provider_names.insert(provider.clone(), name.clone());
+                provider_names.insert(provider.clone(), name.clone());
             }
         }
-        self.models = models;
+        models.shrink_to_fit();
+        self.models = Arc::new(models);
         self.auth_configs = auth_configs;
+        self.model_overrides = model_overrides;
+        self.provider_names = provider_names;
         Ok(())
     }
 
     /// Add `model`, replacing one with the same provider, id, and type (a chat model and a
     /// classifier may share an id).
     pub fn upsert(&mut self, model: Model) {
-        let kind = |model: &Model| model.model_type.clone().unwrap_or_else(|| "chat".into());
-        let same = |existing: &Model| {
-            existing.provider == model.provider && existing.id == model.id && kind(existing) == kind(&model)
-        };
-        match self.models.iter_mut().find(|existing| same(existing)) {
+        fn kind(model: &Model) -> &str {
+            model.model_type.as_deref().unwrap_or("chat")
+        }
+        let target_kind = kind(&model);
+        let models = Arc::make_mut(&mut self.models);
+        match models.iter_mut().find(|existing| {
+            existing.provider == model.provider && existing.id == model.id && kind(existing) == target_kind
+        }) {
             Some(existing) => *existing = model,
-            None => self.models.push(model),
+            None => models.push(model),
         }
     }
 
@@ -169,8 +206,9 @@ impl ModelRegistry {
 
     /// Replace the models of `provider` with `models`.
     pub fn replace_provider_models(&mut self, provider: &str, models: Vec<Model>) {
-        self.models.retain(|model| model.provider != provider);
-        self.models.extend(models);
+        let list = Arc::make_mut(&mut self.models);
+        list.retain(|model| model.provider != provider);
+        list.extend(models);
     }
 
     /// Apply the `models.json` `modelOverrides` of `provider` to its models, each type taking the
@@ -178,8 +216,14 @@ impl ModelRegistry {
     /// Merging is idempotent.
     pub fn apply_model_overrides(&mut self, provider: &str) -> Result<(), String> {
         let Some(overrides) = self.model_overrides.get(provider) else { return Ok(()) };
+        if overrides.is_empty()
+            || !self.models.iter().any(|model| model.provider == provider && overrides.contains_key(&model.id))
+        {
+            return Ok(());
+        }
+        let models = Arc::make_mut(&mut self.models);
         for (id, patch) in overrides {
-            for model in self.models.iter_mut().filter(|model| model.provider == provider && &model.id == id) {
+            for model in models.iter_mut().filter(|model| model.provider == provider && &model.id == id) {
                 *model = json::apply_override(model, patch)
                     .map_err(|error| format!("Provider {provider}, model {id}: {error}"))?;
             }
@@ -199,7 +243,27 @@ impl ModelRegistry {
 
     /// Keep only the models `keep` accepts.
     pub fn retain_models(&mut self, keep: impl Fn(&Model) -> bool) {
-        self.models.retain(|model| keep(model));
+        if self.models.iter().all(&keep) {
+            return;
+        }
+        let models = Arc::make_mut(&mut self.models);
+        models.retain(keep);
+        models.shrink_to_fit();
+    }
+
+    /// Keep only the models and provider metadata `keep` accepts.
+    pub fn retain_providers(&mut self, keep: impl Fn(&str) -> bool) {
+        if !self.models.iter().all(|model| keep(&model.provider)) {
+            let models = Arc::make_mut(&mut self.models);
+            models.retain(|model| keep(&model.provider));
+            models.shrink_to_fit();
+        }
+        self.auth_configs.retain(|provider, _| keep(provider));
+        self.provider_names.retain(|provider, _| keep(provider));
+        self.model_overrides.retain(|provider, _| keep(provider));
+        if let Some(configured) = &mut self.configured {
+            configured.retain(|provider| keep(provider));
+        }
     }
 
     /// Every model, including image and classifier models.
@@ -251,6 +315,10 @@ impl ModelRegistry {
     /// `models.json` auth settings per provider, for [`crate::auth::AuthResolver`].
     pub fn auth_configs(&self) -> HashMap<String, ProviderAuthConfig> {
         self.auth_configs.clone()
+    }
+
+    pub fn has_auth_config(&self, provider: &str) -> bool {
+        self.auth_configs.contains_key(provider)
     }
 
     /// Resolve `provider/id`, an exact id, or a case-insensitive substring of the id or name.

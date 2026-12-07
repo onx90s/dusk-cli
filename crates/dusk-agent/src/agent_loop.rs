@@ -1,7 +1,11 @@
 //! The agent loop: stream a response, run its tool calls, and repeat until the
 //! model stops, steering and follow-up queues are empty, or the run is cancelled.
 
+mod loop_advisor;
+mod loop_guard;
+
 use std::sync::Arc;
+use std::time::Instant;
 
 use futures::StreamExt;
 use futures::future::BoxFuture;
@@ -21,8 +25,14 @@ use crate::transcript::{declare_tool_changes, is_transcript_context};
 use crate::types::{
     AfterToolCall, AfterToolCallResult, AgentEvent, BeforeToolCall, BeforeToolCallResult, SharedTool, ToolExecutionMode,
 };
+use loop_guard::{LOOP_STOP, LoopGuard, Stall, StreamGuard};
 
 pub type StreamFn = Arc<dyn Fn(&Model, &Context, StreamOptions) -> AssistantMessageEventStream + Send + Sync>;
+pub type LoopRecoveryModelFn = Arc<dyn Fn(&Model, &Context) -> Option<Model> + Send + Sync>;
+/// Enables the loop advisor and accounts for its separate provider response.
+pub type LoopAdvisorUsageFn = Arc<dyn Fn(&AssistantMessage) + Send + Sync>;
+/// Checks the host's spending limit before a recovery provider request.
+pub type LoopRecoveryLimitFn = Arc<dyn Fn() -> bool + Send + Sync>;
 pub type MessageSource = Arc<dyn Fn() -> BoxFuture<'static, Vec<Message>> + Send + Sync>;
 pub type ApiKeyFn = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 pub type TransformContextFn =
@@ -87,6 +97,10 @@ pub struct AgentLoopConfig {
     pub fast: bool,
     /// Defaults to `pi_ai::stream`.
     pub stream_fn: Option<StreamFn>,
+    /// An optional same-provider model for the single loop recovery request.
+    pub loop_recovery_model: Option<LoopRecoveryModelFn>,
+    pub loop_advisor: Option<LoopAdvisorUsageFn>,
+    pub loop_recovery_limit: Option<LoopRecoveryLimitFn>,
     pub api_key: Option<String>,
     /// Resolved per request so expiring tokens refresh; falls back to `api_key`.
     pub get_api_key: Option<ApiKeyFn>,
@@ -126,6 +140,14 @@ pub fn default_agent_identity() -> ClientIdentity {
     ClientIdentity::attributed(pi_attribution())
 }
 
+/// The reported failure when the run exhausted its local loop recovery.
+pub fn loop_guard_stop(message: &AssistantMessage) -> Option<&str> {
+    message.error_message.as_deref().filter(|error| {
+        message.stop_reason == StopReason::Error
+            && error.strip_prefix(LOOP_STOP).is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+    })
+}
+
 /// The default `convert_to_llm`: keep provider roles, drop custom ones.
 pub fn default_convert_to_llm(messages: &[Message]) -> Vec<Message> {
     messages.iter().filter(|message| !matches!(message, Message::Custom(_))).cloned().collect()
@@ -138,6 +160,9 @@ impl AgentLoopConfig {
             reasoning: None,
             fast: false,
             stream_fn: None,
+            loop_recovery_model: None,
+            loop_advisor: None,
+            loop_recovery_limit: None,
             api_key: None,
             get_api_key: None,
             max_tokens: None,
@@ -216,6 +241,7 @@ async fn run_loop(
     cancel: &CancellationToken,
 ) {
     let mut config = initial_config.clone();
+    let mut loop_guard = LoopGuard::default();
     let mut last_turn: Option<(AssistantMessage, Vec<ToolResultMessage>)> = None;
     let mut explicit_continuation = false;
     // The user may have typed while the run was starting.
@@ -239,6 +265,9 @@ async fn run_loop(
                 emit(AgentEvent::TurnStart).await;
             }
             prepared.append(&mut pending);
+            if prepared.iter().any(|message| matches!(message, Message::User(_))) {
+                loop_guard.clear_tools();
+            }
             for message in declare_tool_changes(context, prepared) {
                 let message = emit_message(emit, message, true).await;
                 context.messages.push(message.clone());
@@ -253,7 +282,7 @@ async fn run_loop(
                 }
             }
 
-            let message = stream_assistant_response(context, &config, emit, cancel).await;
+            let message = stream_assistant_response(context, &config, emit, cancel, &mut loop_guard).await;
             new_messages.push(Message::Assistant(message.clone()));
             if matches!(message.stop_reason, StopReason::Error | StopReason::Aborted) {
                 finish_turn(&config, &message, &[], context, new_messages, cancel).await;
@@ -278,6 +307,11 @@ async fn run_loop(
                     new_messages.push(Message::ToolResult(result.clone()));
                 }
             }
+            if has_more_tool_calls && LoopGuard::enabled(&config.model) && !cancel.is_cancelled() {
+                loop_guard.observe_tools(&tool_calls, &tool_results);
+            } else {
+                loop_guard.clear_tools();
+            }
             let decision = finish_turn(&config, &message, &tool_results, context, new_messages, cancel).await;
             // Aborted before `turn_end`, as by the user during tool calls. A `turn_end` listener that
             // aborts, as pi-rust's run limits do, ends the run after this turn.
@@ -291,7 +325,7 @@ async fn run_loop(
                 // Upstream continues into a request with the aborted signal, so the run ends with an
                 // aborted assistant message. pi-rust builds that message without the request.
                 emit(AgentEvent::TurnStart).await;
-                let message = aborted_response(context, &config, emit).await;
+                let message = aborted_response(context, &config, false, emit).await;
                 new_messages.push(Message::Assistant(message.clone()));
                 finish_turn(&config, &message, &[], context, new_messages, cancel).await;
                 emit(AgentEvent::TurnEnd { message: Message::Assistant(message), tool_results: Vec::new() }).await;
@@ -358,6 +392,7 @@ async fn stream_assistant_response(
     config: &AgentLoopConfig,
     emit: &EventSink,
     cancel: &CancellationToken,
+    loop_guard: &mut LoopGuard,
 ) -> AssistantMessage {
     let mut messages = context.messages.clone();
     if let Some(transform) = &config.transform_context {
@@ -369,7 +404,7 @@ async fn stream_assistant_response(
     };
     // A transcript context reaches the provider as messages only: system messages carry the
     // prompt and the tool declarations.
-    let request = if is_transcript_context(context) {
+    let mut request = if is_transcript_context(context) {
         Context { system_prompt: None, messages, tools: Vec::new() }
     } else {
         Context {
@@ -378,57 +413,104 @@ async fn stream_assistant_response(
             tools: context.tools.iter().map(|tool| tool.declaration()).collect(),
         }
     };
-    let api_key =
-        config.get_api_key.as_ref().and_then(|get| get(&config.model.provider)).or_else(|| config.api_key.clone());
-    let base = &config.stream_options;
-    let options = StreamOptions {
-        api_key: api_key.or_else(|| base.api_key.clone()),
-        cancel: cancel.clone(),
-        max_tokens: config.max_tokens.or(base.max_tokens),
-        temperature: config.temperature.or(base.temperature),
-        reasoning: config.reasoning.filter(|level| *level != ThinkingLevel::Off),
-        fast: config.fast,
-        session_id: config.session_id.clone().or_else(|| base.session_id.clone()),
-        identity: merge_client_identity([Some(&default_agent_identity()), base.identity.as_ref()]),
-        ..base.clone()
-    };
-    let mut response = match &config.stream_fn {
-        Some(stream_fn) => stream_fn(&config.model, &request, options),
-        None => pi_ai::stream(&config.model, &request, options),
-    };
-
+    let mut stalled = loop_guard.take_tool_loop().then_some(Stall::RepeatedTools);
     let mut added_partial = false;
-    while let Some(event) = response.next().await {
-        match &event {
-            AssistantMessageEvent::Start { partial } => {
-                context.messages.push(Message::Assistant(partial.clone()));
-                added_partial = true;
-                emit(AgentEvent::MessageStart { message: Message::Assistant(partial.clone()) }).await;
+    let monitor = LoopGuard::enabled(&config.model);
+    let limit_reached = || config.loop_recovery_limit.as_ref().is_some_and(|check| check());
+    let mut awaiting_text = (pi_ai::env::process_env_value("PI_TIMING").as_deref() == Some("1")).then(Instant::now);
+    'attempt: loop {
+        let mut alternative = None;
+        let recovery = stalled.take();
+        if let Some(stall) = recovery {
+            if cancel.is_cancelled() || limit_reached() {
+                cancel.cancel();
+                return aborted_response(context, config, added_partial, emit).await;
             }
-            AssistantMessageEvent::Done { message, .. } | AssistantMessageEvent::Error { error: message, .. } => {
-                let mut message = message.clone();
-                // Record the requested level, whichever stream function answered.
-                message.thinking_level = Some(config.reasoning.unwrap_or(ThinkingLevel::Off));
-                return finish_response(context, message, added_partial, emit).await;
+            if !loop_guard.recover(&mut request, stall) {
+                return loop_stopped_response(context, &config.model, config.reasoning, added_partial, stall, emit)
+                    .await;
             }
-            AssistantMessageEvent::TextStart { partial, .. }
-            | AssistantMessageEvent::TextDelta { partial, .. }
-            | AssistantMessageEvent::TextEnd { partial, .. }
-            | AssistantMessageEvent::ThinkingStart { partial, .. }
-            | AssistantMessageEvent::ThinkingDelta { partial, .. }
-            | AssistantMessageEvent::ThinkingEnd { partial, .. }
-            | AssistantMessageEvent::ToolcallStart { partial, .. }
-            | AssistantMessageEvent::ToolcallDelta { partial, .. }
-            | AssistantMessageEvent::ToolcallEnd { partial, .. } => {
-                if added_partial {
+            let mut advice = None;
+            if monitor && config.loop_advisor.is_some() {
+                advice = loop_advisor::advise(config, &request, stall, cancel).await;
+                if cancel.is_cancelled() || limit_reached() {
+                    cancel.cancel();
+                    return aborted_response(context, config, added_partial, emit).await;
+                }
+            }
+            if let Some(advice) = advice {
+                loop_guard::append_advice(&mut request, &advice);
+            } else {
+                alternative = config
+                    .loop_recovery_model
+                    .as_ref()
+                    .and_then(|select| select(&config.model, &request))
+                    .filter(|model| model.provider == config.model.provider && model.id != config.model.id);
+            }
+        }
+        let model = alternative.as_ref().unwrap_or(&config.model);
+        let reasoning = config
+            .reasoning
+            .filter(|level| alternative.is_none() && *level != ThinkingLevel::Off)
+            .map(|level| if monitor && recovery.is_some() { level.min(ThinkingLevel::Low) } else { level });
+        let mut stream_guard = monitor.then(StreamGuard::default);
+        let request_cancel = if monitor { cancel.child_token() } else { cancel.clone() };
+        let mut options = request_options(config, request_cancel.clone());
+        options.reasoning = reasoning;
+        options.fast = config.fast && alternative.is_none();
+        let mut response = open_response_stream(config, model, &request, options);
+        while let Some(event) = response.next().await {
+            if !cancel.is_cancelled()
+                && let Some(stall) = stream_guard.as_mut().and_then(|guard| guard.stall(&event))
+            {
+                request_cancel.cancel();
+                drop(response);
+                if loop_guard.has_recovered() {
+                    return loop_stopped_response(context, model, reasoning, added_partial, stall, emit).await;
+                }
+                stalled = Some(stall);
+                continue 'attempt;
+            }
+            if matches!(&event, AssistantMessageEvent::TextDelta { delta, .. } if !delta.is_empty())
+                && let Some(started) = awaiting_text.take()
+            {
+                eprintln!("Model first text: {}ms", started.elapsed().as_millis());
+            }
+            match &event {
+                AssistantMessageEvent::Start { partial } if !added_partial => {
                     let message = Message::Assistant(partial.clone());
-                    if let Some(last) = context.messages.last_mut() {
-                        *last = message.clone();
+                    context.messages.push(message.clone());
+                    added_partial = true;
+                    emit(AgentEvent::MessageStart { message }).await;
+                }
+                AssistantMessageEvent::Done { message, .. } | AssistantMessageEvent::Error { error: message, .. } => {
+                    let mut message = message.clone();
+                    // Record the requested level, whichever stream function answered.
+                    message.thinking_level = Some(reasoning.unwrap_or(ThinkingLevel::Off));
+                    return finish_response(context, message, added_partial, emit).await;
+                }
+                AssistantMessageEvent::Start { partial }
+                | AssistantMessageEvent::TextStart { partial, .. }
+                | AssistantMessageEvent::TextDelta { partial, .. }
+                | AssistantMessageEvent::TextEnd { partial, .. }
+                | AssistantMessageEvent::ThinkingStart { partial, .. }
+                | AssistantMessageEvent::ThinkingDelta { partial, .. }
+                | AssistantMessageEvent::ThinkingEnd { partial, .. }
+                | AssistantMessageEvent::ToolcallStart { partial, .. }
+                | AssistantMessageEvent::ToolcallDelta { partial, .. }
+                | AssistantMessageEvent::ToolcallEnd { partial, .. } => {
+                    if added_partial {
+                        // A restarted stream replaces the same active row and is finalized only once.
+                        let message = Message::Assistant(partial.clone());
+                        if let Some(last) = context.messages.last_mut() {
+                            *last = message.clone();
+                        }
+                        emit(AgentEvent::MessageUpdate { message, assistant_message_event: event }).await;
                     }
-                    emit(AgentEvent::MessageUpdate { message, assistant_message_event: event.clone() }).await;
                 }
             }
         }
+        break;
     }
     let mut message = AssistantMessage::empty(&config.model);
     message.stop_reason = if cancel.is_cancelled() { StopReason::Aborted } else { StopReason::Error };
@@ -437,13 +519,63 @@ async fn stream_assistant_response(
     finish_response(context, message, added_partial, emit).await
 }
 
+fn request_options(config: &AgentLoopConfig, cancel: CancellationToken) -> StreamOptions {
+    let base = &config.stream_options;
+    StreamOptions {
+        api_key: config
+            .get_api_key
+            .as_ref()
+            .and_then(|get| get(&config.model.provider))
+            .or_else(|| config.api_key.clone())
+            .or_else(|| base.api_key.clone()),
+        cancel,
+        max_tokens: config.max_tokens.or(base.max_tokens),
+        temperature: config.temperature.or(base.temperature),
+        session_id: config.session_id.clone().or_else(|| base.session_id.clone()),
+        identity: merge_client_identity([Some(&default_agent_identity()), base.identity.as_ref()]),
+        ..base.clone()
+    }
+}
+
+fn open_response_stream(
+    config: &AgentLoopConfig,
+    model: &Model,
+    request: &Context,
+    options: StreamOptions,
+) -> AssistantMessageEventStream {
+    match &config.stream_fn {
+        Some(stream_fn) => stream_fn(model, request, options),
+        None => pi_ai::stream(model, request, options),
+    }
+}
+
+async fn loop_stopped_response(
+    context: &mut AgentContext,
+    model: &Model,
+    reasoning: Option<ThinkingLevel>,
+    added_partial: bool,
+    stall: Stall,
+    emit: &EventSink,
+) -> AssistantMessage {
+    let mut message = AssistantMessage::empty(model);
+    message.stop_reason = StopReason::Error;
+    message.error_message = Some(format!("{LOOP_STOP} {}", stall.summary()));
+    message.thinking_level = Some(reasoning.unwrap_or(ThinkingLevel::Off));
+    finish_response(context, message, added_partial, emit).await
+}
+
 /// The assistant message of a request made after an abort, as providers report it.
-async fn aborted_response(context: &mut AgentContext, config: &AgentLoopConfig, emit: &EventSink) -> AssistantMessage {
+async fn aborted_response(
+    context: &mut AgentContext,
+    config: &AgentLoopConfig,
+    added_partial: bool,
+    emit: &EventSink,
+) -> AssistantMessage {
     let mut message = AssistantMessage::empty(&config.model);
     message.stop_reason = StopReason::Aborted;
     message.error_message = Some("Request was aborted".into());
     message.thinking_level = Some(config.reasoning.unwrap_or(ThinkingLevel::Off));
-    finish_response(context, message, false, emit).await
+    finish_response(context, message, added_partial, emit).await
 }
 
 async fn finish_response(

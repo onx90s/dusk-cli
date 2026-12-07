@@ -66,7 +66,11 @@ pub fn is_retryable_provider_error(error: &ProviderRequestError) -> bool {
     }
     match error.status {
         None => !error.aborted,
-        Some(status) => matches!(status, 408 | 409 | 429) || status >= 500,
+        Some(429) => {
+            let detail = format!("{} {}", error.message, error.body.as_deref().unwrap_or_default());
+            !error.aborted && !NON_RETRYABLE.is_match(&detail) && !is_account_quota_error(&detail)
+        }
+        Some(status) => matches!(status, 408 | 409) || status >= 500,
     }
 }
 
@@ -197,21 +201,31 @@ pub fn retry_delay_ms(base_delay_ms: u64, max_agent_delay_ms: Option<u64>, retry
     base_delay_ms.saturating_mul(factor).min(max_agent_delay_ms.unwrap_or(DEFAULT_MAX_AGENT_RETRY_DELAY_MS))
 }
 
-const NON_RETRYABLE_PATTERNS: &[&str] = &[
+const ACCOUNT_QUOTA_PATTERNS: &[&str] = &[
     "gousagelimiterror",
     "freeusagelimiterror",
     "monthly usage limit reached",
+    "usage limit reached",
+    "go usage limit",
+    "opencode.allowance",
     "available balance",
     "insufficient_quota",
     "out of budget",
     "quota exceeded",
-    "billing",
+    "billing_hard_limit_reached",
+    "usage_limit_reached",
+    "hit your ChatGPT usage limit",
     "subscription_sharing_usage_limit_exceeded",
     // Sign in with ChatGPT on a ChatGPT Business plan: a usage limit set by the
     // workspace admin. Only the admin can raise it.
     "subscription_sharing_workplace_individual_usage_limit_exceeded",
     r#""code"\s*:\s*"?1308(?:[^0-9]|$)"#,
 ];
+
+/// An explicit account allowance or budget error. A bare 429 can be transient.
+pub fn is_account_quota_error(message: &str) -> bool {
+    ACCOUNT_QUOTA.is_match(message)
+}
 
 const RETRYABLE_PATTERNS: &[&str] = &[
     "overloaded",
@@ -238,6 +252,8 @@ const RETRYABLE_PATTERNS: &[&str] = &[
     "connection.?error",
     "connection.?refused",
     "connection.?lost",
+    "connection reset by peer",
+    "error decoding response body",
     "other side closed",
     "fetch failed",
     r"request to \S+ failed, reason:",
@@ -273,7 +289,8 @@ fn alternation(patterns: &[&str]) -> Regex {
     RegexBuilder::new(&patterns.join("|")).case_insensitive(true).build().expect("valid retry patterns")
 }
 
-static NON_RETRYABLE: LazyLock<Regex> = LazyLock::new(|| alternation(NON_RETRYABLE_PATTERNS));
+static ACCOUNT_QUOTA: LazyLock<Regex> = LazyLock::new(|| alternation(ACCOUNT_QUOTA_PATTERNS));
+static NON_RETRYABLE: LazyLock<Regex> = LazyLock::new(|| alternation(&[r"server requested .* retry delay", "billing"]));
 static RETRYABLE: LazyLock<Regex> = LazyLock::new(|| alternation(RETRYABLE_PATTERNS));
 
 /// Whether a failed assistant message looks like a transient provider or transport error.
@@ -282,7 +299,7 @@ pub fn is_retryable_assistant_error(message: &AssistantMessage) -> bool {
     let Some(error) = message.error_message.as_deref().filter(|_| message.stop_reason == StopReason::Error) else {
         return false;
     };
-    !error.is_empty() && !NON_RETRYABLE.is_match(error) && RETRYABLE.is_match(error)
+    !error.is_empty() && !NON_RETRYABLE.is_match(error) && !is_account_quota_error(error) && RETRYABLE.is_match(error)
 }
 
 /// Progress of [`retry_assistant_call`]. Retry numbers are 1-based.

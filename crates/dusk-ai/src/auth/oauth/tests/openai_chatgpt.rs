@@ -25,7 +25,7 @@ async fn token_server(response: Value) -> MockServer {
 }
 
 fn options() -> LoginOptions {
-    LoginOptions { device_id: Some(Arc::new(|| DEVICE_ID.to_string())), agent_name: None }
+    LoginOptions { device_id: Some(Arc::new(|| DEVICE_ID.to_string())), ..LoginOptions::default() }
 }
 
 /// Answers the manual prompt with the redirect URL the browser would land on.
@@ -63,7 +63,7 @@ async fn login_registers_a_client_and_stores_its_issued_id_and_scopes() {
     assert_eq!(url.as_str().split('?').next(), Some("https://auth.openai.com/api/accounts/authorize"));
     let expected = [
         ("client_id", "dynamic_agent_client".to_string()),
-        ("agent_name_hint", "Pi".into()),
+        ("agent_name_hint", "Dusk".into()),
         ("ext_agent_host_id", format!("urn:uuid:{}", DEVICE_ID.to_lowercase())),
         ("scope", REQUIRED_SCOPE.into()),
         ("redirect_uri", format!("http://127.0.0.1:{port}/auth/callback")),
@@ -132,7 +132,7 @@ async fn login_rejects_missing_client_ids_scopes_device_ids_and_busy_ports() {
     let interaction = paste_callback(Some("id"));
     let result = flow(&server).login(&interaction, &LoginOptions::default(), CancellationToken::new()).await;
     assert_eq!(expect_err(result), "Sign in with ChatGPT requires a device ID (UUID) for this installation");
-    let bad_id = LoginOptions { device_id: Some(Arc::new(|| "not-a-uuid".into())), agent_name: None };
+    let bad_id = LoginOptions { device_id: Some(Arc::new(|| "not-a-uuid".into())), ..LoginOptions::default() };
     let result = flow(&server).login(&interaction, &bad_id, CancellationToken::new()).await;
     assert!(expect_err(result).contains("requires a device ID"));
 

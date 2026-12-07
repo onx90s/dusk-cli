@@ -12,7 +12,7 @@ use super::request::{compress_zstd, resolve_codex_url};
 use crate::http::client_for_env;
 use crate::registry::StreamOptions;
 use crate::request::{error_chain, provider_response};
-use crate::retry::parse_http_date_ms;
+use crate::retry::{is_account_quota_error, parse_http_date_ms};
 use crate::sse::sse_events;
 use crate::stream::MessageBuilder;
 use crate::types::{StopReason, now_ms};
@@ -28,24 +28,8 @@ fn contains_with_gap(text: &str, left: &str, right: &str) -> bool {
     })
 }
 
-fn is_terminal_rate_limit(text: &str) -> bool {
-    let lower = text.to_lowercase();
-    [
-        "gousagelimiterror",
-        "freeusagelimiterror",
-        "monthly usage limit reached",
-        "available balance",
-        "insufficient_quota",
-        "out of budget",
-        "quota exceeded",
-        "billing",
-    ]
-    .iter()
-    .any(|needle| lower.contains(needle))
-}
-
 pub(super) fn is_retryable(status: u16, text: &str) -> bool {
-    if status == 429 && is_terminal_rate_limit(text) {
+    if status == 429 && (is_account_quota_error(text) || text.to_lowercase().contains("billing")) {
         return false;
     }
     if matches!(status, 429 | 500 | 502 | 503 | 504) {
@@ -73,7 +57,7 @@ fn retry_after_ms(headers: &HeaderMap) -> Option<f64> {
 }
 
 /// Upstream `parseErrorResponse`: the ChatGPT usage-limit message when it applies.
-pub(super) fn error_message(status: u16, reason: &str, text: &str) -> String {
+pub(super) fn error_message(_status: u16, reason: &str, text: &str) -> String {
     let mut message = if text.is_empty() { reason.to_string() } else { text.to_string() };
     if message.is_empty() {
         message = "Request failed".into();
@@ -84,9 +68,7 @@ pub(super) fn error_message(status: u16, reason: &str, text: &str) -> String {
     };
     let code = error["code"].as_str().or(error["type"].as_str()).unwrap_or_default().to_lowercase();
     let mut friendly = None;
-    if ["usage_limit_reached", "usage_not_included", "rate_limit_exceeded"].iter().any(|c| code.contains(c))
-        || status == 429
-    {
+    if is_account_quota_error(&code) || is_account_quota_error(&message) {
         let plan =
             error["plan_type"].as_str().map(|plan| format!(" ({} plan)", plan.to_lowercase())).unwrap_or_default();
         let when = error["resets_at"].as_f64().map(|resets| {
@@ -107,7 +89,7 @@ pub(super) fn error_message(status: u16, reason: &str, text: &str) -> String {
 
 enum SendFailure {
     Failed { message: String, delay_ms: Option<u64> },
-    DelayTooLong(String),
+    Terminal(String),
 }
 
 async fn send_once(
@@ -141,13 +123,19 @@ async fn send_once(
     let headers = response.headers().clone();
     let reason = status.canonical_reason().unwrap_or_default().to_string();
     let text = response.text().await.unwrap_or_default();
+    if status.as_u16() == 401 {
+        return Err(SendFailure::Terminal(crate::request::http_error_message(401, &text)));
+    }
     let message = error_message(status.as_u16(), &reason, &text);
+    if is_account_quota_error(&text) {
+        return Err(SendFailure::Terminal(message));
+    }
     if !is_retryable(status.as_u16(), &text) {
         return Err(SendFailure::Failed { message, delay_ms: None });
     }
     let max = options.max_retry_delay_ms.unwrap_or(DEFAULT_MAX_RETRY_DELAY_MS);
     match retry_after_ms(&headers) {
-        Some(delay) if max > 0 && delay > max as f64 => Err(SendFailure::DelayTooLong(format!(
+        Some(delay) if max > 0 && delay > max as f64 => Err(SendFailure::Terminal(format!(
             "Server requested {}s retry delay (max: {}s)",
             (delay / 1000.0).ceil(),
             (max as f64 / 1000.0).ceil()
@@ -173,7 +161,7 @@ pub(super) async fn request(
             Err(failure) => failure,
         };
         let (message, delay_ms) = match failure {
-            SendFailure::DelayTooLong(message) => return Err(CodexError::Transport(message)),
+            SendFailure::Terminal(message) => return Err(CodexError::Transport(message)),
             SendFailure::Failed { message, delay_ms } => (message, delay_ms),
         };
         if attempt >= max_retries || message.contains("usage limit") {
@@ -220,5 +208,12 @@ mod tests {
         assert_eq!(error_message(429, "Too Many Requests", body), "You have hit your ChatGPT usage limit (plus plan).");
         assert_eq!(error_message(500, "Internal Server Error", r#"{"error":{"message":"boom"}}"#), "boom");
         assert_eq!(error_message(502, "Bad Gateway", ""), "Bad Gateway");
+        let overloaded = error_message(
+            429,
+            "Too Many Requests",
+            r#"{"error":{"code":"rate_limit_exceeded","message":"Too many requests"}}"#,
+        );
+        assert!(!is_account_quota_error(&overloaded));
+        assert!(is_retryable(429, &overloaded));
     }
 }

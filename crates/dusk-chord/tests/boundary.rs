@@ -28,7 +28,7 @@ fn does_not_depend_on_pi_crates_other_than_leaf_crates_or_files_outside_chord() 
         .filter(|name| name.starts_with("pi-"))
         .collect();
     assert_eq!(dependencies, ["pi-js", "pi-schema", "pi-telemetry"]);
-    assert!(manifest.contains("pi-js = { path = \"../pi-js\", optional = true }"));
+    assert!(manifest.contains("pi-js = { path = \"../dusk-js\", optional = true }"));
 
     let mut files = Vec::new();
     sources(&Path::new(CRATE).join("src"), &mut files);

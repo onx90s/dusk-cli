@@ -11,6 +11,7 @@ mod rules;
 mod table;
 mod token;
 
+use std::borrow::Cow;
 use std::rc::Rc;
 
 use crate::component::Component;
@@ -40,6 +41,9 @@ pub struct MarkdownTheme {
     pub hr: StyleFn,
     pub list_bullet: StyleFn,
     pub bold: StyleFn,
+    /// Styles words that ask for attention in prose: keywords such as "atenção" or "warning", and
+    /// CamelCase identifiers. `None` leaves prose untouched.
+    pub attention: Option<StyleFn>,
     pub italic: StyleFn,
     pub strikethrough: StyleFn,
     pub underline: StyleFn,
@@ -160,10 +164,18 @@ impl Markdown {
     pub fn set_text(&mut self, text: &str) {
         self.text = text.to_string();
         self.cache = None;
+        if self.text.is_empty() {
+            self.cached_tokens = None;
+        }
     }
 
-    fn tokens(&mut self, source: &str) -> Rc<Vec<Token>> {
-        if let Some((cached_source, tokens)) = &self.cached_tokens
+    /// Release the cached Markdown AST and normalized source copy while keeping rendered lines.
+    pub fn release_parse_cache(&mut self) {
+        self.cached_tokens = None;
+    }
+
+    fn tokens_for(cached_tokens: &mut Option<(String, Rc<Vec<Token>>)>, source: &str) -> Rc<Vec<Token>> {
+        if let Some((cached_source, tokens)) = cached_tokens
             && cached_source == source
         {
             return tokens.clone();
@@ -171,7 +183,7 @@ impl Markdown {
         let mut tokens = lexer::lex(source);
         trim_partial_closing_fences(&mut tokens);
         let tokens = Rc::new(tokens);
-        self.cached_tokens = Some((source.to_string(), tokens.clone()));
+        *cached_tokens = Some((source.to_string(), tokens.clone()));
         tokens
     }
 
@@ -195,6 +207,10 @@ impl Component for Markdown {
     fn invalidate(&mut self) {
         self.cache = None;
     }
+
+    fn trim_memory(&mut self) {
+        self.release_parse_cache();
+    }
 }
 
 impl Markdown {
@@ -207,9 +223,9 @@ impl Markdown {
         }
 
         let content_width = width.saturating_sub(self.padding_x * 2).max(1);
-        let text = match &self.options.transform {
-            Some(transform) => transform(&self.text, content_width),
-            None => self.text.clone(),
+        let text: Cow<'_, str> = match &self.options.transform {
+            Some(transform) => Cow::Owned(transform(&self.text, content_width)),
+            None => Cow::Borrowed(&self.text),
         };
         if js_trim(&text).is_empty() {
             let lines = Rc::new(Vec::new());
@@ -217,8 +233,8 @@ impl Markdown {
             return lines;
         }
 
-        let normalized = text.replace('\t', "   ");
-        let tokens = self.tokens(&normalized);
+        let normalized: Cow<'_, str> = if text.contains('\t') { Cow::Owned(text.replace('\t', "   ")) } else { text };
+        let tokens = Self::tokens_for(&mut self.cached_tokens, &normalized);
         let mut rendered_lines = Vec::new();
         for (index, token) in tokens.iter().enumerate() {
             let next = tokens.get(index + 1).map(Token::kind);
@@ -251,5 +267,47 @@ impl Markdown {
         let lines = Rc::new(result);
         self.cache = Some((width, lines.clone()));
         if lines.is_empty() { Rc::new(vec![String::new()]) } else { lines }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plain_theme() -> MarkdownTheme {
+        let id: StyleFn = Rc::new(|s: &str| s.to_string());
+        MarkdownTheme {
+            heading: id.clone(),
+            link: id.clone(),
+            link_url: id.clone(),
+            code: id.clone(),
+            code_block: id.clone(),
+            code_block_border: id.clone(),
+            quote: id.clone(),
+            quote_border: id.clone(),
+            hr: id.clone(),
+            list_bullet: id.clone(),
+            bold: id.clone(),
+            attention: None,
+            italic: id.clone(),
+            strikethrough: id.clone(),
+            underline: id,
+            highlight_code: None,
+            code_block_indent: None,
+        }
+    }
+
+    #[test]
+    fn trim_memory_releases_parse_cache_but_keeps_rendered_lines() {
+        let mut md = Markdown::new("# Hello\n\nSome **markdown** text.", 0, 0, plain_theme(), None, Default::default());
+        let first = md.render_shared(40);
+        assert!(md.cached_tokens.is_some());
+        assert!(md.cache.is_some());
+
+        md.trim_memory();
+        assert!(md.cached_tokens.is_none());
+        let second = md.render_shared(40);
+        assert!(Rc::ptr_eq(&first, &second), "rendered line cache should stay hot after trim_memory");
+        assert!(md.cached_tokens.is_none(), "cache hit should not re-lex tokens");
     }
 }

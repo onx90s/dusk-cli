@@ -45,6 +45,13 @@ fn keeps_ordinary_commands_matching() {
 }
 
 #[test]
+fn primary_commands_only_limit_the_empty_slash_menu() {
+    let provider = CombinedAutocompleteProvider::new(commands(), ".", None).with_primary_commands(&["model"]);
+    assert_eq!(values(&suggest(&provider, "/", 1, false)), ["model"]);
+    assert_eq!(values(&suggest(&provider, "/skill:side", 11, false))[0], "skill:to-sidecar");
+}
+
+#[test]
 fn completes_commands_after_leading_whitespace() {
     let provider = CombinedAutocompleteProvider::new(vec![SlashCommand::new("model", None).into()], ".", None);
     for (line, expected) in [(" /", " /model "), ("  /mod", "  /model "), ("\t/mod", "\t/model ")] {

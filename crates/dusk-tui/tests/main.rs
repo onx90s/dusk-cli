@@ -24,6 +24,7 @@ mod alt_view_viewport;
 mod alt_view_wheel;
 mod autocomplete_fd;
 mod autocomplete_fd_fake;
+mod autocomplete_mentions;
 mod autocomplete_paths;
 mod autocomplete_slash;
 mod colors_colors;

@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use futures::StreamExt;
+use futures::{Stream, StreamExt};
 use reqwest::header::HeaderMap;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
@@ -11,8 +11,11 @@ use tokio_util::sync::CancellationToken;
 pub(crate) use super::transform::{split_error_tool_result_images, transform_messages};
 use crate::registry::StreamOptions;
 pub(crate) use crate::request::HttpRequest;
-use crate::request::{SendOptions, apply_payload_hook, build_headers, provider_response, send_request};
-use crate::retry::ProviderRequestError;
+use crate::request::{
+    SendOptions, apply_payload_hook, build_headers, error_chain, provider_response, retry_options, send_once,
+    send_request,
+};
+use crate::retry::{ProviderRequestError, retry_provider_request};
 use crate::sse::{SseEvent, sse_events};
 use crate::stream::{AssistantMessageEventStream, EventSender, MessageBuilder, event_channel};
 use crate::types::{ContentBlock, Model, StopReason};
@@ -92,6 +95,14 @@ pub(crate) fn spawn_provider_stream_with_fallback<H: SseHandler>(
             label: None,
         };
         let drive = async {
+            let hook = options.on_provider_stream_event.as_ref().map(|hook| (hook, &model));
+            if model.provider == "opencode-go" && model.api == "openai-completions" && fallback.is_none() {
+                let (response, events) = open_opencode_stream(&request, &send).await.map_err(|error| error.message)?;
+                if let Some(hook) = &options.on_response {
+                    hook(&response, &model);
+                }
+                return read_events(&mut builder, events, &mut handler, hook, Some(&options.cancel)).await;
+            }
             let mut fallback = fallback;
             let response = loop {
                 let error = match send_request(&request, &send).await {
@@ -106,8 +117,8 @@ pub(crate) fn spawn_provider_stream_with_fallback<H: SseHandler>(
             if let Some(hook) = &options.on_response {
                 hook(&provider_response(&response), &model);
             }
-            let hook = options.on_provider_stream_event.as_ref().map(|hook| (hook, &model));
-            read_events(&mut builder, response, &mut handler, hook, Some(&options.cancel)).await
+            let events = sse_events(Box::pin(response.bytes_stream()));
+            read_events(&mut builder, events, &mut handler, hook, Some(&options.cancel)).await
         };
         let result = tokio::select! {
             biased;
@@ -119,18 +130,54 @@ pub(crate) fn spawn_provider_stream_with_fallback<H: SseHandler>(
     stream
 }
 
+type ProviderEvents = futures::stream::BoxStream<'static, Result<SseEvent, String>>;
+
+async fn open_opencode_stream(
+    request: &HttpRequest,
+    send: &SendOptions<'_>,
+) -> Result<(crate::registry::ProviderResponse, ProviderEvents), ProviderRequestError> {
+    crate::http::resolve_proxy_url(&request.url, send.env).map_err(ProviderRequestError::transport)?;
+    let client = crate::http::client_for_env(send.env);
+    retry_provider_request(
+        || async {
+            let response = send_once(&client, request, send).await?;
+            let metadata = provider_response(&response);
+            let mut events =
+                sse_events(Box::pin(response.bytes_stream().map(|chunk| chunk.map_err(|error| error_chain(&error)))))
+                    .boxed();
+            // Share the HTTP retry budget until the first complete frame. Afterward the
+            // caller owns partial output and usage, so this transport never replays the stream.
+            let first = events.next();
+            let first = if let Some(ms) = send.timeout_ms {
+                tokio::time::timeout(std::time::Duration::from_millis(ms), first).await.map_err(|_| {
+                    ProviderRequestError::transport("OpenCode Go timed out before the first stream event")
+                })?
+            } else {
+                first.await
+            };
+            match first {
+                Some(Ok(first)) => Ok((metadata, futures::stream::iter([Ok(first)]).chain(events).boxed())),
+                Some(Err(error)) => Err(ProviderRequestError::transport(error)),
+                None => Err(ProviderRequestError::transport("OpenCode Go closed the stream before the first event")),
+            }
+        },
+        retry_options(send),
+    )
+    .await
+}
+
 type StreamEventHook<'a> = (&'a crate::registry::OnProviderStreamEventFn, &'a Model);
 
 async fn read_events<H: SseHandler>(
     builder: &mut MessageBuilder,
-    response: reqwest::Response,
+    events: impl Stream<Item = Result<SseEvent, String>>,
     handler: &mut H,
     hook: Option<StreamEventHook<'_>>,
     cancel: Option<&CancellationToken>,
 ) -> Result<StopReason, String> {
     handler.start(builder);
     builder.start();
-    let mut events = std::pin::pin!(sse_events(Box::pin(response.bytes_stream())));
+    let mut events = std::pin::pin!(events);
     while let Some(event) = events.next().await {
         let event = event?;
         if let Some((hook, model)) = hook

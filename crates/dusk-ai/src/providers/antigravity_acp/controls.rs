@@ -164,8 +164,8 @@ pub(super) async fn ensure(slot: &mut Slot, shape: Shape, seen: Option<usize>) -
         return Ok(());
     }
     let cwd = std::env::current_dir().map_err(|error| format!("Cannot read the working directory: {error}"))?;
-    let Shape { system, tools, fingerprint } = shape;
-    let mut runtime = Runtime::start(cwd, system.as_deref(), tools, fingerprint).await?;
+    let Shape { system, tools, fingerprint, gemini_home } = shape;
+    let mut runtime = Runtime::start(cwd, system.as_deref(), tools, fingerprint, gemini_home.as_deref()).await?;
     for choice in slot.chosen.clone() {
         if let Err(error) = runtime.confirm(&choice.id, choice.legacy, &choice.value).await {
             runtime.shutdown().await;
@@ -184,6 +184,17 @@ pub async fn open_session(
     model: &Model,
     level: ThinkingLevel,
 ) -> Result<SessionInfo, String> {
+    open_session_with_home(pi_session, context, model, level, None).await
+}
+
+/// Like [`open_session`], with an optional isolated `GEMINI_HOME` for multi-account logins.
+pub async fn open_session_with_home(
+    pi_session: &str,
+    context: &Context,
+    model: &Model,
+    level: ThinkingLevel,
+    gemini_home: Option<&std::path::Path>,
+) -> Result<SessionInfo, String> {
     let shared = slot(pi_session);
     let mut state = shared.lock().await;
     if !is_current(pi_session, &shared) {
@@ -192,7 +203,7 @@ pub async fn open_session(
     if state.runtime.as_ref().is_some_and(|runtime| runtime.prompt.is_some()) {
         return Err(BUSY.into());
     }
-    ensure(&mut state, session_shape(&crate::transcript::flatten_context(context)), None).await?;
+    ensure(&mut state, session_shape(&crate::transcript::flatten_context(context), gemini_home), None).await?;
     let runtime = state.runtime.as_mut().expect("ensured above");
     let selected = runtime.select_confirmed(model, level).await;
     if !is_current(pi_session, &shared) {

@@ -1,11 +1,13 @@
-//! Waiting for servers: the first prompt waits for servers with `direct` tools; tools that reach
+//! Waiting for servers: prompts can wait briefly for servers with `direct` tools; tools that reach
 //! other tools (codemode scripts, `tool_search`) and the resource tools wait for the servers they need
 //! when they run, and connect the `lazy` servers among them whose tools are not known yet.
+
+use std::time::Duration;
 
 use pi_agent::ToolReach;
 use tokio_util::sync::CancellationToken;
 
-use super::{Inner, McpManager, NotifyLevel, Ready};
+use super::{Inner, McpManager, NotifyLevel, Ready, Server};
 use crate::config::mcp_namespace;
 use crate::naming::{LIST_MCP_RESOURCE_TEMPLATES_TOOL, LIST_MCP_RESOURCES_TOOL, READ_MCP_RESOURCE_TOOL};
 use crate::runtime::McpServerConnection;
@@ -13,6 +15,10 @@ use crate::section::{McpServerListing, has_direct_tools, render_servers_section}
 
 pub const STILL_CONNECTING_MESSAGE: &str =
     "MCP servers are still connecting; their tools become available once connected.";
+
+const FIRST_PROMPT_WAIT: Duration = Duration::from_millis(120);
+const NAMED_SERVER_WAIT: Duration = Duration::from_millis(1500);
+const SEARCH_WAIT: Duration = Duration::from_millis(120);
 
 /// Whether a call that reaches `reach` (see `AgentTool::reaches_tools`) needs the server: it reaches
 /// every tool, or one of its words contains the server's namespace.
@@ -27,31 +33,55 @@ pub fn reaches_server(reach: &ToolReach, server: &str) -> bool {
 }
 
 impl McpManager {
-    /// The first prompt waits for servers with `direct` tools, up to `startup_wait`, once per session.
-    /// It connects `lazy` servers with `direct` tools that have no tool cache, since the model learns
-    /// of direct tools only from their declarations. Returns false when it stopped waiting; their
-    /// tools register once they connect.
+    /// Give direct servers a short window to connect on the first prompt.
     pub async fn wait_for_direct_servers(&self) -> bool {
-        {
+        self.wait_for_prompt_servers(None).await
+    }
+
+    /// Connect uncached direct servers in the background. Give explicitly named servers more time,
+    /// including on later prompts. Returns false if the relevant connections are still pending.
+    pub async fn wait_for_prompt_servers(&self, prompt: Option<&str>) -> bool {
+        let names: Vec<&str> =
+            prompt.filter(|text| text.contains("mcp__")).into_iter().flat_map(namespace_words).collect();
+        let offers_direct = |server: &Server| server.enabled() && has_direct_tools(&server.entry);
+        let (first_prompt, requested) = {
             let mut state = self.inner.lock();
-            if state.waited_for_startup {
-                return true;
-            }
-            state.waited_for_startup = true;
+            let first_prompt = !std::mem::replace(&mut state.waited_for_startup, true);
+            let requested: Vec<u64> = state
+                .servers
+                .iter()
+                .filter(|server| offers_direct(server) && mentions_namespace(&names, &server.entry.name))
+                .map(|server| server.id)
+                .collect();
+            (first_prompt, requested)
+        };
+        if !first_prompt && requested.is_empty() {
+            return true;
         }
-        for id in self.inner.idle_without_tools(|server| has_direct_tools(&server.entry)) {
+        for id in self
+            .inner
+            .idle_without_tools(|server| offers_direct(server) && (first_prompt || requested.contains(&server.id)))
+        {
             self.inner.connect_idle(id);
         }
         let ready: Vec<Ready> = {
             let state = self.inner.lock();
-            let waiting = state.servers.iter().filter(|server| server.enabled() && has_direct_tools(&server.entry));
-            waiting.filter_map(|server| server.ready.clone()).collect()
+            state
+                .servers
+                .iter()
+                .filter(|server| {
+                    offers_direct(server) && !server.cached && (requested.is_empty() || requested.contains(&server.id))
+                })
+                .filter_map(|server| server.ready.clone())
+                .collect()
         };
         if ready.is_empty() {
             return true;
         }
         let all = futures::future::join_all(ready);
-        let finished = tokio::time::timeout(self.inner.options.startup_wait, all).await.is_ok();
+        let limit = if requested.is_empty() { FIRST_PROMPT_WAIT } else { NAMED_SERVER_WAIT };
+        let wait = self.inner.options.startup_wait.min(limit);
+        let finished = tokio::time::timeout(wait, all).await.is_ok();
         if !finished {
             self.inner.notify(STILL_CONNECTING_MESSAGE, NotifyLevel::Info);
         }
@@ -74,6 +104,28 @@ impl McpManager {
             })
             .collect();
         render_servers_section(&listings)
+    }
+
+    /// Refresh uncached search results within a short window. An explicit namespace scopes the
+    /// lookup to matching servers and gives those connections more time.
+    pub async fn wait_for_tool_search(&self, query: &str, cancel: &CancellationToken) -> bool {
+        let names: Vec<_> = namespace_words(query).collect();
+        let matches = |server: &Server| names.is_empty() || mentions_namespace(&names, &server.entry.name);
+        for id in self.inner.idle_without_tools(matches) {
+            self.inner.connect_idle(id);
+        }
+        let ids: Vec<_> = self
+            .inner
+            .lock()
+            .servers
+            .iter()
+            .filter(|server| server.enabled() && !server.cached && server.ready.is_some() && matches(server))
+            .map(|server| server.id)
+            .collect();
+        let limit = if names.is_empty() { SEARCH_WAIT } else { NAMED_SERVER_WAIT };
+        tokio::time::timeout(self.inner.options.startup_wait.min(limit), self.inner.wait_for_servers(&ids, cancel))
+            .await
+            .is_ok()
     }
 
     /// Wait before a tool call for the servers it needs: those a tool that reaches other tools may
@@ -103,6 +155,20 @@ impl McpManager {
         };
         self.inner.wait_for_servers(&waiting, cancel).await;
     }
+}
+
+fn namespace_words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|ch: char| !ch.is_alphanumeric() && ch != '_').filter(|word| word.starts_with("mcp__"))
+}
+
+fn mentions_namespace(names: &[&str], server: &str) -> bool {
+    if names.is_empty() {
+        return false;
+    }
+    let namespace = mcp_namespace(server);
+    names
+        .iter()
+        .any(|name| name.strip_prefix(&namespace).is_some_and(|suffix| suffix.is_empty() || suffix.starts_with("__")))
 }
 
 impl Inner {

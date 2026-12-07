@@ -16,9 +16,11 @@ mod copilot;
 mod cursor;
 mod google;
 mod openai;
+mod opencode_go;
 mod openrouter;
 mod reconcile;
 
+pub use opencode_go::{PROVIDER as OPENCODE_GO_PROVIDER, ZEN_PROVIDER as OPENCODE_ZEN_PROVIDER};
 pub use openrouter::{OPENROUTER_BASE_URL, openrouter_cost, personalize_openrouter_catalog};
 
 /// What a model list made of the catalog.
@@ -61,6 +63,8 @@ pub struct ModelListContext {
     /// The provider's default model. A list without it only enriches the catalog and drops
     /// nothing, since the list may be filtered for another client.
     pub default_model: Option<String>,
+    /// Isolated account home directory (e.g. `GEMINI_HOME` for Antigravity multi-account).
+    pub account_home: Option<std::path::PathBuf>,
     pub user_agent: Option<String>,
     pub cancel: CancellationToken,
 }
@@ -72,6 +76,7 @@ impl ModelListContext {
             base_url: None,
             client: list_client(),
             default_model: None,
+            account_home: None,
             user_agent: Some(crate::identity::format_user_agent(None)),
             cancel: CancellationToken::new(),
         }
@@ -98,6 +103,10 @@ pub fn list_client() -> reqwest::Client {
 pub enum AccountModelList {
     /// Upstream: `GET /models/user`.
     OpenRouter,
+    /// The current list of OpenCode Go chat models and prices.
+    OpenCodeGo,
+    /// The public OpenCode Zen chat catalog.
+    OpenCodeZen,
     /// The ChatGPT account's Codex models.
     OpenAiCodex,
     /// The models of an Anthropic API key or subscription login.
@@ -120,6 +129,8 @@ impl AccountModelList {
     pub fn for_provider(provider_id: &str) -> Option<Self> {
         match provider_id {
             "openrouter" => Some(Self::OpenRouter),
+            opencode_go::PROVIDER => Some(Self::OpenCodeGo),
+            opencode_go::ZEN_PROVIDER => Some(Self::OpenCodeZen),
             "openai-codex" => Some(Self::OpenAiCodex),
             "anthropic" => Some(Self::Anthropic),
             "github-copilot" => Some(Self::GitHubCopilot),
@@ -142,6 +153,7 @@ impl AccountModelList {
     pub async fn personalize(self, catalog: Vec<Model>, context: &ModelListContext) -> Result<Personalized, String> {
         match self {
             Self::OpenRouter => personalize_openrouter_catalog(catalog, context).await.map(Personalized::Models),
+            Self::OpenCodeGo | Self::OpenCodeZen => opencode_go::personalize(self, catalog, context).await,
             Self::OpenAiCodex => codex::personalize_codex_catalog(catalog, context).await,
             Self::Anthropic => anthropic::personalize_anthropic_catalog(catalog, context).await,
             Self::GitHubCopilot => copilot::personalize_copilot_catalog(catalog, context).await,

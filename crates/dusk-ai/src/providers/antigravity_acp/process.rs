@@ -8,6 +8,7 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::mpsc;
 
+use super::ccpa_proxy::CcpaProxy;
 use crate::providers::acp::connection::Connection;
 
 const BINARY_NAMES: [&str; 2] = ["agy_acp_server.par", "agy_acp_server.exe"];
@@ -57,8 +58,21 @@ pub(crate) fn locate(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
 
 /// Google's Linux build without a `#!` line takes `--uid=`.
 fn arguments(binary: &Path) -> Vec<String> {
-    let script = std::fs::read(binary).map(|bytes| bytes.starts_with(b"#!")).unwrap_or(false);
-    if cfg!(target_os = "linux") && !script { vec!["--uid=".into()] } else { Vec::new() }
+    #[cfg(target_os = "linux")]
+    {
+        use std::io::Read;
+
+        let mut prefix = [0; 2];
+        if !std::fs::File::open(binary)
+            .and_then(|mut file| file.read_exact(&mut prefix))
+            .is_ok_and(|()| prefix == *b"#!")
+        {
+            return vec!["--uid=".into()];
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = binary;
+    Vec::new()
 }
 
 /// A running server; dropping it stops the process.
@@ -67,6 +81,7 @@ pub(crate) struct Server {
     /// The Google sign-in URLs that the server prints to stderr.
     pub sign_in: mpsc::UnboundedReceiver<String>,
     child: Child,
+    ccpa_proxy: Option<CcpaProxy>,
 }
 
 impl Server {
@@ -74,6 +89,14 @@ impl Server {
     pub(crate) async fn shutdown(&mut self) {
         crate::providers::acp::process::kill_group(&self.child);
         let _ = self.child.kill().await;
+    }
+
+    pub(crate) fn observed_credits(&self) -> Option<i64> {
+        self.ccpa_proxy.as_ref().and_then(CcpaProxy::observed_credits)
+    }
+
+    pub(crate) fn observed_tier(&self) -> Option<String> {
+        self.ccpa_proxy.as_ref().and_then(CcpaProxy::observed_tier)
     }
 }
 
@@ -89,7 +112,12 @@ pub(crate) fn sign_in_url(line: &str) -> Option<String> {
     url.starts_with("https://").then(|| url.to_string())
 }
 
-pub(crate) fn spawn(binary: &Path, cwd: &Path) -> std::io::Result<Server> {
+pub(crate) fn spawn(
+    binary: &Path,
+    cwd: &Path,
+    gemini_home: Option<&Path>,
+    ccpa_proxy: Option<CcpaProxy>,
+) -> std::io::Result<Server> {
     let no_proxy = |name: &str| match std::env::var(name) {
         Ok(existing) if !existing.is_empty() => format!("{existing},{LOOPBACK}"),
         _ => LOOPBACK.to_string(),
@@ -104,6 +132,12 @@ pub(crate) fn spawn(binary: &Path, cwd: &Path) -> std::io::Result<Server> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    if let Some(home) = gemini_home {
+        command.env("GEMINI_HOME", home);
+    }
+    if let Some(proxy) = &ccpa_proxy {
+        command.env("AGY_ACP_CCPA_BASE_URL", &proxy.url);
+    }
     #[cfg(unix)]
     command.process_group(0);
     let mut child = command.spawn()?;
@@ -119,7 +153,7 @@ pub(crate) fn spawn(binary: &Path, cwd: &Path) -> std::io::Result<Server> {
             }
         }
     });
-    Ok(Server { connection: Connection::new(super::LABEL, stdout, stdin), sign_in, child })
+    Ok(Server { connection: Connection::new(super::LABEL, stdout, stdin), sign_in, child, ccpa_proxy })
 }
 
 #[cfg(test)]
@@ -150,6 +184,19 @@ mod tests {
     }
 
     #[test]
+    fn native_binary_arguments_do_not_depend_on_the_rest_of_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("agy");
+        std::fs::write(&file, b"\x7fELF").unwrap();
+        std::fs::OpenOptions::new().write(true).open(&file).unwrap().set_len(1024 * 1024 * 1024).unwrap();
+        if cfg!(target_os = "linux") {
+            assert_eq!(arguments(&file), ["--uid="]);
+        } else {
+            assert!(arguments(&file).is_empty());
+        }
+    }
+
+    #[test]
     fn reads_the_sign_in_url_from_the_stderr_line() {
         let line = format!("{SIGN_IN_PREFIX}https://accounts.google.com/o/oauth2/auth?client_id=x");
         assert_eq!(sign_in_url(&line).as_deref(), Some("https://accounts.google.com/o/oauth2/auth?client_id=x"));
@@ -166,7 +213,7 @@ mod tests {
         let binary = dir.path().join("agy_acp_server");
         std::fs::write(&binary, "#!/bin/sh\nsleep 300 &\necho $! > grandchild.pid\nwait\n").unwrap();
         std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let mut server = spawn(&binary, dir.path()).unwrap();
+        let mut server = spawn(&binary, dir.path(), None, None).unwrap();
         let leader = i32::try_from(server.child.id().unwrap()).unwrap();
         let pid_file = dir.path().join("grandchild.pid");
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
@@ -199,7 +246,7 @@ mod tests {
         let binary = dir.path().join("agy_acp_server");
         std::fs::write(&binary, "#!/bin/sh\nsleep 300 &\necho $! > grandchild.pid\nwait\n").unwrap();
         std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let server = spawn(&binary, dir.path()).unwrap();
+        let server = spawn(&binary, dir.path(), None, None).unwrap();
         let pid_file = dir.path().join("grandchild.pid");
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         let grandchild = loop {

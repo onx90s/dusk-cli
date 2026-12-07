@@ -282,16 +282,17 @@ async fn usage_sends_the_usage_command_and_reads_the_quota_report() {
         let (read, write) = tokio::io::split(client);
         Connection::new(super::LABEL, read, write)
     })));
-    let windows = super::usage().await.unwrap();
+    let report = super::usage(None).await.unwrap();
     set_test_agent(None);
     let expected =
         [("Gemini Models: Weekly", 9.0, Some("2026-10-02T08:22:00Z")), ("Claude and GPT models: Weekly", 0.0, None)];
-    let actual: Vec<_> = windows
+    let actual: Vec<_> = report
+        .windows
         .iter()
         .map(|window| (window.label.as_str(), window.used_percent, window.resets_at.as_deref()))
         .collect();
     assert_eq!(actual, expected);
-    assert!(windows.iter().all(|window| window.window_minutes == Some(10_080)));
+    assert!(report.windows.iter().all(|window| window.window_minutes == Some(10_080)));
     let seen = SEEN.lock().unwrap().clone();
     let prompt = seen.iter().find(|(method, _)| method == "session/prompt").unwrap();
     assert_eq!(prompt.1["prompt"], json!([{"type": "text", "text": "/usage"}]));
@@ -315,7 +316,7 @@ fn usage_report_errors_become_messages() {
 async fn lists_each_offered_model_with_its_thinking_levels() {
     let _serial = SERIAL.lock().await;
     install_agent();
-    let offered = offered_models().await.unwrap();
+    let offered = offered_models(None).await.unwrap();
     let levels = |levels: &[&str]| levels.iter().map(|level| level.to_string()).collect::<Vec<_>>();
     assert_eq!(
         offered,

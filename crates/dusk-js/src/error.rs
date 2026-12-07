@@ -44,7 +44,7 @@ impl JsError {
 
     /// The error thrown by Node APIs that pi-rust does not provide.
     pub fn unsupported(api: &str) -> Self {
-        Self::new(format!("{api} is not supported in pi-rust")).with_code(UNSUPPORTED_CODE)
+        Self::new(format!("{api} is not supported in Dusk CLI")).with_code(UNSUPPORTED_CODE)
     }
 
     pub fn with_code(mut self, code: impl Into<String>) -> Self {

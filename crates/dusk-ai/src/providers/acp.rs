@@ -96,7 +96,7 @@ pub async fn open_session(provider: &str, pi_session: &str) -> Result<SessionInf
     let agent = agent(provider).ok_or_else(|| format!("No ACP agent is set up for {provider}. Run /acp."))?;
     let live = !pi_session.is_empty() && host::host().is_none_or(|host| host.live_session(pi_session));
     if !live {
-        return Err(format!("{pi_session} is not a live pi session"));
+        return Err(format!("{pi_session} is not a live Dusk session"));
     }
     open_in(&agent, pi_session, slot(&agent.provider, pi_session)).await
 }

@@ -170,7 +170,7 @@ pub trait AcpHost: Send + Sync {
     }
     /// Calls proxy tool `tool`; the reply is an MCP `CallToolResult`.
     async fn call_mcp_proxy(&self, _pi_session: &str, tool: &str, _arguments: Value) -> Value {
-        crate::providers::antigravity_acp::error_result(&format!("pi has no MCP tool {tool}"))
+        crate::providers::antigravity_acp::error_result(&format!("Dusk has no MCP tool {tool}"))
     }
 }
 

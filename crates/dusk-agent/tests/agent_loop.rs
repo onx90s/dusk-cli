@@ -9,11 +9,15 @@ use pi_agent::{
     EventSink, StreamFn, ToolExecutionMode, ToolUpdateCallback, run_agent_loop,
 };
 use pi_ai::providers::faux::{FauxProvider, FauxResponse};
-use pi_ai::{ApiProvider, Message, StopReason};
+use pi_ai::{
+    ApiProvider, ContentBlock, Message, MessageBuilder, StopReason, SystemMessage, ThinkingLevel, UserContent,
+    event_channel,
+};
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 struct EchoTool {
+    name: &'static str,
     calls: AtomicUsize,
     delay: Duration,
     sequential: bool,
@@ -21,14 +25,14 @@ struct EchoTool {
 
 impl EchoTool {
     fn new(delay: Duration) -> Arc<Self> {
-        Arc::new(Self { calls: AtomicUsize::new(0), delay, sequential: false })
+        Arc::new(Self { name: "echo", calls: AtomicUsize::new(0), delay, sequential: false })
     }
 }
 
 #[async_trait]
 impl AgentTool for EchoTool {
     fn name(&self) -> &str {
-        "echo"
+        self.name
     }
 
     fn description(&self) -> &str {
@@ -170,7 +174,12 @@ async fn parallel_tools_overlap_and_keep_call_order() {
 async fn sequential_mode_runs_one_tool_at_a_time() {
     let calls = [("a", "echo", json!({"text": "a"})), ("b", "echo", json!({"text": "b"}))];
     let (_, stream_fn) = faux(vec![FauxResponse::tool_calls(&calls), FauxResponse::text("ok")]);
-    let tool = Arc::new(EchoTool { calls: AtomicUsize::new(0), delay: Duration::from_millis(150), sequential: true });
+    let tool = Arc::new(EchoTool {
+        name: "echo",
+        calls: AtomicUsize::new(0),
+        delay: Duration::from_millis(150),
+        sequential: true,
+    });
     let mut context = AgentContext { tools: vec![tool], ..AgentContext::default() };
     let (_, sink) = recorder();
     let started = std::time::Instant::now();
@@ -312,4 +321,414 @@ async fn agent_rejects_concurrent_prompts_and_records_errors() {
     agent.wait_for_idle().await;
     agent.prompt("third", vec![]).await.unwrap();
     assert_eq!(agent.state().error_message.as_deref(), Some("boom"));
+}
+
+fn deepseek_config(stream_fn: StreamFn) -> AgentLoopConfig {
+    let mut config = config(stream_fn);
+    config.model.id = "deepseek-v4.1-flash".into();
+    config.model.provider = "opencode-go".into();
+    config.reasoning = Some(ThinkingLevel::High);
+    config
+}
+
+#[tokio::test]
+async fn loop_guard_interrupts_an_open_stream_and_keeps_reasoning_and_tools_from_completed_turns() {
+    let call = FauxResponse::tool_call("c1", "echo", json!({"text": "evidence"}));
+    let FauxResponse::Message { mut content, stop } = call else { unreachable!() };
+    content.insert(
+        0,
+        ContentBlock::Thinking {
+            thinking: "Inspect the relevant evidence.".into(),
+            thinking_signature: Some("reasoning_content".into()),
+            redacted: false,
+        },
+    );
+    let (provider, fallback_stream) = faux(vec![FauxResponse::Message { content, stop }, FauxResponse::text("done")]);
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let cancelled = Arc::new(Mutex::new(None));
+    let stream_fn: StreamFn = Arc::new({
+        let (attempts, cancelled) = (attempts.clone(), cancelled.clone());
+        move |model, request, options| {
+            if attempts.fetch_add(1, Ordering::SeqCst) != 1 {
+                return fallback_stream(model, request, options);
+            }
+            *cancelled.lock().unwrap() = Some(options.cancel.clone());
+            let (sender, stream) = event_channel();
+            let mut builder = MessageBuilder::new(model, sender);
+            builder.start();
+            for _ in 0..30 {
+                builder.thinking_delta("Check the same possibility again before answering. ");
+            }
+            tokio::spawn(async move {
+                options.cancel.cancelled().await;
+                builder.finish(StopReason::Aborted);
+            });
+            stream
+        }
+    });
+    let tool = EchoTool::new(Duration::ZERO);
+    let prompt = Message::System(SystemMessage {
+        content: UserContent::Text("Persona".into()),
+        sections: None,
+        tools_added: None,
+        tools_removed: None,
+        timestamp: 0,
+    });
+    let mut context = AgentContext { messages: vec![prompt.clone()], tools: vec![tool.clone()], ..Default::default() };
+    let cancel = CancellationToken::new();
+    let (events, sink) = recorder();
+    let added = tokio::time::timeout(
+        Duration::from_secs(2),
+        run_agent_loop(vec![Message::user("go")], &mut context, &deepseek_config(stream_fn), sink, cancel.clone()),
+    )
+    .await
+    .expect("the repetitive response never completes on its own");
+
+    assert_eq!(attempts.load(Ordering::SeqCst), 3);
+    assert!(cancelled.lock().unwrap().as_ref().unwrap().is_cancelled());
+    assert!(!cancel.is_cancelled());
+    assert_eq!(tool.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(context.messages.first(), Some(&prompt));
+    let requests = provider.requests();
+    let recovered = requests.last().unwrap();
+    let Message::System(system) = &recovered.messages[0] else { panic!("expected the system prompt") };
+    assert!(system.content.text().contains("Dusk loop recovery"));
+    assert!(recovered.messages.iter().any(|message| matches!(
+        message,
+        Message::Assistant(msg) if msg.stop_reason == StopReason::ToolUse
+            && matches!(&msg.content[0], ContentBlock::Thinking { thinking, .. } if thinking == "Inspect the relevant evidence.")
+    )));
+    assert!(matches!(recovered.messages.last(), Some(Message::ToolResult(result)) if result.tool_call_id == "c1"));
+    assert!(matches!(added.last(), Some(Message::Assistant(msg)) if msg.text() == "done"));
+    let events = events.lock().unwrap();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, AgentEvent::MessageEnd { message: Message::Assistant(_) }))
+            .count(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn loop_guard_retries_one_tool_cycle_and_stops_before_another_request() {
+    for period in [["a", "a"], ["a", "b"]] {
+        let repetitions = if period[0] == period[1] { 4 } else { 7 };
+        let responses = (0..repetitions)
+            .map(|i| FauxResponse::tool_call(&format!("c{i}"), "echo", json!({"text": period[i % 2]})))
+            .collect();
+        let (provider, stream_fn) = faux(responses);
+        let tool = EchoTool::new(Duration::ZERO);
+        let mut context =
+            AgentContext { system_prompt: Some("system".into()), tools: vec![tool.clone()], ..Default::default() };
+        let added = run_agent_loop(
+            vec![Message::user("go")],
+            &mut context,
+            &deepseek_config(stream_fn),
+            pi_agent::sync_sink(|_| {}),
+            CancellationToken::new(),
+        )
+        .await;
+        let requests = provider.requests();
+        assert_eq!(requests.len(), repetitions);
+        assert_eq!(tool.calls.load(Ordering::SeqCst), repetitions);
+        assert!(requests.last().unwrap().system_prompt.as_deref().unwrap().contains("same results"));
+        assert!(added.iter().filter(|message| matches!(message, Message::ToolResult(_))).count() == repetitions);
+        assert!(matches!(added.last(), Some(Message::Assistant(msg)) if msg.stop_reason == StopReason::Error
+            && pi_agent::agent_loop::loop_guard_stop(msg).is_some()
+            && !pi_ai::retry::is_retryable_assistant_error(msg)));
+    }
+}
+
+#[tokio::test]
+async fn loop_guard_reuses_the_same_recovery_allowance_for_text_and_tools() {
+    let (provider, stream_fn) = faux(vec![
+        FauxResponse::tool_call("c1", "echo", json!({"text": "same"})),
+        FauxResponse::tool_call("c2", "echo", json!({"text": "same"})),
+        FauxResponse::tool_call("c3", "echo", json!({"text": "same"})),
+        FauxResponse::text("We should reconsider exactly the same issue again. ".repeat(48)),
+        FauxResponse::text("unexpected third chance"),
+    ]);
+    let mut context = AgentContext {
+        system_prompt: Some("system".into()),
+        tools: vec![EchoTool::new(Duration::ZERO)],
+        ..Default::default()
+    };
+    let added = run_agent_loop(
+        vec![Message::user("go")],
+        &mut context,
+        &deepseek_config(stream_fn),
+        pi_agent::sync_sink(|_| {}),
+        CancellationToken::new(),
+    )
+    .await;
+    assert_eq!(provider.requests().len(), 4);
+    assert!(matches!(added.last(), Some(Message::Assistant(msg)) if msg.stop_reason == StopReason::Error
+        && pi_agent::agent_loop::loop_guard_stop(msg).is_some_and(|error| error.contains("The model repeated its output."))));
+}
+
+#[tokio::test]
+async fn loop_guard_uses_the_alternative_for_one_request() {
+    let (provider, stream_fn) = faux(vec![
+        FauxResponse::text("Review the same possibility before answering. ".repeat(40)),
+        FauxResponse::tool_call("recovery", "echo", json!({"text": "evidence"})),
+        FauxResponse::text("done"),
+    ]);
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let observed = asked.clone();
+    let mut config = deepseek_config(Arc::new(move |model, request, options| {
+        observed.lock().unwrap().push((model.id.clone(), options.reasoning));
+        stream_fn(model, request, options)
+    }));
+    config.loop_recovery_model =
+        Some(Arc::new(|model, _| Some(pi_ai::Model { id: "hy4-flash-free".into(), ..model.clone() })));
+    let mut context = AgentContext {
+        system_prompt: Some("system".into()),
+        tools: vec![EchoTool::new(Duration::ZERO)],
+        ..Default::default()
+    };
+    let added = run_agent_loop(
+        vec![Message::user("go")],
+        &mut context,
+        &config,
+        pi_agent::sync_sink(|_| {}),
+        CancellationToken::new(),
+    )
+    .await;
+    assert_eq!(
+        *asked.lock().unwrap(),
+        [
+            ("deepseek-v4.1-flash".into(), Some(ThinkingLevel::High)),
+            ("hy4-flash-free".into(), None),
+            ("deepseek-v4.1-flash".into(), Some(ThinkingLevel::High)),
+        ]
+    );
+    assert!(
+        matches!(provider.requests()[2].messages.last(), Some(Message::ToolResult(result)) if result.tool_call_id == "recovery")
+    );
+    assert!(matches!(added.last(), Some(Message::Assistant(msg)) if msg.text() == "done"));
+}
+
+#[tokio::test]
+async fn loop_guard_caps_deepseek_reasoning_only_for_the_recovery_request() {
+    let (_, stream_fn) = faux(vec![
+        FauxResponse::text("Review exactly the same possibility again before answering. ".repeat(40)),
+        FauxResponse::tool_call("verify", "echo", json!({"text": "verified"})),
+        FauxResponse::text("done"),
+        FauxResponse::text("next task"),
+    ]);
+    let levels = Arc::new(Mutex::new(Vec::new()));
+    let observed = levels.clone();
+    let config = deepseek_config(Arc::new(move |model, request, options| {
+        observed.lock().unwrap().push(options.reasoning);
+        stream_fn(model, request, options)
+    }));
+    let agent = Agent::new(config.model);
+    agent.update_state(|state| {
+        state.thinking_level = ThinkingLevel::Max;
+        state.tools = vec![EchoTool::new(Duration::ZERO)];
+    });
+    agent.set_hooks(AgentHooks { stream_fn: config.stream_fn, ..Default::default() });
+    agent.prompt("go", vec![]).await.unwrap();
+    agent.prompt("new task", vec![]).await.unwrap();
+    assert_eq!(
+        *levels.lock().unwrap(),
+        [Some(ThinkingLevel::Max), Some(ThinkingLevel::Low), Some(ThinkingLevel::Max), Some(ThinkingLevel::Max)]
+    );
+    assert_eq!(agent.state().thinking_level, ThinkingLevel::Max);
+}
+
+#[tokio::test]
+async fn loop_advisor_supplies_one_private_instruction_and_resumes_the_same_turn() {
+    let (provider, stream_fn) = faux(vec![
+        FauxResponse::tool_call("c1", "echo", json!({"text": "manifest written"})),
+        FauxResponse::text("We should review the exact same possibility again. ".repeat(40)),
+        FauxResponse::text("Run the existing build command."),
+        FauxResponse::tool_call("check", "echo", json!({"text": "build passed"})),
+        FauxResponse::text("Done and verified."),
+    ]);
+    let options = Arc::new(Mutex::new(Vec::new()));
+    let observed = options.clone();
+    let mut config = deepseek_config(Arc::new(move |model, request, options| {
+        observed.lock().unwrap().push((model.id.clone(), options.max_tokens, options.reasoning, options.max_retries));
+        stream_fn(model, request, options)
+    }));
+    let billed = Arc::new(AtomicUsize::new(0));
+    let count = billed.clone();
+    config.loop_advisor = Some(Arc::new(move |_| {
+        count.fetch_add(1, Ordering::SeqCst);
+    }));
+    config.loop_recovery_model = Some(Arc::new(|model, _| Some(pi_ai::Model { id: "other".into(), ..model.clone() })));
+    let mut context = AgentContext {
+        system_prompt: Some("main persona".into()),
+        tools: vec![EchoTool::new(Duration::ZERO)],
+        ..Default::default()
+    };
+    let (_, sink) = recorder();
+    let added =
+        run_agent_loop(vec![Message::user("Finish the app")], &mut context, &config, sink, CancellationToken::new())
+            .await;
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 5);
+    assert_eq!(billed.load(Ordering::SeqCst), 1);
+    let advisor = &requests[2];
+    assert_eq!(advisor.messages.len(), 1);
+    assert!(advisor.tools.is_empty());
+    assert!(!advisor.system_prompt.as_deref().unwrap().contains("main persona"));
+    let Message::User(msg) = &advisor.messages[0] else { panic!("expected recovery evidence") };
+    assert!(msg.content.text().contains("manifest written"));
+    assert!(msg.content.text().contains("Finish the app"));
+    assert!(requests[3].system_prompt.as_deref().unwrap().contains("Run the existing build command."));
+    assert!(
+        requests[3]
+            .messages
+            .iter()
+            .any(|message| matches!(message, Message::ToolResult(result) if result.tool_call_id == "c1"))
+    );
+    assert!(
+        added
+            .iter()
+            .filter_map(|message| match message {
+                Message::Assistant(msg) => Some(msg.text()),
+                _ => None,
+            })
+            .all(|reply| reply != "Run the existing build command.")
+    );
+    assert!(matches!(added.last(), Some(Message::Assistant(msg)) if msg.text() == "Done and verified."));
+    let options = options.lock().unwrap();
+    assert!(options.iter().all(|options| options.0 == "deepseek-v4.1-flash"));
+    assert_eq!(options[2], ("deepseek-v4.1-flash".into(), Some(512), Some(ThinkingLevel::Low), Some(0)));
+}
+
+#[tokio::test]
+async fn loop_advisor_failure_uses_existing_recovery_without_adding_a_turn() {
+    let (provider, stream_fn) = faux(vec![
+        FauxResponse::text("We should review the exact same possibility again. ".repeat(40)),
+        FauxResponse::Error("advisor unavailable".into()),
+        FauxResponse::text("Recovered."),
+    ]);
+    let mut config = deepseek_config(stream_fn);
+    config.loop_advisor = Some(Arc::new(|_| {}));
+    let mut context = AgentContext { system_prompt: Some("main persona".into()), ..Default::default() };
+    let added = run_agent_loop(
+        vec![Message::user("Finish the app")],
+        &mut context,
+        &config,
+        pi_agent::sync_sink(|_| {}),
+        CancellationToken::new(),
+    )
+    .await;
+    assert_eq!(provider.requests().len(), 3);
+    assert_eq!(added.len(), 2);
+    assert!(matches!(added.last(), Some(Message::Assistant(msg)) if msg.text() == "Recovered."));
+}
+
+#[tokio::test]
+async fn loop_guard_requires_repetition_instead_of_reasoning_length_alone() {
+    let varied = (0..1_200).map(|n| format!("Considering a distinct possibility numbered {n}.\n")).collect::<String>();
+    assert!(varied.len() > 48 * 1024);
+    let repeated = "We should review the exact same possibility again. ";
+    for loops in [false, true] {
+        let mut thinking = varied.clone();
+        if loops {
+            for n in 0..25 {
+                thinking.push_str(&repeated.repeat(4));
+                thinking.push_str(&format!("This is a minor variation numbered {n}. "));
+            }
+        }
+        let (provider, fallback_stream) = faux(vec![FauxResponse::text("recovered")]);
+        let stream_fn: StreamFn = Arc::new(move |model, request, options| {
+            if request.system_prompt.as_deref() != Some("system") {
+                return fallback_stream(model, request, options);
+            }
+            let (sender, stream) = event_channel();
+            let mut builder = MessageBuilder::new(model, sender);
+            builder.start();
+            builder.thinking_delta(&thinking);
+            builder.text_delta("completed");
+            builder.finish(StopReason::Stop);
+            stream
+        });
+        let mut context = AgentContext { system_prompt: Some("system".into()), ..Default::default() };
+        let added = run_agent_loop(
+            vec![Message::user("go")],
+            &mut context,
+            &deepseek_config(stream_fn),
+            pi_agent::sync_sink(|_| {}),
+            CancellationToken::new(),
+        )
+        .await;
+        let requests = provider.requests();
+        if loops {
+            assert_eq!(requests.len(), 1);
+            assert!(requests[0].system_prompt.as_deref().unwrap().contains("repeatedly revisited the same reasoning"));
+        } else {
+            assert!(requests.is_empty());
+        }
+        let expected = if loops { "recovered" } else { "completed" };
+        assert!(matches!(added.last(), Some(Message::Assistant(msg)) if msg.text() == expected));
+    }
+}
+
+#[tokio::test]
+async fn loop_advisor_checks_cost_before_and_after_its_request() {
+    for spend_in_advisor in [false, true] {
+        let (provider, stream_fn) = faux(vec![
+            FauxResponse::text("Review exactly the same possibility again before answering. ".repeat(40)),
+            FauxResponse::text("Run a verification."),
+            FauxResponse::text("Unexpected request."),
+        ]);
+        let spent = Arc::new(AtomicUsize::new(usize::from(!spend_in_advisor)));
+        let observed = spent.clone();
+        let mut config = deepseek_config(stream_fn);
+        config.loop_advisor = Some(Arc::new(move |_| {
+            observed.store(1, Ordering::SeqCst);
+        }));
+        config.loop_recovery_limit = Some(Arc::new(move || spent.load(Ordering::SeqCst) > 0));
+        let mut context = AgentContext { system_prompt: Some("system".into()), ..Default::default() };
+        let added = run_agent_loop(
+            vec![Message::user("go")],
+            &mut context,
+            &config,
+            pi_agent::sync_sink(|_| {}),
+            CancellationToken::new(),
+        )
+        .await;
+        assert_eq!(provider.requests().len(), if spend_in_advisor { 2 } else { 1 });
+        assert_eq!(added.len(), 2);
+        assert!(matches!(added.last(), Some(Message::Assistant(msg)) if msg.stop_reason == StopReason::Aborted));
+    }
+}
+
+#[tokio::test]
+async fn loop_guard_allows_verification_after_successful_edits_and_fenced_output() {
+    let code = format!("```rust\n{}```", "assert!(result.is_ok());\n".repeat(100));
+    let (provider, stream_fn) = faux(vec![
+        FauxResponse::tool_call("c1", "echo", json!({"text": "test passed"})),
+        FauxResponse::tool_call("c2", "edit", json!({"text": "changed"})),
+        FauxResponse::tool_call("c3", "echo", json!({"text": "test passed"})),
+        FauxResponse::tool_call("c4", "edit", json!({"text": "changed"})),
+        FauxResponse::tool_call("c5", "echo", json!({"text": "test passed"})),
+        FauxResponse::tool_call("c6", "edit", json!({"text": "changed"})),
+        FauxResponse::text(&code),
+    ]);
+    let mut context = AgentContext {
+        system_prompt: Some("system".into()),
+        tools: vec![
+            EchoTool::new(Duration::ZERO),
+            Arc::new(EchoTool { name: "edit", calls: AtomicUsize::new(0), delay: Duration::ZERO, sequential: false }),
+        ],
+        ..Default::default()
+    };
+    let added = run_agent_loop(
+        vec![Message::user("go")],
+        &mut context,
+        &deepseek_config(stream_fn),
+        pi_agent::sync_sink(|_| {}),
+        CancellationToken::new(),
+    )
+    .await;
+    assert_eq!(provider.requests().len(), 7);
+    assert!(provider.requests().iter().all(|request| request.system_prompt.as_deref() == Some("system")));
+    assert!(matches!(added.last(), Some(Message::Assistant(msg)) if msg.text() == code));
 }

@@ -312,6 +312,10 @@ impl OAuthAuth for OpenAICodexOAuth {
     }
 
     fn to_auth(&self, credential: &OAuthCredential) -> ModelAuth {
-        ModelAuth { api_key: Some(credential.access.clone()), ..ModelAuth::default() }
+        ModelAuth {
+            api_key: Some(credential.access.clone()),
+            base_url: Some(crate::providers::openai_codex::DEFAULT_CODEX_BASE_URL.into()),
+            ..ModelAuth::default()
+        }
     }
 }

@@ -1,4 +1,4 @@
-// Generates the Unicode tables in pi-tui/src/utils/ from Node's ICU data and get-east-asian-width.
+// Generates the Unicode tables in crates/dusk-tui/src/utils/ from Node's ICU data and get-east-asian-width.
 // Usage: node gen_unicode_tables.mjs <get-east-asian-width dir> <unicode emoji data dir> <output dir>
 import fs from "node:fs";
 import path from "node:path";

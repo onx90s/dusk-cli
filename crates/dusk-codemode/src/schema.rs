@@ -42,6 +42,13 @@ fn is_line_terminator(c: char) -> bool {
 /// `max_chars` is rendered again without the constraint tags, and renders as `unknown` if it is still
 /// too long.
 pub fn schema_to_type(schema: &Value, max_chars: Option<usize>) -> String {
+    // A schema with more nodes than the limit could possibly render is refused before rendering:
+    // rendering it whole to measure it costs the same string work the limit exists to avoid.
+    if let Some(limit) = max_chars
+        && node_budget_exceeded(schema, limit)
+    {
+        return "unknown".into();
+    }
     let render = |tags: bool| {
         let mut context = SchemaContext { root: schema, resolving: HashSet::new(), expansions: 0, tags };
         to_type(schema, &mut context)
@@ -53,6 +60,25 @@ pub fn schema_to_type(schema: &Value, max_chars: Option<usize>) -> String {
     }
     let untagged = render(false);
     if utf16_len(&untagged) <= limit { untagged } else { "unknown".into() }
+}
+
+/// Whether `schema` holds more values than the shortest rendered form could fit in `max_chars`.
+/// Every value renders as at least one character, so counting nodes bounds the render without
+/// building it. Stops as soon as the budget is spent, so a huge schema is rejected in one pass.
+fn node_budget_exceeded(schema: &Value, max_chars: usize) -> bool {
+    fn walk(value: &Value, budget: &mut usize) -> bool {
+        if *budget == 0 {
+            return true;
+        }
+        *budget -= 1;
+        match value {
+            Value::Array(items) => items.iter().any(|item| walk(item, budget)),
+            Value::Object(fields) => fields.values().any(|item| walk(item, budget)),
+            _ => false,
+        }
+    }
+    let mut budget = max_chars;
+    walk(schema, &mut budget)
 }
 
 struct SchemaContext<'a> {

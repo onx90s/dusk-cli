@@ -123,7 +123,7 @@ async fn registers_with_the_configured_client_name() {
     let fallback = start_oauth_mcp_server(OAuthServerOptions::default()).await;
     follow(&fallback, McpOAuthSettings::default()).await.0.unwrap();
     let registration = fallback.state().registrations[0].clone();
-    assert_eq!(registration["client_name"], "pi");
+    assert_eq!(registration["client_name"], "dusk");
     // OpenID Connect servers reject the loopback redirect URI of a `web` client.
     assert_eq!(registration["application_type"], "native");
 }

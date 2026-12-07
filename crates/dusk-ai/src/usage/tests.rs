@@ -4,7 +4,7 @@ use std::sync::Arc;
 use serde_json::{Map, Value, json};
 
 use super::{ProviderUsage, UsageEndpoints, UsageService, UsageWindow, anthropic, codex, cursor, grok};
-use crate::auth::{AuthResolver, Credential, InMemoryCredentialStore, OAuthCredential};
+use crate::auth::{ApiKeyCredential, AuthResolver, Credential, InMemoryCredentialStore, OAuthCredential};
 use crate::providers::mock_http::{MockHttp, Reply};
 
 fn oauth(access: &str, extra: Value) -> Credential {
@@ -16,10 +16,13 @@ fn service(base_url: &str, credentials: Vec<(&str, Credential)>) -> UsageService
     let credentials: BTreeMap<String, Credential> =
         credentials.into_iter().map(|(provider, credential)| (provider.to_string(), credential)).collect();
     let store = Arc::new(InMemoryCredentialStore::new(credentials));
-    let resolver = AuthResolver::new(store, Arc::new(crate::auth::oauth::builtin_oauth));
+    let resolver =
+        AuthResolver::new(store, Arc::new(crate::auth::oauth::builtin_oauth)).with_env(Arc::new(|_: &str| None));
     let url = || base_url.to_string();
     let endpoints = UsageEndpoints { anthropic: url(), chatgpt: url(), cursor: url(), grok: url() };
-    UsageService::with_endpoints(Arc::new(resolver), endpoints)
+    let mut usage = UsageService::with_endpoints(Arc::new(resolver), endpoints);
+    usage.opencode_go_url = format!("{base_url}/inference/go/v1/usage");
+    usage
 }
 
 /// The windows as [`UsageWindow::new`] builds them, without the id, scope, and exact reset.
@@ -81,6 +84,19 @@ async fn results_are_cached_until_a_refresh() {
 }
 
 #[tokio::test]
+async fn peek_returns_the_latest_report_without_fetching() {
+    let body = json!({"five_hour": {"utilization": 30, "resets_at": null}});
+    let server = MockHttp::start(vec![Reply::json(200, &body)]).await;
+    let usage = service(&server.base_url, vec![("anthropic", oauth("sk-ant-oat-1", json!({})))]);
+    assert!(usage.peek("anthropic").is_none());
+    usage.get("anthropic", false).await;
+    assert_eq!(usage.peek("anthropic").unwrap().windows[0].used_percent, 30.0);
+    assert_eq!(server.requests().len(), 1);
+    usage.invalidate_login("anthropic");
+    assert!(usage.peek("anthropic").is_none(), "a changed credential drops the old report");
+}
+
+#[tokio::test]
 async fn codex_sends_the_account_and_reads_primary_secondary_and_extra_limits() {
     let body = json!({
         "plan_type": "pro",
@@ -106,6 +122,62 @@ async fn codex_sends_the_account_and_reads_primary_secondary_and_extra_limits() 
     assert_eq!(request.path, "/wham/usage");
     assert_eq!(request.headers["chatgpt-account-id"], "acct-1");
     assert_eq!(request.headers["authorization"], "Bearer tok");
+}
+
+#[tokio::test]
+async fn opencode_go_reads_all_three_meters_alongside_codex() {
+    let go = json!({"usage": {
+        "rolling": {"status": "ok", "percent": 30, "resetsAt": "2026-11-21T15:00:00.123Z"},
+        "weekly": {"status": "rate-limited", "percent": 100, "resetsAt": "2026-11-23T00:00:00.000Z"},
+        "monthly": {"status": "ok", "percent": 50, "resetsAt": "2026-12-01T00:00:00.000Z"},
+    }});
+    let codex = json!({"rate_limit":{"primary_window":{"used_percent": 10, "limit_window_seconds": 18000}}});
+    let codex_server = MockHttp::start(vec![Reply::json(200, &codex)]).await;
+    let go_server = MockHttp::start(vec![Reply::json(200, &go), Reply::json(403, &json!({}))]).await;
+    let credentials = vec![
+        ("openai-codex", oauth("codex-test", json!({}))),
+        ("opencode-go", Credential::ApiKey(ApiKeyCredential { key: Some("go-test".into()), env: None })),
+    ];
+    let mut usage = service(&codex_server.base_url, credentials);
+    usage.opencode_go_url = format!("{}/inference/go/v1/usage", go_server.base_url);
+    let reports = usage.all(true).await;
+    assert_eq!(
+        reports.iter().map(|report| report.provider.as_str()).collect::<Vec<_>>(),
+        ["openai-codex", "opencode-go"]
+    );
+    assert_eq!(reports[0].windows[0].used_percent, 10.0);
+    assert_eq!(
+        basic(&reports[1].windows),
+        [
+            window("5h", 30.0, Some("2026-11-21T15:00:00Z"), Some(300)),
+            window("Weekly", 100.0, Some("2026-11-23T00:00:00Z"), Some(10_080)),
+            window("Monthly", 50.0, Some("2026-12-01T00:00:00Z"), None),
+        ]
+    );
+    let request = go_server.request(0);
+    assert_eq!((request.method.as_str(), request.path.as_str()), ("GET", "/inference/go/v1/usage"));
+    assert_eq!(request.headers["authorization"], "Bearer go-test");
+    assert_eq!(codex_server.request(0).headers["authorization"], "Bearer codex-test");
+    let denied = usage.get("opencode-go", true).await;
+    assert_eq!(denied.error_kind, Some(super::UsageErrorKind::Rejected));
+    assert!(denied.error.unwrap().contains("Go subscription"));
+    assert!(denied.windows.is_empty());
+}
+
+#[tokio::test]
+async fn opencode_go_uses_environment_key_without_a_stored_login() {
+    let server = MockHttp::start(vec![Reply::json(200, &json!({"usage":{"rolling":{"percent": 0}}}))]).await;
+    let mut usage = service(&server.base_url, vec![]);
+    assert!(usage.logged_in().await.is_empty());
+    assert_eq!(usage.get("opencode-go", true).await.error_kind, Some(super::UsageErrorKind::Login));
+    let resolver = AuthResolver::without_oauth(usage.resolver.store().clone())
+        .with_env(Arc::new(|name: &str| (name == "OPENCODE_API_KEY").then(|| "go-env".to_string())));
+    usage.resolver = Arc::new(resolver);
+    assert_eq!(usage.logged_in().await, ["opencode-go"]);
+    let result = usage.get("opencode-go", true).await;
+    assert_eq!(result.windows.len(), 1);
+    assert_eq!(result.windows[0].used_percent, 0.0);
+    assert_eq!(server.request(0).headers["authorization"], "Bearer go-env");
 }
 
 #[tokio::test]
@@ -151,7 +223,7 @@ async fn failures_and_missing_logins_return_an_error_state() {
     let missing = usage.get("openai-codex", false).await;
     assert_eq!(missing.error.as_deref(), Some("Not logged in. Run /login openai-codex."));
     let unknown: ProviderUsage = usage.get("mistral", false).await;
-    assert_eq!(unknown.error.as_deref(), Some("pi has no usage report for mistral"));
+    assert_eq!(unknown.error.as_deref(), Some("Dusk has no usage report for mistral"));
     assert_eq!(usage.logged_in().await, ["anthropic", "cursor"]);
 }
 

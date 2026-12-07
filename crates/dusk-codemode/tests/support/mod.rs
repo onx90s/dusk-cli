@@ -84,11 +84,11 @@ impl FakeHost {
             "required": ["text"],
         });
         let stats = CodemodeToolInfo {
-            output_schema: Some(json!({
+            output_schema: Some(std::sync::Arc::new(json!({
                 "type": "object",
                 "properties": { "files": { "type": "number" }, "names": { "type": "array", "items": { "type": "string" } } },
                 "required": ["files", "names"],
-            })),
+            }))),
             ..CodemodeToolInfo::new("stats", "Return structured stats", json!({ "type": "object", "properties": {} }))
         };
         Self::default()
@@ -226,10 +226,18 @@ impl pi_agent::AgentTool for InfoTool {
     }
 
     fn parameters(&self) -> Value {
-        self.info.parameters.clone()
+        (*self.info.parameters).clone()
+    }
+
+    fn parameters_shared(&self) -> Option<std::sync::Arc<Value>> {
+        Some(std::sync::Arc::clone(&self.info.parameters))
     }
 
     fn output_schema(&self) -> Option<Value> {
+        self.info.output_schema.as_deref().cloned()
+    }
+
+    fn output_schema_shared(&self) -> Option<std::sync::Arc<Value>> {
         self.info.output_schema.clone()
     }
 

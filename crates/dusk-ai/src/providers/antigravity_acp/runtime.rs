@@ -24,7 +24,7 @@ const SIGN_IN_INSTRUCTIONS: &str = "Open this link to sign in with Google.";
 const PASTE_MESSAGE: &str =
     "If the browser cannot open the 127.0.0.1 page after sign-in (a remote machine), paste that page's address here:";
 pub(super) const THOUGHT_LEVEL: [&str; 3] = ["thought_level", "thinking_level", "reasoning_effort"];
-const ROUTING: &str = "Use the pi_ tools from the pi-bridge MCP server for files, shell commands, and edits. They run in the user's pi session.";
+const ROUTING: &str = "Use the pi_ tools from the pi-bridge MCP server for files, shell commands, and edits. They run in the user's Dusk session.";
 
 /// A user MCP server that Antigravity connects to itself, with the prefix of pi's own copies of its
 /// tools (`mcp__<server>__`), which the bridge then leaves out.
@@ -59,23 +59,31 @@ pub(crate) fn rpc(error: RpcError) -> String {
 }
 
 /// Starts the installed server (or the test agent) and runs `initialize`.
-pub(crate) async fn connect(cwd: &std::path::Path) -> Result<(Arc<Connection>, Option<Server>, Value), String> {
+pub(crate) async fn connect(
+    cwd: &std::path::Path,
+    gemini_home: Option<&std::path::Path>,
+) -> Result<(Arc<Connection>, Option<Server>, Value), String> {
     let factory = TEST_AGENT.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
     let (connection, server) = match factory {
         Some(factory) => (factory(), None),
         None => {
             let binary = process::locate(&|name| std::env::var(name).ok()).ok_or(NOT_INSTALLED)?;
-            let server =
-                process::spawn(&binary, cwd).map_err(|error| format!("Cannot start {}: {error}", binary.display()))?;
+            let ccpa_proxy = if std::env::var_os("AGY_ACP_CCPA_BASE_URL").is_none() {
+                super::ccpa_proxy::CcpaProxy::start(None).await.ok()
+            } else {
+                None
+            };
+            let server = process::spawn(&binary, cwd, gemini_home, ccpa_proxy)
+                .map_err(|error| format!("Cannot start {}: {error}", binary.display()))?;
             (server.connection.clone(), Some(server))
         }
     };
     let params = json!({"protocolVersion": 1,
         "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false},
-        "clientInfo": {"name": "pi-rust", "title": "pi", "version": env!("CARGO_PKG_VERSION")}});
+        "clientInfo": {"name": "dusk-cli", "title": "Dusk CLI", "version": env!("CARGO_PKG_VERSION")}});
     let initialize = connection.request("initialize", params, INITIALIZE_TIMEOUT).await.map_err(rpc)?;
     if initialize["protocolVersion"] != 1 {
-        return Err(format!("Antigravity ACP speaks protocol {}; pi needs 1", initialize["protocolVersion"]));
+        return Err(format!("Antigravity ACP speaks protocol {}; Dusk needs 1", initialize["protocolVersion"]));
     }
     Ok((connection, server, initialize))
 }
@@ -138,12 +146,13 @@ impl Runtime {
         system: Option<&str>,
         tools: Vec<BridgeTool>,
         fingerprint: String,
+        gemini_home: Option<&std::path::Path>,
     ) -> Result<Self, String> {
-        let (connection, server, initialize) = connect(&cwd).await?;
+        let (connection, server, initialize) = connect(&cwd, gemini_home).await?;
         let capabilities = &initialize["agentCapabilities"];
         let (sender, calls) = mpsc::unbounded_channel();
         let bridge =
-            Bridge::start(sender).await.map_err(|error| format!("Cannot start the pi tool bridge: {error}"))?;
+            Bridge::start(sender).await.map_err(|error| format!("Cannot start the Dusk tool bridge: {error}"))?;
         bridge.set_tools(tools);
         let mut servers = vec![json!({"type": "http", "name": BRIDGE_NAME, "url": bridge.url,
             "headers": [{"name": "Authorization", "value": format!("Bearer {}", bridge.token)}]})];
@@ -256,9 +265,13 @@ fn google_method(method: &Value) -> bool {
 
 /// Runs the server's own Google login, which keeps the credential, then checks that a session
 /// starts. `GEMINI_API_KEY` in the environment replaces the login.
-pub(crate) async fn login(interaction: &dyn AuthInteraction, cancel: &CancellationToken) -> Result<(), String> {
+pub(crate) async fn login(
+    interaction: &dyn AuthInteraction,
+    cancel: &CancellationToken,
+    gemini_home: Option<&std::path::Path>,
+) -> Result<(), String> {
     let cwd = std::env::current_dir().map_err(|error| format!("Cannot read the working directory: {error}"))?;
-    let (connection, mut server, initialize) = connect(&cwd).await?;
+    let (connection, mut server, initialize) = connect(&cwd, gemini_home).await?;
     if std::env::var("GEMINI_API_KEY").map_or(true, |key| key.is_empty()) {
         let methods = initialize["authMethods"].as_array().cloned().unwrap_or_default();
         let method = methods
@@ -353,9 +366,9 @@ pub(crate) struct OfferedModel {
 
 /// The models of the login: the `model` selector of a new session and, for each model, its
 /// `thought_level` values. A server without config options gives `models.availableModels`.
-pub(crate) async fn offered_models() -> Result<Vec<OfferedModel>, String> {
+pub(crate) async fn offered_models(gemini_home: Option<&std::path::Path>) -> Result<Vec<OfferedModel>, String> {
     let cwd = std::env::temp_dir();
-    let (connection, _server, _) = connect(&cwd).await?;
+    let (connection, _server, _) = connect(&cwd, gemini_home).await?;
     let params = json!({"cwd": cwd, "mcpServers": []});
     let session = connection.request("session/new", params, SESSION_TIMEOUT).await.map_err(rpc)?;
     let session_id = session["sessionId"].as_str().ok_or("Antigravity ACP returned no session id")?;

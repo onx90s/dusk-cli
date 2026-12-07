@@ -63,6 +63,42 @@ async fn holds_the_first_prompt_for_servers_with_direct_tools_only_up_to_the_sta
     setup.manager.shutdown().await;
 }
 
+#[tokio::test(start_paused = true)]
+async fn caps_the_first_prompt_wait_for_direct_servers_that_keep_retrying() {
+    let setup = slow(json!({ "exposure": "direct" }), Duration::MAX, None);
+    let started = tokio::time::Instant::now();
+    assert!(!setup.manager.wait_for_direct_servers().await);
+    assert!(started.elapsed() < Duration::from_millis(200), "waited {:?}", started.elapsed());
+    setup.manager.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_named_direct_tool_can_wait_after_an_unrelated_prompt() {
+    let config = json!({ "url": "http://unused.invalid", "exposure": "direct", "lifecycle": "lazy" });
+    let loaded = LoadedMcpConfig {
+        servers: vec![entry("slow", config.clone()), entry("unavailable", config)],
+        ..LoadedMcpConfig::default()
+    };
+    let slow = Fake::new(FakeOptions { initialize_delay: Some(Duration::from_millis(500)), ..Default::default() });
+    let unavailable = Fake::new(FakeOptions { initialize_delay: Some(Duration::MAX), ..Default::default() });
+    let setup = setup(slow.clone(), loaded, |options| {
+        let connect = slow.factory();
+        let hang = unavailable.factory();
+        options.create_transport = Arc::new(move |entry, cwd, auth| {
+            let factory = if entry.name == "slow" { &connect } else { &hang };
+            factory(entry, cwd, auth)
+        });
+    });
+    assert!(!setup.manager.wait_for_prompt_servers(Some("Hello")).await);
+    assert!(setup.manager.tool("mcp__slow__search").is_none());
+    assert!(setup.manager.wait_for_prompt_servers(Some("Try `mcp__slower__search`.")).await);
+    assert!(setup.manager.tool("mcp__slow__search").is_none());
+    assert!(setup.manager.wait_for_prompt_servers(Some("Use `mcp__slow__search`.")).await);
+    assert!(setup.manager.tool("mcp__slow__search").is_some());
+    assert!(setup.manager.tool("mcp__unavailable__search").is_none());
+    setup.manager.shutdown().await;
+}
+
 #[tokio::test]
 async fn waits_for_the_servers_a_codemode_script_names() {
     let setup = slow(json!({}), Duration::from_millis(30), None);

@@ -60,9 +60,64 @@ impl EditorCore {
         self.paste_input_at = None;
         if self.history_search.is_some() {
             self.append_to_search(&content);
-        } else if !content.is_empty() {
+        } else if self.select_all || !content.is_empty() {
             self.handle_paste(&content);
         }
+    }
+
+    pub fn preprocess_plain_input(&mut self, data: &str) -> bool {
+        if self.plain_options.is_none() || self.history_search.is_some() {
+            return false;
+        }
+        // Paste payloads may arrive in chunks. They must not be seen as app shortcuts.
+        if data.contains(PASTE_START) || self.paste_input_at.is_some_and(|at| at.elapsed() < PASTE_IDLE_TIMEOUT) {
+            self.handle_input(data);
+            return true;
+        }
+        // After a lost end marker, finish the paste before interpreting the next key.
+        if self.is_in_paste {
+            self.end_paste(self.paste_buffer.len());
+        }
+        self.handle_plain_selection(data, &get_keybindings())
+    }
+
+    fn handle_plain_selection(&mut self, data: &str, kb: &KeybindingsManager) -> bool {
+        let Some(options) = &self.plain_options else { return false };
+        if self.history_search.is_some() {
+            return false;
+        }
+        if kb.matches(data, options.select_all_action) && !self.is_editor_empty() {
+            self.cancel_autocomplete();
+            self.jump_mode = None;
+            self.select_all = !self.select_all;
+            self.request_render();
+            return true;
+        }
+        if !self.select_all {
+            return false;
+        }
+        if [
+            ids::EDITOR_DELETE_CHAR_BACKWARD,
+            ids::EDITOR_DELETE_CHAR_FORWARD,
+            ids::EDITOR_DELETE_WORD_BACKWARD,
+            ids::EDITOR_DELETE_WORD_FORWARD,
+        ]
+        .iter()
+        .any(|id| kb.matches(data, id))
+            || matches_key(data, "shift+backspace")
+            || matches_key(data, "shift+delete")
+        {
+            self.set_text("");
+            return true;
+        }
+        if let Some(text) =
+            printable_input(data).filter(|text| !text.is_empty() && !text.bytes().any(|byte| byte.is_ascii_control()))
+        {
+            self.insert_character(&text);
+            return true;
+        }
+        self.clear_selection();
+        false
     }
 
     pub fn handle_input(&mut self, data: &str) {
@@ -114,6 +169,9 @@ impl EditorCore {
         }
 
         if self.history_search.is_some() && self.handle_history_search_key(data, &kb) {
+            return;
+        }
+        if self.handle_plain_selection(data, &kb) {
             return;
         }
         // Ctrl+C is left to the parent (clear or exit).
@@ -303,7 +361,7 @@ mod tests {
     use std::rc::Rc;
     use std::time::Instant;
 
-    use crate::components::editor::{Editor, EditorOptions, EditorTheme, SelectListTheme};
+    use crate::components::editor::{Editor, EditorOptions, EditorTheme, PlainEditorOptions, SelectListTheme};
     use crate::components::scroll_view::StyleFn;
     use crate::stdin_buffer::PASTE_IDLE_TIMEOUT;
     use crate::testing::VirtualTerminal;
@@ -335,5 +393,45 @@ mod tests {
         editor.handle_input("x");
         assert_eq!(editor.get_text(), "partial morex");
         assert!(!editor.shared.core.borrow().is_in_paste);
+    }
+
+    #[test]
+    fn plain_editor_renders_and_replaces_its_placeholder() {
+        let (editor, _tui) = editor();
+        let plain: StyleFn = Rc::new(str::to_string);
+        editor.set_plain_editor(Some(PlainEditorOptions {
+            select_all_action: "test.selectAll",
+            dim: plain.clone(),
+            muted: plain,
+            placeholder: "How can I help you today?".into(),
+        }));
+        let lines = editor.render(80).join("\n");
+        assert!(lines.contains("How can I help you today?"), "{lines}");
+        editor.set_plain_placeholder("Describe a task…".into());
+        let lines = editor.render(80).join("\n");
+        assert!(lines.contains("Describe a task…"), "{lines}");
+        assert!(!lines.contains("How can I help you today?"), "{lines}");
+    }
+
+    #[test]
+    fn plain_selection_paste_chunks_bypass_shortcuts_and_undo_restores_paste_registry() {
+        let (editor, _tui) = editor();
+        let plain: StyleFn = Rc::new(str::to_string);
+        editor.set_plain_editor(Some(PlainEditorOptions {
+            select_all_action: "test.selectAll",
+            dim: plain.clone(),
+            muted: plain,
+            placeholder: String::new(),
+        }));
+        let expanded = "🌈\n".repeat(11);
+        editor.handle_input(&format!("\x1b[200~{expanded}\x1b[201~"));
+        editor.with(|core| core.select_all = true);
+
+        assert!(editor.preprocess_plain_input("\x1b[200~界"));
+        assert!(editor.preprocess_plain_input("\x01"));
+        assert!(editor.preprocess_plain_input("🌈\x1b[201~"));
+        assert_eq!(editor.get_text(), "界🌈");
+        editor.with(|core| core.undo());
+        assert_eq!(editor.get_expanded_text(), expanded);
     }
 }

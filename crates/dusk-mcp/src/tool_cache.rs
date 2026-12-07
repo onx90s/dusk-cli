@@ -79,6 +79,8 @@ pub fn write_cached_tools(
     let dir = agent_dir.join(CACHE_DIR);
     std::fs::create_dir_all(&dir)?;
     let temp = dir.join(format!(".{}.{}.tmp", entry.name, std::process::id()));
-    std::fs::write(&temp, serde_json::to_vec_pretty(&cached)?)?;
+    // Compact: this file is machine-written for one reader, and the pretty form is more than
+    // twice the size to parse on every start.
+    std::fs::write(&temp, serde_json::to_vec(&cached)?)?;
     std::fs::rename(&temp, &path)
 }

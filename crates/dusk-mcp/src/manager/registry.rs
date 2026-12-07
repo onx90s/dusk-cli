@@ -57,10 +57,10 @@ impl McpAgentTool {
         }
     }
 
-    pub fn output_schema(&self) -> Value {
+    pub fn output_schema(&self) -> Arc<Value> {
         match self {
-            Self::Tool(tool) => tool.output_schema().clone(),
-            Self::Resource(tool) => tool.output_schema(),
+            Self::Tool(tool) => tool.output_schema(),
+            Self::Resource(tool) => Arc::new(tool.output_schema()),
         }
     }
 

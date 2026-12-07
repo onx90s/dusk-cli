@@ -172,7 +172,7 @@ fn declares_the_call_tool_result_scripts_receive_keeping_references_in_the_serve
     let hit = json!({ "type": "object", "properties": { "id": { "type": "string" } }, "required": ["id"] });
     let mut defined = hit.clone();
     defined["default"] = json!({ "$ref": "#/stays" });
-    let schema = create_mcp_result_schema(Some(&json!({
+    let schema = create_mcp_result_schema(Some(json!({
         "type": "object",
         "properties": {
             "hits": { "type": "array", "items": { "$ref": "#/$defs/Hit~1v1" } },

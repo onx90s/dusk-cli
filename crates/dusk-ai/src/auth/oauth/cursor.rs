@@ -117,7 +117,7 @@ impl OAuthAuth for CursorOAuth {
         let uuid = random_uuid();
         interaction.notify(AuthEvent::AuthUrl {
             url: login_url(&pkce.challenge, &uuid),
-            instructions: Some("Sign in to Cursor in the browser. pi continues when the login completes.".into()),
+            instructions: Some("Sign in to Cursor in the browser. Dusk continues when the login completes.".into()),
         });
         interaction.notify(AuthEvent::Progress { message: "Waiting for browser authentication...".into() });
         self.poll(&uuid, &pkce.verifier, &cancel).await

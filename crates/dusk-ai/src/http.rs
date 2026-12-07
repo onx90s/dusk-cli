@@ -129,14 +129,20 @@ pub fn client_for_env(env: &BTreeMap<String, String>) -> reqwest::Client {
     client
 }
 
+/// Idle keep-alive connections kept per host. The default is unbounded.
+const MAX_IDLE_CONNECTIONS_PER_HOST: usize = 4;
+
 fn build_client(env: Arc<BTreeMap<String, String>>, redirects: Policy) -> reqwest::Client {
     let settings = http_settings();
     let proxy = reqwest::Proxy::custom(move |url| resolve_proxy_url(url.as_str(), &env).ok().flatten());
     let mut builder = reqwest::Client::builder()
-        .user_agent(concat!("pi-rust/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("dusk-cli/", env!("CARGO_PKG_VERSION")))
         .redirect(redirects)
         .proxy(proxy)
-        .pool_idle_timeout(Duration::from_secs(90))
+        .pool_idle_timeout(Duration::from_secs(30))
+        // Idle connections keep hyper buffers and TLS state, so a burst of streams must not leave
+        // an unbounded pool per host reserved.
+        .pool_max_idle_per_host(MAX_IDLE_CONNECTIONS_PER_HOST)
         .tcp_keepalive(Duration::from_secs(60))
         .connect_timeout(Duration::from_secs(30));
     if let Some(idle) = settings.idle_timeout() {

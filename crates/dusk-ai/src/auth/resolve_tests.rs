@@ -187,7 +187,11 @@ async fn check_reports_configuration_without_running_commands() {
         expires: 1,
         ..Default::default()
     });
-    let resolver = AuthResolver::without_oauth(store(vec![("no-handler", stored_oauth), ("openai", key("sk"))]));
+    let resolver = AuthResolver::without_oauth(store(vec![
+        ("no-handler", stored_oauth),
+        ("openai", key("sk")),
+        ("stored-cmd", key("!exit 1")),
+    ]));
     let configs = HashMap::from([
         ("cmd".to_string(), ProviderAuthConfig { api_key: Some("!exit 1".into()), ..Default::default() }),
         (
@@ -198,7 +202,35 @@ async fn check_reports_configuration_without_running_commands() {
     resolver.set_provider_configs(configs);
     assert_eq!(resolver.check("openai").await.unwrap().unwrap().source, "stored credential");
     assert_eq!(resolver.check("cmd").await.unwrap().unwrap().source, "configured API key");
+    assert_eq!(resolver.check("stored-cmd").await.unwrap().unwrap().source, "stored credential");
+    assert!(resolver.resolve("stored-cmd", &AuthOverrides::default()).await.unwrap().is_none());
     assert!(resolver.check("unset").await.unwrap().is_none());
     assert!(resolver.check("no-handler").await.unwrap().is_none());
     assert!(resolver.check("custom-without-key").await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn rejected_oauth_refresh_is_coalesced_and_survives_reopening_the_store() {
+    let provider = Arc::new(CountingOAuth { refreshes: AtomicUsize::new(0), lifetime_ms: 3_600_000 });
+    let credential = Credential::OAuth(OAuthCredential {
+        access: "rejected".into(),
+        refresh: "test-refresh".into(),
+        expires: i64::MAX,
+        extra: Default::default(),
+    });
+    let stored = store(vec![("openai-codex", credential)]);
+    let lookup = provider.clone();
+    let resolver = AuthResolver::new(stored.clone(), Arc::new(move |_: &str| Some(lookup.clone())));
+    let (first, second) = tokio::join!(
+        resolver.refresh_rejected_oauth("openai-codex", "rejected"),
+        resolver.refresh_rejected_oauth("openai-codex", "rejected")
+    );
+    assert!(first.unwrap() && second.unwrap());
+    assert_eq!(provider.refreshes.load(Ordering::SeqCst), 1);
+    let Some(Credential::OAuth(current)) = stored.read("openai-codex").await.unwrap() else {
+        panic!("missing OAuth credential")
+    };
+    assert_eq!(current.access, "fresh-1");
+    stored.delete("openai-codex").await.unwrap();
+    assert!(!resolver.refresh_rejected_oauth("openai-codex", "rejected").await.unwrap());
 }

@@ -17,7 +17,8 @@ use crate::abort_grace::{AbortClock, finish_or_detach, grace_elapsed};
 
 use crate::agent_loop::{
     AfterToolCallFn, AgentContext, AgentLoopConfig, ApiKeyFn, BeforeToolCallFn, CallableToolsFn, ConvertToLlmFn,
-    EventSink, MessageSource, StreamFn, TransformContextFn, run_agent_loop, run_agent_loop_continue,
+    EventSink, LoopAdvisorUsageFn, LoopRecoveryLimitFn, LoopRecoveryModelFn, MessageSource, StreamFn,
+    TransformContextFn, run_agent_loop, run_agent_loop_continue,
 };
 use crate::hooks::{AgentEventHookFn, FinishTurnFn, PrepareNextTurnFn, PrepareRequestFn};
 use crate::types::{AgentEvent, SharedTool, ToolExecutionMode};
@@ -95,6 +96,9 @@ pub struct AgentInitialState {
 #[derive(Clone, Default)]
 pub struct AgentHooks {
     pub stream_fn: Option<StreamFn>,
+    pub loop_recovery_model: Option<LoopRecoveryModelFn>,
+    pub loop_advisor: Option<LoopAdvisorUsageFn>,
+    pub loop_recovery_limit: Option<LoopRecoveryLimitFn>,
     pub api_key: Option<String>,
     pub get_api_key: Option<ApiKeyFn>,
     pub before_tool_call: Option<BeforeToolCallFn>,
@@ -222,6 +226,11 @@ impl Agent {
         }
         self.clear_queues();
         Ok(())
+    }
+
+    /// Clone only the in-flight message, not the full transcript.
+    pub fn streaming_message(&self) -> Option<Message> {
+        lock(&self.inner.state).streaming_message.clone()
     }
 
     /// A copy of the current state.
@@ -477,6 +486,9 @@ impl Agent {
             reasoning: (state.thinking_level != ThinkingLevel::Off).then_some(state.thinking_level),
             fast: state.fast,
             stream_fn: hooks.stream_fn,
+            loop_recovery_model: hooks.loop_recovery_model,
+            loop_advisor: hooks.loop_advisor,
+            loop_recovery_limit: hooks.loop_recovery_limit,
             api_key: hooks.api_key,
             get_api_key: hooks.get_api_key,
             max_tokens: hooks.max_tokens,

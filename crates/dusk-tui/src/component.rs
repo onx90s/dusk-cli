@@ -185,6 +185,9 @@ pub trait Component: AsAny {
     /// Invalidates cached rendering state, for example after a theme change.
     fn invalidate(&mut self) {}
 
+    /// Releases non-essential auxiliary caches (such as parsed ASTs) while preserving rendered output.
+    fn trim_memory(&mut self) {}
+
     /// Whether the component can show a hardware cursor (upstream `Focusable`).
     fn is_focusable(&self) -> bool {
         false
@@ -292,11 +295,14 @@ impl Container {
     pub fn remove_child(&mut self, component: &ComponentRef) {
         if let Some(index) = self.children.iter().position(|c| same_component(c, component)) {
             self.children.remove(index);
+            self.mouse_layout = None;
         }
     }
 
     pub fn clear(&mut self) {
         self.children.clear();
+        self.children.shrink_to_fit();
+        self.mouse_layout = None;
     }
 
     /// Renders all children and remembers their heights for mouse hit testing.
@@ -404,7 +410,45 @@ impl Component for Container {
         self.invalidate_children();
     }
 
+    fn trim_memory(&mut self) {
+        for child in &self.children {
+            if let Ok(mut child) = child.try_borrow_mut() {
+                child.trim_memory();
+            }
+        }
+        self.children.shrink_to_fit();
+    }
+
     fn container_children(&self) -> Option<Vec<ComponentRef>> {
         Some(self.children.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Dummy;
+    impl Component for Dummy {
+        fn render(&mut self, _width: usize) -> Vec<String> {
+            vec!["line".into()]
+        }
+    }
+
+    #[test]
+    fn container_clear_and_remove_release_mouse_layout_references() {
+        let mut container = Container::new();
+        let child: ComponentRef = component(Dummy);
+        container.add_child(child.clone());
+        let _ = container.render(40);
+        assert!(Rc::strong_count(&child) >= 3, "children + mouse_layout retain child after render");
+
+        container.remove_child(&child);
+        assert_eq!(Rc::strong_count(&child), 1, "remove_child must not leave child retained in mouse_layout");
+
+        container.add_child(child.clone());
+        let _ = container.render(40);
+        container.clear();
+        assert_eq!(Rc::strong_count(&child), 1, "clear must drop mouse_layout references immediately");
     }
 }

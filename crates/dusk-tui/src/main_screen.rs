@@ -69,6 +69,7 @@ impl MainScreenState {
 
     pub fn reset(&mut self) {
         self.previous_lines.clear();
+        self.previous_lines.shrink_to_fit();
         self.previous_width = -1;
         self.previous_height = -1;
         self.cursor_row = 0;

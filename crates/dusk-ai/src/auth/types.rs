@@ -131,6 +131,16 @@ pub trait CredentialStore: Send + Sync {
     /// The stored credential, possibly expired.
     async fn read(&self, provider_id: &str) -> AuthResult<Option<Credential>>;
 
+    /// Read for availability checks. Built-in stores leave key commands unevaluated.
+    async fn read_for_check(&self, provider_id: &str) -> AuthResult<Option<Credential>> {
+        self.read(provider_id).await
+    }
+
+    /// Read credentials for management without evaluating configured key commands.
+    async fn read_unresolved(&self, _provider_id: &str) -> AuthResult<Option<Credential>> {
+        Ok(None)
+    }
+
     /// Stored credential metadata. Must not run `!command` keys.
     async fn list(&self) -> AuthResult<Vec<CredentialInfo>>;
 
@@ -235,6 +245,8 @@ pub struct LoginOptions {
     pub device_id: Option<Arc<dyn Fn() -> String + Send + Sync>>,
     /// Name the app introduces itself with, for example the Codex originator. Defaults to `pi`.
     pub agent_name: Option<String>,
+    /// Isolated home directory for multi-account providers that store credentials externally.
+    pub account_home: Option<std::path::PathBuf>,
 }
 
 /// An OAuth login method. `refresh` produces a new credential and `to_auth`

@@ -9,7 +9,7 @@ use regex::{NoExpand, Regex};
 use super::popup::AutocompleteList;
 use super::render::{BorderRenderer, EditorLayout};
 use super::segment::{PasteRegistry, TextSegment, grapheme_segments};
-use super::{EditorEvent, EditorOptions, EditorTheme, Shared};
+use super::{EditorEvent, EditorOptions, EditorTheme, PlainEditorOptions, Shared};
 use crate::autocomplete::{AbortController, AutocompleteProvider};
 use crate::components::scroll_view::StyleFn;
 use crate::kill_ring::KillRing;
@@ -75,6 +75,8 @@ pub(crate) struct EditorCore {
     /// Round corners on the borders and side bars in the padding columns.
     pub rounded: bool,
     pub layout: EditorLayout,
+    pub plain_options: Option<PlainEditorOptions>,
+    pub select_all: bool,
     pub disable_submit: bool,
     pub events: VecDeque<EditorEvent>,
     /// Handle used by timers and autocomplete tasks to reach this state later.
@@ -138,6 +140,8 @@ impl EditorCore {
             bottom_border: None,
             rounded: false,
             layout: EditorLayout::Lines,
+            plain_options: None,
+            select_all: false,
             disable_submit: false,
             events: VecDeque::new(),
             self_ref,
@@ -278,6 +282,7 @@ impl EditorCore {
     /// Replaces the text without touching history state. The cursor goes to the end, or to the
     /// start when `at_end` is false.
     pub fn set_text_internal(&mut self, text: &str, at_end: bool) {
+        self.clear_selection();
         self.state.lines = text.split('\n').map(str::to_string).collect();
         self.state.cursor_line = if at_end { self.state.lines.len() - 1 } else { 0 };
         let col = if at_end { self.current_line().len() } else { 0 };
@@ -285,6 +290,13 @@ impl EditorCore {
         // Render adjusts the scroll to show the cursor.
         self.scroll_offset = 0;
         self.emit_change();
+    }
+
+    /// Cancels the whole-buffer selection without changing the text or cursor.
+    pub fn clear_selection(&mut self) {
+        if std::mem::take(&mut self.select_all) {
+            self.request_render();
+        }
     }
 
     /// Sets the column and clears the sticky column, for every non-vertical movement.

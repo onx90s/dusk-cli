@@ -238,4 +238,37 @@ fn invalid_models_json_files_keep_the_bundled_catalog() {
     assert!(error.contains("providers.demo.apiKey: must not have fewer than 1 characters"), "{error}");
     assert!(error.ends_with(&format!("File: {}", path.display())));
     assert_eq!(registry.all_models().len(), builtin_models().len());
+    assert!(registry.shares_builtin_storage());
+}
+
+#[test]
+fn builtin_registry_shares_storage_copy_on_write() {
+    let mut registry = ModelRegistry::builtin();
+    assert!(registry.shares_builtin_storage());
+
+    // A no-op retain keeps the shared Arc without cloning the bundled catalog.
+    registry.retain_models(|_| true);
+    assert!(registry.shares_builtin_storage());
+
+    // A mutating retain detaches copy-on-write without affecting builtin_models().
+    let total = builtin_models().len();
+    registry.retain_models(|model| model.provider == "anthropic");
+    assert!(!registry.shares_builtin_storage());
+    assert!(registry.all_models().len() < total);
+    assert_eq!(builtin_models().len(), total);
+}
+
+#[test]
+fn from_models_deduplicates_in_order_and_replaces_duplicates() {
+    let mut first = builtin_models()[0].clone();
+    first.name = "original".into();
+    let mut replacement = first.clone();
+    replacement.name = "updated".into();
+    let mut other = builtin_models()[1].clone();
+    other.name = "second".into();
+
+    let registry = ModelRegistry::from_models(vec![first, other, replacement]);
+    assert_eq!(registry.all_models().len(), 2);
+    assert_eq!(registry.all_models()[0].name, "updated");
+    assert_eq!(registry.all_models()[1].name, "second");
 }

@@ -215,7 +215,7 @@ async fn open_session_refuses_unknown_agents_summaries_and_failed_starts() {
     let unknown = acp::open_session("fake-nobody", &id).await.unwrap_err();
     assert!(unknown.contains("No ACP agent is set up for fake-nobody"), "{unknown}");
     let summary = acp::open_session("fake-default", "summary-open").await.unwrap_err();
-    assert!(summary.contains("not a live pi session"), "{summary}");
+    assert!(summary.contains("not a live Dusk session"), "{summary}");
     assert!(acp::open_session("fake-missing", &id).await.is_err());
     assert!(acp::session_info("fake-missing", &id).is_none(), "a failed start keeps no session");
 }

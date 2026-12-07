@@ -1,5 +1,7 @@
 //! TypeScript declarations of the script-visible API.
 
+use std::sync::Arc;
+
 use serde_json::Value;
 
 use crate::identifier::to_codemode_identifier;
@@ -8,15 +10,20 @@ use crate::schema::{INDENT, schema_to_type};
 
 /// Largest rendered input type, in characters, before it becomes `unknown`.
 pub const DEFAULT_INPUT_SCHEMA_MAX_CHARS: usize = 16_000;
+/// Largest rendered output type, in characters, before it becomes `unknown`. An MCP server can
+/// declare a result schema far larger than a request schema; rendering it whole costs the prompt
+/// budget and a large string per listing.
+pub const DEFAULT_OUTPUT_SCHEMA_MAX_CHARS: usize = 4_000;
 
 /// What a declaration needs of a tool or global. `signature` (globals only) is a TypeScript
-/// parameter list and return type that replaces the rendering from the schemas.
+/// parameter list and return type that replaces the rendering from the schemas. Schemas are
+/// shared, so a declaration never copies the tool's parsed schema.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ToolDeclaration {
     pub name: String,
     pub description: Option<String>,
-    pub input_schema: Option<Value>,
-    pub output_schema: Option<Value>,
+    pub input_schema: Option<Arc<Value>>,
+    pub output_schema: Option<Arc<Value>>,
     pub signature: Option<String>,
 }
 
@@ -71,7 +78,7 @@ pub fn render_tool_signature(tool: &ToolDeclaration, input_max_chars: Option<usi
     format!(
         "{}(args: {input}): Promise<{}>;",
         to_codemode_identifier(&tool.name),
-        render_tool_output_type(tool.output_schema.as_ref())
+        render_tool_output_type(tool.output_schema.as_deref())
     )
 }
 
@@ -82,9 +89,10 @@ pub fn render_tool_sample(tool: &ToolDeclaration, input_max_chars: Option<usize>
     format!("{description}\n\ncodemode tool declaration:\n```ts\n{declaration}\n```")
 }
 
-/// The type a tool call resolves to: the output schema's type, and `unknown` without a schema.
+/// The type a tool call resolves to: the output schema's type within
+/// [`DEFAULT_OUTPUT_SCHEMA_MAX_CHARS`], and `unknown` without a schema or beyond it.
 pub fn render_tool_output_type(schema: Option<&Value>) -> String {
-    schema.map_or_else(|| "unknown".into(), |schema| schema_to_type(schema, None))
+    schema.map_or_else(|| "unknown".into(), |schema| schema_to_type(schema, Some(DEFAULT_OUTPUT_SCHEMA_MAX_CHARS)))
 }
 
 fn render_global(head: &str, global: &ToolDeclaration, indent: &str) -> String {
@@ -92,8 +100,17 @@ fn render_global(head: &str, global: &ToolDeclaration, indent: &str) -> String {
     if let Some(signature) = &global.signature {
         return format!("{doc}{indent}{head}{signature};");
     }
-    let render = |schema: &Option<Value>| schema.as_ref().map_or_else(|| "unknown".into(), |s| schema_to_type(s, None));
-    format!("{doc}{indent}{head}(args: {}): Promise<{}>;", render(&global.input_schema), render(&global.output_schema))
+    let render = |schema: &Option<Arc<Value>>| {
+        schema.as_deref().map_or_else(|| "unknown".into(), |s| render_tool_output_type(Some(s)))
+    };
+    let render_input = |schema: &Option<Arc<Value>>| {
+        schema.as_deref().map_or_else(|| "unknown".into(), |s| schema_to_type(s, Some(DEFAULT_INPUT_SCHEMA_MAX_CHARS)))
+    };
+    format!(
+        "{doc}{indent}{head}(args: {}): Promise<{}>;",
+        render_input(&global.input_schema),
+        render(&global.output_schema)
+    )
 }
 
 fn doc_comment(description: Option<&str>, indent: &str) -> String {

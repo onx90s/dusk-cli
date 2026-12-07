@@ -1,7 +1,5 @@
 //! The HTML page a loopback OAuth callback shows in the browser.
 
-const LOGO_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 800" aria-hidden="true"><path fill="#DE5E28" d="M165.29 165.29H517.36V400H400V282.65H165.29Z"/><path fill="#A33B1A" d="M165.29 282.65H282.65V400H400V517.36H282.65V634.72H165.29Z"/><path fill="#E6984F" d="M517.36 400H634.72V634.72H517.36Z"/></svg>"##;
-
 const STYLE: &str = r#"    :root {
       --text: #fafafa;
       --text-dim: #a1a1aa;
@@ -30,12 +28,6 @@ const STYLE: &str = r#"    :root {
       flex-direction: column;
       align-items: center;
       justify-content: center;
-    }
-    .logo {
-      width: 72px;
-      height: 72px;
-      display: block;
-      margin-bottom: 24px;
     }
     h1 {
       margin: 0 0 10px;
@@ -84,7 +76,6 @@ fn render_page(title: &str, heading: &str, message: &str, details: Option<&str>)
 </head>
 <body>
   <main>
-    <div class="logo">{LOGO_SVG}</div>
     <h1>{heading}</h1>
     <p>{message}</p>
     {details}
@@ -109,11 +100,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pages_escape_text_and_include_the_logo() {
+    fn pages_escape_text_without_a_logo() {
         let success = oauth_success_html("Signed in to <Example>.");
         assert!(success.contains("<title>Authentication successful</title>"));
         assert!(success.contains("Signed in to &lt;Example&gt;."));
-        assert!(success.contains(r##"fill="#DE5E28""##));
+        assert!(!success.contains("<svg"));
+        assert!(!success.contains("logo"));
         assert!(!success.contains(r#"class="details""#));
         let failure = oauth_error_html("Failed.", Some("it's \"bad\" & worse"));
         assert!(failure.contains("<h1>Authentication failed</h1>"));

@@ -25,7 +25,7 @@ async fn offer_install(interaction: &dyn AuthInteraction, cancel: &CancellationT
         return Err(AuthError::other("Google publishes no Antigravity ACP server for this platform"));
     };
     let message = format!(
-        "pi needs Google's Antigravity ACP server. Install version {} ({} MB from dl.google.com)?",
+        "Dusk needs Google's Antigravity ACP server. Install version {} ({} MB from dl.google.com)?",
         release.version,
         release.bytes / 1_000_000
     );
@@ -41,9 +41,19 @@ async fn offer_install(interaction: &dyn AuthInteraction, cancel: &CancellationT
     Ok(())
 }
 
-fn marker() -> OAuthCredential {
+fn marker_with_extra(extra: Map<String, serde_json::Value>) -> OAuthCredential {
     let access = ANTIGRAVITY_ACP_MARKER.to_string();
-    OAuthCredential { refresh: access.clone(), access, expires: now_ms() + MARKER_LIFETIME_MS, extra: Map::new() }
+    OAuthCredential { refresh: access.clone(), access, expires: now_ms() + MARKER_LIFETIME_MS, extra }
+}
+
+fn marker_for_home(gemini_home: Option<&std::path::Path>) -> OAuthCredential {
+    let mut extra = Map::new();
+    if let Some(home) = gemini_home {
+        let value = home.to_string_lossy().into_owned();
+        extra.insert("geminiHome".into(), serde_json::Value::String(value.clone()));
+        extra.insert("env".into(), serde_json::json!({ "GEMINI_HOME": value }));
+    }
+    marker_with_extra(extra)
 }
 
 #[async_trait]
@@ -63,22 +73,27 @@ impl OAuthAuth for AntigravityAcpOAuth {
     async fn login(
         &self,
         interaction: &dyn AuthInteraction,
-        _options: &LoginOptions,
+        options: &LoginOptions,
         cancel: CancellationToken,
     ) -> AuthResult<OAuthCredential> {
         if !acp::installed() {
             offer_install(interaction, &cancel).await?;
         }
+        let gemini_home = options.account_home.as_deref();
+        if let Some(home) = gemini_home {
+            std::fs::create_dir_all(home)
+                .map_err(|error| AuthError::Storage(format!("Cannot create Antigravity account dir: {error}")))?;
+        }
         interaction.notify(AuthEvent::Progress { message: "Starting the Antigravity ACP server".into() });
-        match acp::login(interaction, &cancel).await {
-            Ok(()) => Ok(marker()),
+        match acp::login(interaction, &cancel, gemini_home).await {
+            Ok(()) => Ok(marker_for_home(gemini_home)),
             Err(_) if cancel.is_cancelled() => Err(AuthError::Cancelled),
             Err(error) => Err(AuthError::Other(error)),
         }
     }
 
-    async fn refresh(&self, _credential: &OAuthCredential, _cancel: CancellationToken) -> AuthResult<OAuthCredential> {
-        Ok(marker())
+    async fn refresh(&self, credential: &OAuthCredential, _cancel: CancellationToken) -> AuthResult<OAuthCredential> {
+        Ok(marker_with_extra(credential.extra.clone()))
     }
 
     fn to_auth(&self, credential: &OAuthCredential) -> ModelAuth {

@@ -6,7 +6,7 @@ use crate::component::{
     CURSOR_MARKER, TuiMouseButton, TuiMouseEvent, TuiMouseEventResult, TuiMouseEventType, render_fake_cursor,
 };
 use crate::components::scroll_view::StyleFn;
-use crate::utils::{graphemes, slice_by_column, truncate_to_width_with, visible_width};
+use crate::utils::{graphemes, slice_by_column, strip_terminal_sequences, truncate_to_width_with, visible_width};
 
 /// Inputs for a custom border.
 pub struct BorderContext<'a> {
@@ -146,6 +146,9 @@ impl EditorCore {
 
     /// The caret or harbor box when `width` fits one, and whether it is a harbor.
     fn prompt_box(&self, width: usize) -> Option<(&PromptBox, bool)> {
+        if self.plain_options.is_some() {
+            return None;
+        }
         match &self.layout {
             EditorLayout::Caret(prompt) if width >= MIN_BOX_WIDTH => Some((prompt, false)),
             EditorLayout::Harbor(prompt) if width >= MIN_BOX_WIDTH => Some((prompt, true)),
@@ -209,7 +212,7 @@ impl EditorCore {
             Some(renderer) if !harbor => renderer(&context),
             _ => context.default_border(),
         };
-        match (self.rounded || boxed.is_some(), is_top) {
+        match ((self.rounded && self.plain_options.is_none()) || boxed.is_some(), is_top) {
             (false, _) => border,
             (true, true) => round_border(&border, '\u{256d}', '\u{256e}'),
             (true, false) => round_border(&border, '\u{2570}', '\u{256f}'),
@@ -221,7 +224,7 @@ impl EditorCore {
     fn row_sides(&self, padding_x: usize, cursor_in_padding: bool) -> (String, String) {
         let spaces = |count: usize| " ".repeat(count);
         let right_width = padding_x - usize::from(cursor_in_padding);
-        if !self.rounded || padding_x == 0 {
+        if !self.rounded || self.plain_options.is_some() || padding_x == 0 {
             return (spaces(padding_x), spaces(right_width));
         }
         let bar = (self.border_color())("\u{2502}");
@@ -307,13 +310,27 @@ impl EditorCore {
         let mut placeholder = match &boxed {
             Some((prompt, _)) if self.is_editor_empty() => self.render_placeholder(prompt, content_width, marker),
             _ => None,
-        };
+        }
+        .or_else(|| {
+            self.plain_options.as_ref().filter(|_| self.is_editor_empty()).map(|options| {
+                let text = truncate_to_width_with(&options.placeholder, content_width, "", false);
+                let display = format!("{marker}{}", (options.muted)(&text));
+                let width = visible_width(marker) + visible_width(&text);
+                (display, width)
+            })
+        });
         for (visible_index, line) in visible.iter().enumerate() {
             let mut display = line.text.clone();
             let mut line_width = visible_width(&line.text);
             let mut cursor_in_padding = false;
             if let Some((text, width)) = placeholder.take() {
                 (display, line_width) = (text, width);
+            } else if self.select_all {
+                // Highlight the text without emitting a caret that would suppress reverse video.
+                let text = line.text.trim_end_matches(' ');
+                if !text.is_empty() {
+                    display = format!("{}{}", render_fake_cursor(text), " ".repeat(line.text.len() - text.len()));
+                }
             } else if let Some(cursor) = line.cursor {
                 let mut cursor = cursor.min(line.text.len());
                 while !line.text.is_char_boundary(cursor) {
@@ -353,14 +370,29 @@ impl EditorCore {
             let lines = list.render(content_width);
             self.rendered_autocomplete_height = lines.len();
             for line in lines {
+                let line = if let Some(styles) = &self.plain_options {
+                    let plain = strip_terminal_sequences(&line);
+                    let style = if plain.trim_start().starts_with("→ ") { &styles.muted } else { &styles.dim };
+                    style(&plain)
+                } else {
+                    line
+                };
                 let fill = " ".repeat(content_width.saturating_sub(visible_width(&line)));
                 result.push(format!("{left}{line}{fill}{right}"));
+            }
+        }
+        if self.plain_options.is_some() {
+            for line in &mut result {
+                if width == 0 || visible_width(line) > width {
+                    *line = truncate_to_width_with(line, width, "", false);
+                }
             }
         }
         result
     }
 
     pub fn handle_mouse(&mut self, event: &TuiMouseEvent) -> Option<TuiMouseEventResult> {
+        self.clear_selection();
         let geometry = self.geometry(event.width.max(0) as usize);
         let top = geometry.top as i32;
         let popup_start = top + self.rendered_visible_line_count as i32 + 1;

@@ -74,7 +74,7 @@ pub struct McpManagerOptions {
     /// Current token of a pi provider, for servers with `auth.provider`.
     pub provider_token: Option<ProviderTokenFn>,
     pub update_config: Option<UpdateConfigFn>,
-    /// How long the first prompt waits for servers with `direct` tools. Default: 10 s.
+    /// An upper bound on prompt waits for servers with `direct` tools. Default: 10 s.
     pub startup_wait: Duration,
     pub notify: Option<NotifyFn>,
     /// Receives OAuth redirects during sign-in. Default: the loopback callback server.

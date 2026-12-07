@@ -38,6 +38,15 @@ pub struct EditorTheme {
     pub select_list: SelectListTheme,
 }
 
+/// Keybinding and autocomplete styles for the plain prompt presentation.
+pub struct PlainEditorOptions {
+    pub select_all_action: &'static str,
+    pub dim: StyleFn,
+    pub muted: StyleFn,
+    /// Shown while the plain editor is empty.
+    pub placeholder: String,
+}
+
 /// Construction options.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EditorOptions {
@@ -163,6 +172,11 @@ impl Editor {
         self.with(|core| core.handle_input(data));
     }
 
+    /// Gives plain-prompt input first refusal before application shortcuts.
+    pub fn preprocess_plain_input(&self, data: &str) -> bool {
+        self.with(|core| core.preprocess_plain_input(data))
+    }
+
     /// Renders the editor for `width` columns.
     pub fn render(&self, width: usize) -> Vec<String> {
         self.with(|core| core.render(width))
@@ -284,6 +298,30 @@ impl Editor {
     /// Rounded corners on the borders, and side bars when the editor has horizontal padding.
     pub fn set_rounded(&self, rounded: bool) {
         self.with(|core| core.rounded = rounded);
+    }
+
+    /// Enables the plain prompt (no gutter or rounded frame, with whole-buffer selection).
+    /// The regular layout is retained for when plain mode is disabled.
+    pub fn set_plain_editor(&self, options: Option<PlainEditorOptions>) {
+        self.with(|core| {
+            core.plain_options = options;
+            core.select_all = false;
+            core.request_render();
+        });
+    }
+
+    pub fn is_plain_editor(&self) -> bool {
+        self.read(|core| core.plain_options.is_some())
+    }
+
+    /// Replaces the hint shown while the plain editor is empty.
+    pub fn set_plain_placeholder(&self, placeholder: String) {
+        self.with(|core| {
+            if let Some(options) = &mut core.plain_options {
+                options.placeholder = placeholder;
+            }
+            core.request_render();
+        });
     }
 
     /// The frame around the text.

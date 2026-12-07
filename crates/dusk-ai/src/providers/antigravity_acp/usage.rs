@@ -5,18 +5,25 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use super::process::Server;
 use super::runtime::{connect, rpc};
 use crate::providers::acp::connection::Incoming;
-use crate::usage::{UsageWindow, iso_from_unix, unix_from_iso};
+use crate::usage::{UsageCredits, UsageWindow, iso_from_unix, unix_from_iso};
 
 const SESSION_TIMEOUT: Duration = Duration::from_secs(120);
 const USAGE_TIMEOUT: Duration = Duration::from_secs(60);
 const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
+pub(crate) struct AntigravityUsage {
+    pub windows: Vec<UsageWindow>,
+    pub plan: Option<String>,
+    pub credits: Option<UsageCredits>,
+}
+
 /// Starts the server, opens a session, and sends `/usage`.
-pub(crate) async fn usage() -> Result<Vec<UsageWindow>, String> {
+pub(crate) async fn usage(gemini_home: Option<&std::path::Path>) -> Result<AntigravityUsage, String> {
     let cwd = std::env::current_dir().unwrap_or_else(|_| std::env::temp_dir());
-    let (connection, _server, _) = connect(&cwd).await?;
+    let (connection, server, _) = connect(&cwd, gemini_home).await?;
     let params = json!({"cwd": cwd, "mcpServers": []});
     let session =
         connection.request("session/new", params, SESSION_TIMEOUT).await.map_err(|error| match error.code {
@@ -36,7 +43,7 @@ pub(crate) async fn usage() -> Result<Vec<UsageWindow>, String> {
                 text.push_str(update.pointer("/content/text").and_then(Value::as_str).unwrap_or_default());
             }
         }
-        (_, Some(id)) => connection.respond_error(id, -32601, "Method not supported by pi"),
+        (_, Some(id)) => connection.respond_error(id, -32601, "Method not supported by Dusk"),
         _ => {}
     };
     loop {
@@ -55,7 +62,14 @@ pub(crate) async fn usage() -> Result<Vec<UsageWindow>, String> {
     while let Ok(event) = incoming.try_recv() {
         take(event);
     }
-    parse_report(&text)
+    let windows = parse_report(&text)?;
+    let plan = server.as_ref().and_then(Server::observed_tier);
+    let credits = server.as_ref().and_then(Server::observed_credits).map(|amount| UsageCredits {
+        available: amount > 0,
+        unlimited: false,
+        balance: Some(amount.to_string()),
+    });
+    Ok(AntigravityUsage { windows, plan, credits })
 }
 
 /// `Oct 02, 2026, 08:22 UTC`, `Oct 02, 2026`, or an ISO time.

@@ -43,14 +43,14 @@ const env = new Proxy(config.env, {
 const versions = { node: config.nodeVersion, pi_js: config.piJsVersion, quickjs: "quickjs-ng", uv: "0.0.0", v8: "0.0.0" };
 
 Object.assign(process, {
-  title: "pi",
+  title: "dusk",
   version: "v" + config.nodeVersion,
   versions,
   arch: config.arch,
   platform: config.platform,
   release: { name: "node", lts: "Jod" },
   argv: config.argv.slice(),
-  argv0: config.argv[0] || "pi",
+  argv0: config.argv[0] || "dusk",
   execArgv: [],
   execPath: config.execPath,
   env,

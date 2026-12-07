@@ -48,12 +48,15 @@ impl BoxComponent {
         if let Some(index) = self.children.iter().position(|c| same_component(c, component)) {
             self.children.remove(index);
             self.cache = None;
+            self.mouse_layout = None;
         }
     }
 
     pub fn clear(&mut self) {
         self.children.clear();
+        self.children.shrink_to_fit();
         self.cache = None;
+        self.mouse_layout = None;
     }
 
     /// Replaces the background. Changes are detected by sampling the output, so the cache stays.
@@ -158,5 +161,14 @@ impl Component for BoxComponent {
     fn invalidate(&mut self) {
         self.cache = None;
         invalidate_all(&self.children);
+    }
+
+    fn trim_memory(&mut self) {
+        for child in &self.children {
+            if let Ok(mut child) = child.try_borrow_mut() {
+                child.trim_memory();
+            }
+        }
+        self.children.shrink_to_fit();
     }
 }

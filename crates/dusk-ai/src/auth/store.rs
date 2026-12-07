@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::SystemTime;
 
 use async_trait::async_trait;
+use serde::Deserialize;
 use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
 
@@ -19,7 +20,7 @@ type Revision = Option<(SystemTime, u64)>;
 
 #[derive(Default)]
 struct ReadState {
-    data: Map<String, Value>,
+    data: Arc<Map<String, Value>>,
     revision: Revision,
     loaded: bool,
 }
@@ -56,7 +57,7 @@ pub fn parse_auth_json(text: &str) -> AuthResult<Map<String, Value>> {
 }
 
 fn parse_credential(provider_id: &str, value: &Value) -> AuthResult<Credential> {
-    serde_json::from_value(value.clone())
+    Credential::deserialize(value)
         .map_err(|_| storage_error(format!("Invalid auth.json credential for provider \"{provider_id}\"")))
 }
 
@@ -126,7 +127,7 @@ impl FileCredentialStore {
         &self.path
     }
 
-    fn load(&self) -> AuthResult<Map<String, Value>> {
+    fn load(&self) -> AuthResult<Arc<Map<String, Value>>> {
         let current = revision(&self.path);
         let mut state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if state.loaded && current == state.revision {
@@ -142,6 +143,7 @@ impl FileCredentialStore {
                 parse_credential(provider_id, value)?;
             }
         }
+        let data = Arc::new(data);
         *state = ReadState { data: data.clone(), revision: current, loaded: true };
         Ok(data)
     }
@@ -149,7 +151,7 @@ impl FileCredentialStore {
     fn remember(&self, data: Map<String, Value>) {
         let revision = revision(&self.path);
         *self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) =
-            ReadState { data, revision, loaded: true };
+            ReadState { data: Arc::new(data), revision, loaded: true };
     }
 
     /// Take the in-process and cross-process locks and read the current file contents.
@@ -180,9 +182,16 @@ impl FileCredentialStore {
 #[async_trait]
 impl CredentialStore for FileCredentialStore {
     async fn read(&self, provider_id: &str) -> AuthResult<Option<Credential>> {
+        Ok(self.read_unresolved(provider_id).await?.map(|credential| resolve_stored_key(credential, !self.read_only)))
+    }
+
+    async fn read_unresolved(&self, provider_id: &str) -> AuthResult<Option<Credential>> {
         let data = self.load()?;
-        let Some(value) = data.get(provider_id) else { return Ok(None) };
-        Ok(Some(resolve_stored_key(parse_credential(provider_id, value)?, !self.read_only)))
+        data.get(provider_id).map(|value| parse_credential(provider_id, value)).transpose()
+    }
+
+    async fn read_for_check(&self, provider_id: &str) -> AuthResult<Option<Credential>> {
+        Ok(self.read_unresolved(provider_id).await?.map(|credential| resolve_stored_key(credential, false)))
     }
 
     async fn list(&self) -> AuthResult<Vec<CredentialInfo>> {
@@ -191,7 +200,7 @@ impl CredentialStore for FileCredentialStore {
 
     async fn update(&self, provider_id: &str, transform: UpdateFn) -> AuthResult<Option<Credential>> {
         let (_writes, _lock, mut data) = self.begin_write().await?;
-        let current = data.get(provider_id).and_then(|value| serde_json::from_value::<Credential>(value.clone()).ok());
+        let current = data.get(provider_id).and_then(|value| Credential::deserialize(value).ok());
         match transform(current.clone()).await? {
             None => {
                 self.remember(data);
@@ -228,8 +237,15 @@ impl InMemoryCredentialStore {
 #[async_trait]
 impl CredentialStore for InMemoryCredentialStore {
     async fn read(&self, provider_id: &str) -> AuthResult<Option<Credential>> {
-        let credential = self.credentials.lock().await.get(provider_id).cloned();
-        Ok(credential.map(|credential| resolve_stored_key(credential, true)))
+        Ok(self.read_unresolved(provider_id).await?.map(|credential| resolve_stored_key(credential, true)))
+    }
+
+    async fn read_unresolved(&self, provider_id: &str) -> AuthResult<Option<Credential>> {
+        Ok(self.credentials.lock().await.get(provider_id).cloned())
+    }
+
+    async fn read_for_check(&self, provider_id: &str) -> AuthResult<Option<Credential>> {
+        Ok(self.read_unresolved(provider_id).await?.map(|credential| resolve_stored_key(credential, false)))
     }
 
     async fn list(&self) -> AuthResult<Vec<CredentialInfo>> {
@@ -303,6 +319,13 @@ impl CredentialStore for RuntimeCredentialStore {
         match self.runtime_key(provider_id) {
             Some(key) => Ok(Some(Credential::ApiKey(ApiKeyCredential { key: Some(key), env: None }))),
             None => self.inner.read(provider_id).await,
+        }
+    }
+
+    async fn read_for_check(&self, provider_id: &str) -> AuthResult<Option<Credential>> {
+        match self.runtime_key(provider_id) {
+            Some(key) => Ok(Some(Credential::ApiKey(ApiKeyCredential { key: Some(key), env: None }))),
+            None => self.inner.read_for_check(provider_id).await,
         }
     }
 

@@ -345,3 +345,15 @@ async fn retries_honor_server_delays_and_fail_fast_beyond_the_limit() {
     );
     assert_eq!(server.requests().len(), 1);
 }
+
+#[tokio::test]
+async fn opencode_retries_a_closed_stream_before_its_first_frame() {
+    let ok = MockResponse::Sse(data(&[choice("c", json!({"content":"recovered"}), json!("stop"))]));
+    let server = MockServer::sequence(vec![MockResponse::Sse(vec![]), ok]).await;
+    let model = test_model(API, "opencode-go", &server.base_url);
+    let opts = StreamOptions { max_retries: Some(1), ..options() };
+    let (events, message) = collect(OpenAICompletions.stream(&model, &user_context("hi"), opts)).await;
+    assert_eq!(message.text(), "recovered");
+    assert_eq!(events.iter().filter(|event| matches!(event, crate::AssistantMessageEvent::Start { .. })).count(), 1);
+    assert_eq!(server.requests().len(), 2);
+}

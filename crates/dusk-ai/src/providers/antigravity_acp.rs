@@ -2,6 +2,7 @@
 //! user installs and logs in to. pi runs its own tools: the agent calls them over a loopback MCP bridge.
 
 mod bridge;
+mod ccpa_proxy;
 mod controls;
 #[cfg(test)]
 mod controls_tests;
@@ -40,7 +41,8 @@ pub(crate) use self::usage::usage;
 pub(crate) fn installed() -> bool {
     process::locate(&|name| std::env::var(name).ok()).is_some()
 }
-pub use self::controls::{close_session, open_session, session_info, set_session_option};
+pub use self::ccpa_proxy::{ai_credits_balance, ai_credits_enabled, set_ai_credits_enabled};
+pub use self::controls::{close_session, open_session, open_session_with_home, session_info, set_session_option};
 pub use self::runtime::{PassthroughMcpServer, set_passthrough_mcp_servers};
 
 pub const API: &str = "antigravity-acp";
@@ -86,20 +88,24 @@ fn bridge_tools(context: &Context) -> Vec<BridgeTool> {
         .collect()
 }
 
-/// What a session is built for: its system prompt and bridge tools; a different fingerprint needs a new session.
+/// What a session is built for: its system prompt, bridge tools, and optional isolated account home;
+/// a different fingerprint needs a new session.
 struct Shape {
     system: Option<String>,
     tools: Vec<BridgeTool>,
     fingerprint: String,
+    gemini_home: Option<std::path::PathBuf>,
 }
 
 /// The shape of a provider request context, the same for a turn and for a session opened before one.
-fn session_shape(context: &Context) -> Shape {
+fn session_shape(context: &Context, gemini_home: Option<&std::path::Path>) -> Shape {
     let tools = bridge_tools(context);
     let system = context.system_prompt.clone();
     let names: Vec<&str> = tools.iter().map(|tool| tool.name.as_str()).collect();
-    let fingerprint = short_hash(&format!("{}\u{0}{}", system.as_deref().unwrap_or_default(), names.join(",")));
-    Shape { system, tools, fingerprint }
+    let home = gemini_home.map(|path| path.to_string_lossy()).unwrap_or_default();
+    let fingerprint =
+        short_hash(&format!("{}\u{0}{}\u{0}{home}", system.as_deref().unwrap_or_default(), names.join(",")));
+    Shape { system, tools, fingerprint, gemini_home: gemini_home.map(std::path::Path::to_path_buf) }
 }
 
 fn level(value: &str) -> Option<ThinkingLevel> {
@@ -169,7 +175,7 @@ fn resolve_parked(runtime: &mut Runtime, messages: &[Message]) -> bool {
     let complete = runtime.parked.iter().all(|call| result(&call.id).is_some());
     for call in runtime.parked.drain(..) {
         let reply = if complete { result(&call.id) } else { None };
-        let _ = call.reply.send(reply.unwrap_or_else(|| error_result("pi did not return this tool result")));
+        let _ = call.reply.send(reply.unwrap_or_else(|| error_result("Dusk did not return this tool result")));
     }
     complete
 }
@@ -199,7 +205,8 @@ async fn run(
             old.shutdown().await;
         }
     }
-    ensure(&mut state, session_shape(context), Some(messages.len())).await?;
+    let gemini_home = options.env.get("GEMINI_HOME").map(std::path::PathBuf::from);
+    ensure(&mut state, session_shape(context, gemini_home.as_deref()), Some(messages.len())).await?;
     let runtime = state.runtime.as_mut().expect("ensured above");
     if runtime.prompt.is_none() {
         runtime.select_confirmed(model, options.reasoning.unwrap_or(ThinkingLevel::Off)).await?;
@@ -332,7 +339,7 @@ fn handle(out: &mut MessageBuilder, runtime: &mut Runtime, connection: &Connecti
                 None => connection.respond(id, json!({"outcome": {"outcome": "cancelled"}})),
             }
         }
-        (_, Some(id)) => connection.respond_error(id, -32601, "Method not supported by pi"),
+        (_, Some(id)) => connection.respond_error(id, -32601, "Method not supported by Dusk"),
         _ => {}
     }
 }

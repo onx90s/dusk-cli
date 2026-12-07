@@ -5,6 +5,7 @@ mod anthropic;
 mod codex;
 mod cursor;
 mod grok;
+mod opencode_go;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -19,12 +20,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::auth::oauth::ANTIGRAVITY_ACP_MARKER;
-use crate::auth::{AuthOverrides, AuthResolver, Credential};
+use crate::auth::{AuthResolver, AuthType, Credential};
 
 pub use self::time::{iso_from_unix, unix_from_iso};
 
 /// Providers with a usage fetcher, in display order.
-pub const USAGE_PROVIDERS: &[&str] = &["anthropic", "openai-codex", "cursor", "xai", "google-antigravity"];
+pub const USAGE_PROVIDERS: &[&str] =
+    &["anthropic", "openai-codex", "cursor", "xai", "google-antigravity", opencode_go::PROVIDER];
 
 /// Fetchers that read with the token of the provider they are asked for. The Antigravity fetcher
 /// starts the one ACP session of the process, so a slot cannot have its own.
@@ -234,7 +236,11 @@ type Slot = Arc<tokio::sync::Mutex<Option<(Instant, ProviderUsage)>>>;
 pub struct UsageService {
     resolver: Arc<AuthResolver>,
     endpoints: Mutex<UsageEndpoints>,
+    #[cfg(test)]
+    opencode_go_url: String,
     slots: Mutex<HashMap<String, Slot>>,
+    /// The latest report of each login, kept past its TTL so a panel can show it while it refetches.
+    last: Mutex<HashMap<String, ProviderUsage>>,
     /// Extension providers that log in with a built-in flow, by the provider of that flow.
     aliases: Mutex<HashMap<String, String>>,
 }
@@ -245,13 +251,27 @@ impl UsageService {
     }
 
     pub fn with_endpoints(resolver: Arc<AuthResolver>, endpoints: UsageEndpoints) -> Self {
-        Self { resolver, endpoints: Mutex::new(endpoints), slots: Mutex::default(), aliases: Mutex::default() }
+        Self {
+            resolver,
+            endpoints: Mutex::new(endpoints),
+            #[cfg(test)]
+            opencode_go_url: opencode_go::URL.into(),
+            slots: Mutex::default(),
+            last: Mutex::default(),
+            aliases: Mutex::default(),
+        }
+    }
+
+    /// The latest report of `login`, however old, without waiting for a fetch in progress.
+    pub fn peek(&self, login: &str) -> Option<ProviderUsage> {
+        self.last.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(login).cloned()
     }
 
     /// Point the fetchers at other endpoints, such as a local test server; drops cached results.
     pub fn set_endpoints(&self, endpoints: UsageEndpoints) {
         *self.endpoints.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = endpoints;
         self.slots.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clear();
+        self.last.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clear();
     }
 
     /// Reads `provider` (such as `anthropic-2`) with the fetcher of `base`, under its own login and cache.
@@ -268,9 +288,15 @@ impl UsageService {
         };
         drop(aliases);
         if changed {
-            self.slots.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(provider);
+            self.invalidate_login(provider);
         }
         base.is_some()
+    }
+
+    /// Drop a report when the corresponding credential changes.
+    pub fn invalidate_login(&self, login: &str) {
+        self.slots.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(login);
+        self.last.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(login);
     }
 
     /// The fetcher of `provider`: its own, or that of its alias.
@@ -281,14 +307,19 @@ impl UsageService {
         self.aliases.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(provider).cloned()
     }
 
-    /// Providers of [`USAGE_PROVIDERS`], then aliased providers, with a stored login.
+    /// Providers of [`USAGE_PROVIDERS`], then aliases, with credentials for their usage endpoint.
     pub async fn logged_in(&self) -> Vec<String> {
         let mut aliased: Vec<String> =
             self.aliases.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).keys().cloned().collect();
         aliased.sort();
         let mut providers = Vec::new();
         for provider in USAGE_PROVIDERS.iter().map(|provider| provider.to_string()).chain(aliased) {
-            if let Ok(Some(Credential::OAuth(_))) = self.resolver.store().read(&provider).await {
+            let configured = if provider == opencode_go::PROVIDER {
+                matches!(self.resolver.check(&provider).await, Ok(Some(check)) if check.auth_type == AuthType::ApiKey)
+            } else {
+                matches!(self.resolver.store().read_for_check(&provider).await, Ok(Some(Credential::OAuth(_))))
+            };
+            if configured {
                 providers.push(provider);
             }
         }
@@ -303,9 +334,14 @@ impl UsageService {
 
     /// Usage of `provider`, from the cache when it is fresh and `refresh` is false.
     pub async fn get(&self, provider: &str, refresh: bool) -> ProviderUsage {
+        self.get_for_login(provider, provider, refresh).await
+    }
+
+    /// Usage of a native credential slot, cached separately from other accounts of the provider.
+    pub async fn get_for_login(&self, provider: &str, login: &str, refresh: bool) -> ProviderUsage {
         let slot = {
             let mut slots = self.slots.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            slots.entry(provider.to_string()).or_default().clone()
+            slots.entry(login.to_string()).or_default().clone()
         };
         let mut cached = slot.lock().await;
         let ttl = if self.kind_of(provider).as_deref() == Some("google-antigravity") { ANTIGRAVITY_TTL } else { TTL };
@@ -315,31 +351,43 @@ impl UsageService {
         {
             return usage.clone();
         }
-        let usage = self.fetch(provider).await;
+        let usage = self.fetch(provider, login).await;
         *cached = Some((Instant::now(), usage.clone()));
+        self.last.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(login.to_string(), usage.clone());
         usage
     }
 
-    async fn fetch(&self, provider: &str) -> ProviderUsage {
+    async fn fetch(&self, provider: &str, login: &str) -> ProviderUsage {
         let Some(kind) = self.kind_of(provider) else {
-            let message = format!("pi has no usage report for {provider}");
+            let message = format!("Dusk has no usage report for {provider}");
             return ProviderUsage::failed(provider, UsageError::new(UsageErrorKind::Unsupported, message));
         };
-        let login = || UsageError::new(UsageErrorKind::Login, format!("Not logged in. Run /login {provider}."));
-        let credential = match self.resolver.store().read(provider).await {
+        if kind == opencode_go::PROVIDER {
+            #[cfg(test)]
+            let url = &self.opencode_go_url;
+            #[cfg(not(test))]
+            let url = opencode_go::URL;
+            return match opencode_go::fetch(&self.resolver, login, url).await {
+                Ok(windows) => ProviderUsage::ok(provider, None, windows, None),
+                Err(error) => ProviderUsage::failed(provider, error),
+            };
+        }
+        let login_error = || UsageError::new(UsageErrorKind::Login, format!("Not logged in. Run /login {provider}."));
+        let credential = match self.resolver.store().read_for_check(login).await {
             Ok(Some(Credential::OAuth(credential))) => credential,
-            Ok(_) => return ProviderUsage::failed(provider, login()),
+            Ok(_) => return ProviderUsage::failed(provider, login_error()),
             Err(error) => {
                 return ProviderUsage::failed(provider, UsageError::new(UsageErrorKind::Login, error.to_string()));
             }
         };
         if kind == "google-antigravity" {
-            return match crate::providers::antigravity_acp::usage().await {
-                Ok(windows) => ProviderUsage::ok(provider, None, windows, None),
+            let gemini_home = credential.extra_str("geminiHome").map(std::path::Path::new);
+            return match crate::providers::antigravity_acp::usage(gemini_home).await {
+                Ok(report) => ProviderUsage::ok(provider, report.plan, report.windows, report.credits),
                 Err(error) => ProviderUsage::failed(provider, error),
             };
         }
-        let token = match self.token(provider).await {
+        let token = match self.token(provider, login).await {
             Ok(token) => token,
             Err(error) => return ProviderUsage::failed(provider, error),
         };
@@ -358,8 +406,8 @@ impl UsageService {
     }
 
     /// A valid access token; an expiring one is refreshed under the store lock.
-    async fn token(&self, provider: &str) -> Result<String, UsageError> {
-        let resolved = self.resolver.resolve(provider, &AuthOverrides::default()).await;
+    async fn token(&self, provider: &str, login: &str) -> Result<String, UsageError> {
+        let resolved = self.resolver.resolve_login_account(login, provider, "").await;
         let refresh_failed = |error| format!("Cannot refresh the {provider} login: {error}");
         let resolved = resolved.map_err(|error| UsageError::new(UsageErrorKind::Login, refresh_failed(error)))?;
         resolved
@@ -386,6 +434,14 @@ pub(crate) async fn json_response(request: reqwest::RequestBuilder, provider: &s
     match status {
         200..=299 if text.trim_start().starts_with('<') => Err("The usage endpoint returned HTML".into()),
         200..=299 => serde_json::from_str(&text).map_err(|error| format!("Invalid usage response: {error}").into()),
+        401 if provider == opencode_go::PROVIDER => error(
+            UsageErrorKind::Rejected,
+            "The OpenCode Go API key was rejected (HTTP 401). Check OPENCODE_API_KEY or your stored key.".into(),
+        ),
+        403 if provider == opencode_go::PROVIDER => error(
+            UsageErrorKind::Rejected,
+            "This key cannot read OpenCode Go usage (HTTP 403). Check its Go subscription and access to usage.".into(),
+        ),
         401 | 403 => {
             error(UsageErrorKind::Rejected, format!("The login was rejected (HTTP {status}). Run /login {provider}."))
         }

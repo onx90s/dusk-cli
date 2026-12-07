@@ -159,7 +159,7 @@ class Session extends EventEmitter {
     const domain = method.split(".")[0];
     if (!AVAILABLE.includes(domain)) {
       if (["Debugger", "Profiler", "Console", "Network", "NodeTracing", "NodeWorker"].includes(domain)) {
-        throw new ProtocolError(-32601, `'${method}' wasn't found (the ${domain} domain needs V8 and is not available in pi-rust)`);
+        throw new ProtocolError(-32601, `'${method}' wasn't found (the ${domain} domain needs V8 and is not available in Dusk CLI)`);
       }
       throw new ProtocolError(-32601, `'${method}' wasn't found`);
     }
@@ -429,7 +429,7 @@ for (const name of ["requestWillBeSent", "responseReceived", "loadingFinished", 
 function exportsWith(SessionClass) {
   return {
     open() {
-      throw internal.unsupported("inspector.open (pi-rust has no DevTools server)");
+      throw internal.unsupported("inspector.open (Dusk CLI has no DevTools server)");
     },
     close() {},
     url: () => undefined,

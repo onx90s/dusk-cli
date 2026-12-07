@@ -94,6 +94,11 @@ pub(crate) fn no_servers_message(agent_dir: &Path) -> String {
 }
 
 impl McpManager {
+    /// Whether a named server is configured and enabled, regardless of connection state.
+    pub fn server_enabled(&self, name: &str) -> bool {
+        self.inner.lock().named(name).is_some_and(Server::enabled)
+    }
+
     /// Every server in config order.
     pub fn statuses(&self) -> Vec<McpServerStatus> {
         let state = self.inner.lock();

@@ -219,7 +219,7 @@ pub fn format_provider_error(error: &ProviderRequestError, prefix: Option<&str>)
 }
 
 /// Send `request` once: apply the timeout and classify the response status.
-async fn send_once(
+pub(crate) async fn send_once(
     client: &reqwest::Client,
     request: &HttpRequest,
     options: &SendOptions<'_>,
@@ -246,7 +246,7 @@ async fn send_once(
     Err(ProviderRequestError { status: Some(status.as_u16()), headers, message, body: Some(body), aborted: false })
 }
 
-fn retry_options<'a>(options: &SendOptions<'a>) -> ProviderRetryOptions<'a> {
+pub(crate) fn retry_options<'a>(options: &SendOptions<'a>) -> ProviderRetryOptions<'a> {
     ProviderRetryOptions {
         max_retries: options.max_retries,
         max_retry_delay_ms: options.max_retry_delay_ms,

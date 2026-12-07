@@ -27,12 +27,25 @@ const LARGE_PASTE_LINES: usize = 10;
 const LARGE_PASTE_CHARS: usize = 1000;
 
 impl EditorCore {
+    /// Drops selected text after the caller has saved an undo snapshot. The replacing edit
+    /// emits the change rather than exposing an intermediate empty buffer.
+    fn remove_selected_text(&mut self) {
+        if self.select_all {
+            self.clear_selection();
+            self.state = TextState::default();
+            self.pastes.clear();
+            self.paste_counter = 0;
+            self.scroll_offset = 0;
+        }
+    }
+
     /// Inserts typed text. Word characters coalesce into one undo unit; each whitespace starts one.
     pub fn insert_character(&mut self, text: &str) {
         self.exit_history_browsing();
-        if is_whitespace_char(text) || self.last_action != Some(LastAction::TypeWord) {
+        if self.select_all || is_whitespace_char(text) || self.last_action != Some(LastAction::TypeWord) {
             self.push_undo_snapshot();
         }
+        self.remove_selected_text();
         self.last_action = Some(LastAction::TypeWord);
 
         let col = self.state.cursor_col;
@@ -68,6 +81,7 @@ impl EditorCore {
         if text.is_empty() {
             return;
         }
+        self.clear_selection();
         self.cancel_autocomplete();
         self.push_undo_snapshot();
         self.last_action = None;
@@ -106,6 +120,8 @@ impl EditorCore {
         self.exit_history_browsing();
         self.last_action = None;
         self.push_undo_snapshot();
+        let replaced_selection = self.select_all;
+        self.remove_selected_text();
 
         let decoded = CSI_U_CTRL.replace_all(pasted, |caps: &Captures| {
             let code: u32 = caps[1].parse().unwrap_or(0);
@@ -142,7 +158,11 @@ impl EditorCore {
             self.insert_text_at_cursor_internal(&marker);
             return;
         }
-        self.insert_text_at_cursor_internal(&filtered);
+        if replaced_selection && filtered.is_empty() {
+            self.emit_change();
+        } else {
+            self.insert_text_at_cursor_internal(&filtered);
+        }
     }
 
     pub fn add_new_line(&mut self) {

@@ -74,8 +74,10 @@ pub(super) fn sample_of(tool: &ToolRegistration) -> String {
     let declaration = ToolDeclaration {
         name: tool.name().to_owned(),
         description: Some(tool.tool.description.clone()),
-        input_schema: Some(tool.tool.parameters.clone()),
-        output_schema: Some(tool.structured_output_schema.clone().unwrap_or_else(|| json!({ "type": "string" }))),
+        input_schema: Some(Arc::new(tool.tool.parameters.clone())),
+        output_schema: Some(Arc::new(
+            tool.structured_output_schema.clone().unwrap_or_else(|| json!({ "type": "string" })),
+        )),
         signature: None,
     };
     render_tool_sample(&declaration, None)

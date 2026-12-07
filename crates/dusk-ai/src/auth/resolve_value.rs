@@ -11,6 +11,9 @@ use crate::auth::ProviderEnv;
 use crate::env::{EnvLookup, ProcessEnv};
 
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
+/// Credential commands are few, but a per-request config value would otherwise pin one output per
+/// distinct command for the process lifetime.
+const MAX_COMMAND_CACHE: usize = 64;
 static COMMAND_CACHE: LazyLock<Mutex<HashMap<String, Option<String>>>> = LazyLock::new(Default::default);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -191,7 +194,14 @@ fn execute_command(config: &str) -> Option<String> {
         return cached.clone();
     }
     let result = execute_command_uncached(&config[1..]);
-    COMMAND_CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(config.to_string(), result.clone());
+    let mut cache = COMMAND_CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if cache.len() >= MAX_COMMAND_CACHE
+        && !cache.contains_key(config)
+        && let Some(oldest) = cache.keys().next().cloned()
+    {
+        cache.remove(&oldest);
+    }
+    cache.insert(config.to_string(), result.clone());
     result
 }
 

@@ -40,7 +40,7 @@ pub(crate) async fn connect(agent: &AgentLaunch, cwd: &Path) -> Result<Connected
     let params = json!({"protocolVersion": 1,
         "clientCapabilities": {"fs": {"readTextFile": true, "writeTextFile": true}, "terminal": true,
             "auth": {"terminal": true}},
-        "clientInfo": {"name": "pi-rust", "title": "pi", "version": env!("CARGO_PKG_VERSION")}});
+        "clientInfo": {"name": "dusk-cli", "title": "Dusk CLI", "version": env!("CARGO_PKG_VERSION")}});
     let initialize = match connection.request("initialize", params, INITIALIZE_TIMEOUT).await {
         Ok(initialize) => initialize,
         Err(error) => {
@@ -50,7 +50,7 @@ pub(crate) async fn connect(agent: &AgentLaunch, cwd: &Path) -> Result<Connected
         }
     };
     if initialize["protocolVersion"] != 1 {
-        return Err(format!("{} speaks ACP protocol {}; pi needs 1", agent.name, initialize["protocolVersion"]));
+        return Err(format!("{} speaks ACP protocol {}; Dusk needs 1", agent.name, initialize["protocolVersion"]));
     }
     Ok(Connected { connection, process, initialize })
 }

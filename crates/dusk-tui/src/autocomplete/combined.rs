@@ -14,28 +14,29 @@ use crate::utils::{is_js_whitespace, js_trim};
 
 const SKILL_PREFIX: &str = "skill:";
 
+/// Most suggestions returned at once; `@` mentions come first.
+const MAX_SUGGESTIONS: usize = 20;
+
+/// Most `@` mentions in one list, so file paths keep their room.
+const MAX_MENTIONS: usize = 10;
+
 /// Completes slash commands at the start of a line, their arguments, `@` attachments (through
-/// `fd`), and plain paths.
+/// `fd`), `@` mentions, and plain paths.
 #[derive(Clone)]
 pub struct CombinedAutocompleteProvider {
     commands: Rc<Vec<CommandEntry>>,
+    command_items: Rc<Vec<AutocompleteItem>>,
+    primary_commands: Option<Rc<Vec<AutocompleteItem>>>,
     base_path: String,
     fd_path: Option<String>,
+    mentions: Rc<Vec<AutocompleteItem>>,
+    at_files: bool,
 }
 
 impl CombinedAutocompleteProvider {
     /// `base_path` resolves relative paths; `fd_path` enables `@` fuzzy search.
     pub fn new(commands: Vec<CommandEntry>, base_path: impl Into<String>, fd_path: Option<String>) -> Self {
-        Self { commands: Rc::new(commands), base_path: base_path.into(), fd_path }
-    }
-
-    fn command_suggestions(&self, command_text: &str) -> Option<AutocompleteSuggestions> {
-        struct Candidate {
-            name: String,
-            description: Option<String>,
-        }
-        let candidates: Vec<Candidate> = self
-            .commands
+        let command_items = commands
             .iter()
             .map(|entry| {
                 let (hint, description) = match entry {
@@ -46,33 +47,84 @@ impl CombinedAutocompleteProvider {
                 };
                 let description = description.unwrap_or("");
                 let full = match hint.filter(|hint| !hint.is_empty()) {
-                    Some(hint) if !description.is_empty() => format!("{hint} \u{2014} {description}"),
+                    Some(hint) if !description.is_empty() => format!("{hint} — {description}"),
                     Some(hint) => hint.to_string(),
                     None => description.to_string(),
                 };
-                Candidate { name: entry.name().to_string(), description: (!full.is_empty()).then_some(full) }
+                let mut item = AutocompleteItem::new(entry.name(), entry.name());
+                item.description = (!full.is_empty()).then_some(full);
+                item
             })
             .collect();
+        Self {
+            commands: Rc::new(commands),
+            command_items: Rc::new(command_items),
+            primary_commands: None,
+            base_path: base_path.into(),
+            fd_path,
+            mentions: Rc::new(Vec::new()),
+            at_files: true,
+        }
+    }
 
+    /// Items offered by the `@` search before file paths. Each `value` is the text the completion
+    /// inserts (for example `@skill:pdf`), `label` what it matches and shows, and `description`
+    /// the detail on the right.
+    pub fn with_mentions(mut self, mentions: Vec<AutocompleteItem>) -> Self {
+        self.mentions = Rc::new(mentions);
+        self
+    }
+
+    /// Keep `@` for mentions only, without file or directory suggestions.
+    pub fn without_at_files(mut self) -> Self {
+        self.at_files = false;
+        self
+    }
+
+    /// Offer the named commands after a bare slash, while keeping full search with a prefix.
+    pub fn with_primary_commands(mut self, names: &[&str]) -> Self {
+        self.primary_commands = Some(Rc::new(
+            names
+                .iter()
+                .filter_map(|name| self.command_items.iter().find(|item| item.value == *name).cloned())
+                .collect(),
+        ));
+        self
+    }
+
+    fn command_suggestions(&self, command_text: &str) -> Option<AutocompleteSuggestions> {
         let query = &command_text[1..];
-        let bare = fuzzy_filter(candidates.iter().collect(), query, |c: &&Candidate| {
-            c.name.strip_prefix(SKILL_PREFIX).unwrap_or(&c.name)
+        if query.is_empty() {
+            let items = self.primary_commands.as_deref().unwrap_or(&self.command_items);
+            return (!items.is_empty())
+                .then(|| AutocompleteSuggestions { items: items.clone(), prefix: command_text.into() });
+        }
+        let bare = fuzzy_filter(self.command_items.iter().collect(), query, |item: &&AutocompleteItem| {
+            item.value.strip_prefix(SKILL_PREFIX).unwrap_or(&item.value)
         });
-        let full_only: Vec<&Candidate> = candidates
+        let full_only: Vec<_> = self
+            .command_items
             .iter()
-            .filter(|c| c.name.starts_with(SKILL_PREFIX) && !bare.iter().any(|b| std::ptr::eq(*b, *c)))
+            .filter(|item| item.value.starts_with(SKILL_PREFIX) && !bare.iter().any(|b| std::ptr::eq(*b, *item)))
             .collect();
-        let full = fuzzy_filter(full_only, query, |c: &&Candidate| c.name.as_str());
-        let items: Vec<AutocompleteItem> = bare
-            .into_iter()
-            .chain(full)
-            .map(|c| AutocompleteItem {
-                value: c.name.clone(),
-                label: c.name.clone(),
-                description: c.description.clone(),
-            })
-            .collect();
+        let full = fuzzy_filter(full_only, query, |item: &&AutocompleteItem| item.value.as_str());
+        let items: Vec<AutocompleteItem> = bare.into_iter().chain(full).cloned().collect();
         (!items.is_empty()).then(|| AutocompleteSuggestions { items, prefix: command_text.to_string() })
+    }
+
+    /// `@` mentions matching `query`, best first: the label, then the label without `skill:`.
+    fn mention_suggestions(&self, query: &str) -> Vec<AutocompleteItem> {
+        if self.mentions.is_empty() {
+            return Vec::new();
+        }
+        let candidates: Vec<&AutocompleteItem> = self.mentions.iter().collect();
+        let bare_query = query.strip_prefix(SKILL_PREFIX).unwrap_or(query);
+        let mut matched = fuzzy_filter(candidates.clone(), bare_query, |item| {
+            item.label.strip_prefix(SKILL_PREFIX).unwrap_or(&item.label)
+        });
+        matched.extend(fuzzy_filter(candidates, query, |item| item.label.as_str()));
+        let mut seen = std::collections::HashSet::new();
+        matched.into_iter().filter(|item| seen.insert(item.value.clone())).take(MAX_MENTIONS).cloned().collect()
     }
 }
 
@@ -106,6 +158,12 @@ impl AutocompleteProvider for CombinedAutocompleteProvider {
 
         if let Some(at_prefix) = extract_at_prefix(text_before) {
             let parsed = parse_path_prefix(&at_prefix);
+            let mentions = self.mention_suggestions(parsed.raw);
+            if !self.at_files {
+                return ready(
+                    (!mentions.is_empty()).then_some(AutocompleteSuggestions { items: mentions, prefix: at_prefix }),
+                );
+            }
             let search = fuzzy_file_suggestions(
                 self.fd_path.clone(),
                 self.base_path.clone(),
@@ -114,7 +172,10 @@ impl AutocompleteProvider for CombinedAutocompleteProvider {
                 options.signal.clone(),
             );
             return Box::pin(async move {
-                let items = search.await;
+                let files = search.await;
+                let mut items = mentions;
+                items.extend(files);
+                items.truncate(MAX_SUGGESTIONS);
                 (!items.is_empty()).then_some(AutocompleteSuggestions { items, prefix: at_prefix })
             });
         }
@@ -159,6 +220,11 @@ impl AutocompleteProvider for CombinedAutocompleteProvider {
     }
 
     fn should_trigger_file_completion(&self, lines: &[String], cursor_line: usize, cursor_col: usize) -> bool {
+        let current_line = line_at(lines, cursor_line);
+        let text_before = &current_line[..floor_boundary(current_line, cursor_col)];
+        if !self.at_files && extract_at_prefix(text_before).is_some() {
+            return false;
+        }
         default_should_trigger_file_completion(lines, cursor_line, cursor_col)
     }
 }

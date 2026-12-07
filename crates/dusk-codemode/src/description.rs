@@ -1,6 +1,7 @@
 //! The model-facing `codemode` description and how the tool presents the session's loadout.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -17,12 +18,11 @@ pub const DEFAULT_CODEMODE_INLINE_BUDGET: usize = 3000;
 const CHARS_PER_TOKEN: usize = 4;
 
 pub const CODEMODE_PROMPT_SNIPPET: &str = "Run JavaScript that calls other tools";
-pub const CODEMODE_PROMPT_GUIDELINES: [&str; 1] = [
-    "Use codemode to batch independent tool calls (Promise.allSettled), chain them, or filter large output, instead of many separate calls.",
-];
+pub const CODEMODE_PROMPT_GUIDELINES: [&str; 1] =
+    ["Batch independent calls with Promise.allSettled, chain dependent calls, and return only relevant output."];
 
-const DESCRIPTION_INTRO: &str = "Run JavaScript that calls other tools. The input is raw JavaScript (not JSON, no code fence), run as an async function body in a QuickJS sandbox: top-level `await` and `return` work. No Node, file system, network, or timers.
-- `await tools.<name>({ ...args })` resolves to a string, or an object if the tool's declaration says so, and rejects with an Error on failure. A tool whose declaration returns an object resolves on failure too when it returned that object; check its fields. Calls still running when the script ends are cancelled.
+const DESCRIPTION_INTRO: &str = "Raw JavaScript only (no JSON or fences), as an async QuickJS function body. Top-level `await` and `return` work. No Node, filesystem, network, or timers.
+- `await tools.<name>({ ...args })` returns text or the declared object. Failures throw unless the tool returns a declared object; check its fields. Pending calls are cancelled at script exit.
 - Optional first line: `// @options: {\"max_output_tokens\": 10000, \"timeout_ms\": 60000}`";
 
 /// How the tool presents the loadout while active (the `codemode.mode` setting).
@@ -40,7 +40,7 @@ pub enum CodemodeMode {
 fn describe_globals(models: Option<&str>) -> String {
     let mut lines = vec![
         "Globals:".to_string(),
-        "- `text(value)`, `image(dataUrlOrImageBlock)`, `console.log(...)`, and top-level `return` add output; `exit()` ends the script. With several text items, each starts with a `==> text N/M <==` line, and `console` lines follow the other output in one `<console_output>` block. `image()` also saves the image to a temp file and the result names its path.".into(),
+        "- `text(value)`, `image(dataUrlOrImageBlock)`, `console.log(...)`, and `return` emit output; `exit()` stops. Multiple texts use `==> text N/M <==`; logs follow in `<console_output>`. `image()` also reports a temp file path.".into(),
         "- `store(key, value)` and `load(key)` keep JSON values across codemode calls.".into(),
         "- `ALL_TOOLS`, `await searchTools(query, { limit?, namespace? })`, `await describeTool(name)`, `await describeNamespace(name)`: find unlisted tools, such as MCP tools.".into(),
     ];
@@ -67,8 +67,8 @@ pub fn to_codemode_declaration(tool: &CodemodeToolInfo, guidelines: &[String]) -
     ToolDeclaration {
         name: tool.name.clone(),
         description: Some(description),
-        input_schema: Some(tool.parameters.clone()),
-        output_schema: Some(tool.output_schema.clone().unwrap_or_else(|| json!({ "type": "string" }))),
+        input_schema: Some(Arc::clone(&tool.parameters)),
+        output_schema: Some(tool.output_schema.clone().unwrap_or_else(|| Arc::new(json!({ "type": "string" })))),
         signature: None,
     }
 }
@@ -259,6 +259,6 @@ pub fn describe_script_call(tool: &CodemodeToolInfo) -> String {
         "{}\n\nCodemode: `tools.{}(args)` resolves to {}.",
         js_trim(&tool.description),
         to_codemode_identifier(&tool.name),
-        describe_output(&tool.name, declaration.output_schema.as_ref())
+        describe_output(&tool.name, declaration.output_schema.as_deref())
     )
 }

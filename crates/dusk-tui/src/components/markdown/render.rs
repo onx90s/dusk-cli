@@ -7,11 +7,63 @@ use regex::Regex;
 
 use super::token::{ListToken, Token};
 use super::{DefaultTextStyle, Markdown, MarkdownTheme};
+use crate::components::scroll_view::StyleFn;
 use crate::latex::{RenderLatexOptions, render_latex, render_latex_with};
 use crate::terminal_image::{get_capabilities, hyperlink};
 use crate::utils::{js_trim, visible_width, wrap_text_with_ansi};
 
 const SENTINEL: &str = "\u{0}";
+
+/// Words that ask the reader to stop: styled wherever they appear in prose.
+const ATTENTION_WORDS: [&str; 12] = [
+    "atenção",
+    "atencao",
+    "importante",
+    "aviso",
+    "cuidado",
+    "perigo",
+    "crítico",
+    "critico",
+    "urgente",
+    "warning",
+    "breaking",
+    "deprecated",
+];
+
+/// Style the words in `text` that deserve attention: the keywords above and CamelCase identifiers
+/// such as `RunState`. Everything else, including punctuation and spacing, is preserved verbatim.
+fn highlight_attention(text: &str, style: &StyleFn) -> String {
+    let mut out = String::with_capacity(text.len() + 16);
+    let mut word = String::new();
+    for ch in text.chars() {
+        if ch.is_alphanumeric() || ch == '_' {
+            word.push(ch);
+            continue;
+        }
+        if !word.is_empty() {
+            push_word(&mut out, &word, style);
+            word.clear();
+        }
+        out.push(ch);
+    }
+    if !word.is_empty() {
+        push_word(&mut out, &word, style);
+    }
+    out
+}
+
+fn push_word(out: &mut String, word: &str, style: &StyleFn) {
+    let lower = word.to_lowercase();
+    let keyword = ATTENTION_WORDS.contains(&lower.as_str());
+    let camel = word.chars().count() >= 6
+        && word.chars().next().is_some_and(|c| c.is_uppercase())
+        && word.chars().filter(|c| c.is_uppercase()).count() >= 2;
+    if keyword || camel {
+        out.push_str(&style(word));
+    } else {
+        out.push_str(word);
+    }
+}
 
 static ORDERED_MARKER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(?: {0,3})([0-9]{1,9}[.)])[ \t]+").expect("regex"));
@@ -237,7 +289,13 @@ impl Markdown {
                         Some(children) => {
                             result.push_str(&self.render_inline_tokens(&children.borrow(), Some(&context)))
                         }
-                        None => result.push_str(&apply(text)),
+                        None => {
+                            let highlighted = match &self.theme.attention {
+                                Some(style) => highlight_attention(text, style),
+                                None => text.clone(),
+                            };
+                            result.push_str(&apply(&highlighted));
+                        }
                     }
                 }
                 Token::Paragraph { tokens, .. } => {
@@ -340,5 +398,34 @@ impl Markdown {
             }
         }
         lines
+    }
+}
+
+#[cfg(test)]
+mod attention_tests {
+    use super::*;
+
+    fn mark(text: &str) -> String {
+        let style: StyleFn = Rc::new(|word: &str| format!("[{word}]"));
+        highlight_attention(text, &style)
+    }
+
+    #[test]
+    fn keywords_are_marked_in_any_case() {
+        assert_eq!(mark("atenção: cuidado agora"), "[atenção]: [cuidado] agora");
+        assert_eq!(mark("WARNING: deprecated API"), "[WARNING]: [deprecated] API");
+    }
+
+    #[test]
+    fn camel_case_identifiers_are_marked() {
+        assert_eq!(mark("o RunState mudou"), "o [RunState] mudou");
+        assert_eq!(mark("use swarm_spawn"), "use swarm_spawn");
+        assert_eq!(mark("PASS"), "PASS");
+    }
+
+    #[test]
+    fn punctuation_and_spacing_survive() {
+        assert_eq!(mark("(importante, ok)"), "([importante], ok)");
+        assert_eq!(mark("sem nada aqui"), "sem nada aqui");
     }
 }

@@ -110,9 +110,21 @@ pub trait AgentTool: AsAnyTool + Send + Sync {
     /// JSON Schema for the arguments. Arguments are validated before `execute`.
     fn parameters(&self) -> Value;
 
+    /// `parameters` shared instead of copied, for tools that keep a parsed schema alive.
+    /// Listings, prompt builders, and declarations call this first so a large schema is not
+    /// copied per reader.
+    fn parameters_shared(&self) -> Option<Arc<Value>> {
+        None
+    }
+
     /// JSON Schema of `structured_content` in successful results. Tools that declare it
     /// should always set `structured_content`; codemode scripts then receive it.
     fn output_schema(&self) -> Option<Value> {
+        None
+    }
+
+    /// `output_schema` shared instead of copied. See [`AgentTool::parameters_shared`].
+    fn output_schema_shared(&self) -> Option<Arc<Value>> {
         None
     }
 

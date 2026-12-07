@@ -120,11 +120,11 @@ return { replies, open, features: process.features.inspector };
 "#).await;
     let expected = serde_json::json!({
         "replies": [
-            ["ERR_INSPECTOR_COMMAND", "Inspector error -32601: 'Debugger.enable' wasn't found (the Debugger domain needs V8 and is not available in pi-rust)"],
-            ["ERR_INSPECTOR_COMMAND", "Inspector error -32601: 'Profiler.start' wasn't found (the Profiler domain needs V8 and is not available in pi-rust)"],
+            ["ERR_INSPECTOR_COMMAND", "Inspector error -32601: 'Debugger.enable' wasn't found (the Debugger domain needs V8 and is not available in Dusk CLI)"],
+            ["ERR_INSPECTOR_COMMAND", "Inspector error -32601: 'Profiler.start' wasn't found (the Profiler domain needs V8 and is not available in Dusk CLI)"],
             ["Runtime", "HeapProfiler", "Schema"]
         ],
-        "open": ["ERR_PI_UNSUPPORTED", "inspector.open (pi-rust has no DevTools server) is not supported in pi-rust"],
+        "open": ["ERR_PI_UNSUPPORTED", "inspector.open (Dusk CLI has no DevTools server) is not supported in Dusk CLI"],
         "features": false
     });
     assert_eq!(actual, expected);

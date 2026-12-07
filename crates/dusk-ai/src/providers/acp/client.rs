@@ -25,7 +25,7 @@ pub(crate) struct ClientContext {
     pub checkpoints: Arc<Mutex<Checkpoints>>,
 }
 
-const READ_ONLY: &str = "pi runs this request read-only";
+const READ_ONLY: &str = "Dusk runs this request read-only";
 
 fn normalize(path: &Path) -> PathBuf {
     let mut normal = PathBuf::new();
@@ -171,7 +171,7 @@ pub(crate) fn handle(
             "terminal/wait_for_exit" => context.terminals.wait_for_exit(params).await,
             "terminal/kill" => context.terminals.kill(params),
             "terminal/release" => context.terminals.release(params),
-            _ => return connection.respond_error(id, -32601, "Method not supported by pi"),
+            _ => return connection.respond_error(id, -32601, "Method not supported by Dusk"),
         };
         match result {
             Ok(result) => connection.respond(id, result),

@@ -1,6 +1,8 @@
 //! What the application provides to the `codemode` tool: the callable tools, nested tool
 //! execution, the store on the session branch, and the model catalog.
 
+use std::sync::Arc;
+
 use async_trait::async_trait;
 use pi_agent::{AgentTool, normalize_prompt_guidelines};
 use pi_ai::ContentBlock;
@@ -18,9 +20,9 @@ pub struct CodemodeToolInfo {
     pub name: String,
     pub description: String,
     /// JSON Schema of the arguments.
-    pub parameters: Value,
+    pub parameters: Arc<Value>,
     /// Schema of the structured result. Tools without one resolve to their text output.
-    pub output_schema: Option<Value>,
+    pub output_schema: Option<Arc<Value>>,
     pub namespace: Option<ToolNamespace>,
     /// The tool's prompt guidelines, which listings show after its description.
     pub prompt_guidelines: Vec<String>,
@@ -28,16 +30,18 @@ pub struct CodemodeToolInfo {
 
 impl CodemodeToolInfo {
     pub fn new(name: impl Into<String>, description: impl Into<String>, parameters: Value) -> Self {
-        Self { name: name.into(), description: description.into(), parameters, ..Self::default() }
+        Self { name: name.into(), description: description.into(), parameters: Arc::new(parameters), ..Self::default() }
     }
 
-    /// The script view of a registered tool, with its normalized prompt guidelines.
+    /// The script view of a registered tool, with its normalized prompt guidelines. Schemas are
+    /// shared with the tool where it offers them, so an MCP tool's large output schema is not
+    /// copied once per listing.
     pub fn from_tool(tool: &dyn AgentTool) -> Self {
         Self {
             name: tool.name().into(),
             description: tool.description().into(),
-            parameters: tool.parameters(),
-            output_schema: tool.output_schema(),
+            parameters: tool.parameters_shared().unwrap_or_else(|| Arc::new(tool.parameters())),
+            output_schema: tool.output_schema_shared().or_else(|| tool.output_schema().map(Arc::new)),
             namespace: tool.namespace().cloned(),
             prompt_guidelines: normalize_prompt_guidelines(&tool.prompt_guidelines()),
         }

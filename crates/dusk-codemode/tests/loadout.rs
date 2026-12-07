@@ -90,17 +90,17 @@ fn lists_codemode_and_deferred_exposures_by_exposure_not_activity() {
 #[test]
 fn describes_what_script_calls_resolve_to() {
     let mut stats = CodemodeToolInfo::new("stats", "Stats.", json!({}));
-    stats.output_schema = Some(json!({
+    stats.output_schema = Some(Arc::new(json!({
         "type": "object",
         "properties": { "output": { "type": "string" }, "exit_code": { "type": "number" }, "full_output_path": { "type": "string" } },
         "required": ["output", "exit_code"],
-    }));
+    })));
     assert!(
         describe_script_call(&stats)
             .ends_with("`tools.stats(args)` resolves to `{ output, exit_code, full_output_path? }`.")
     );
     // The fields of object-typed fields are named one level deep, as for MCP results.
-    stats.output_schema = Some(json!({
+    stats.output_schema = Some(Arc::new(json!({
         "type": "object",
         "properties": {
             "content": { "type": "array", "items": { "type": "object" } },
@@ -112,18 +112,18 @@ fn describes_what_script_calls_resolve_to() {
             "isError": { "type": "boolean" },
         },
         "required": ["content"],
-    }));
+    })));
     assert!(
         describe_script_call(&stats)
             .ends_with("resolves to `{ content, structuredContent?: { hits, page? }, isError? }`.")
     );
-    stats.output_schema = Some(json!({
+    stats.output_schema = Some(Arc::new(json!({
         "type": "object",
         "properties": { "content": { "type": "array" }, "structuredContent": { "type": "object" } },
         "required": ["content"],
-    }));
+    })));
     assert!(describe_script_call(&stats).ends_with("resolves to `{ content, structuredContent? }`."));
-    stats.output_schema = Some(json!({ "type": "array", "items": { "type": "string" } }));
+    stats.output_schema = Some(Arc::new(json!({ "type": "array", "items": { "type": "string" } })));
     assert!(describe_script_call(&stats).ends_with("resolves to `Array<string>`."));
 }
 
@@ -131,7 +131,7 @@ fn describes_what_script_calls_resolve_to() {
 #[test]
 fn summarizes_union_and_multi_line_output_types() {
     let output_tool = |name: &str, output_schema: Value| CodemodeToolInfo {
-        output_schema: Some(output_schema),
+        output_schema: Some(Arc::new(output_schema)),
         ..CodemodeToolInfo::new(name, format!("{name} tool"), json!({ "type": "object", "properties": {} }))
     };
     let process = output_tool(

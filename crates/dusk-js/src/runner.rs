@@ -65,7 +65,7 @@ fn parse(args: Vec<String>) -> NodeCli {
 pub fn run_node_cli(args: Vec<String>) -> i32 {
     let cli = parse(args);
     let cwd = std::env::current_dir().unwrap_or_else(|_| ".".into());
-    let exe = std::env::current_exe().map(|path| path.display().to_string()).unwrap_or_else(|_| "pi".into());
+    let exe = std::env::current_exe().map(|path| path.display().to_string()).unwrap_or_else(|_| "dusk".into());
     let script = cli.script.as_ref().filter(|script| script.as_str() != "-").map(|script| {
         let path = cwd.join(script);
         crate::resolve::canonical(&path).display().to_string()

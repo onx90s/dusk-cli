@@ -116,7 +116,7 @@
   };
 
   internal.unsupported = function unsupported(api) {
-    const error = new Error(api + " is not supported in pi-rust");
+    const error = new Error(api + " is not supported in Dusk CLI");
     error.code = "ERR_PI_UNSUPPORTED";
     return error;
   };

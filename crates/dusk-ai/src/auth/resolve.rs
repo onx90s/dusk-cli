@@ -193,16 +193,27 @@ impl AuthResolver {
 
     /// Request auth for `provider_id`, refreshing an expiring OAuth token under the store lock.
     pub async fn resolve(&self, provider_id: &str, overrides: &AuthOverrides) -> AuthResult<Option<ResolvedAuth>> {
+        self.resolve_slot(provider_id, provider_id, overrides).await
+    }
+
+    async fn resolve_slot(
+        &self,
+        slot: &str,
+        provider_id: &str,
+        overrides: &AuthOverrides,
+    ) -> AuthResult<Option<ResolvedAuth>> {
         let config = self.config(provider_id);
         let api_key_auth = self.has_api_key_auth(provider_id, &config);
         if let Some(key) = overrides.api_key.clone().filter(|_| api_key_auth) {
             let credential = ApiKeyCredential { key: Some(key), env: overrides.env.clone() };
             return self.resolve_api_key(provider_id, &config, Some(&credential), overrides.env.as_ref());
         }
-        let stored = self.store.read(provider_id).await?;
+        let stored = self.store.read(slot).await?;
         match stored {
             Some(Credential::OAuth(credential)) => match self.oauth(provider_id) {
-                Some(oauth) => self.resolve_stored_oauth(provider_id, &config, oauth, credential, overrides).await,
+                Some(oauth) => {
+                    self.resolve_stored_oauth(slot, provider_id, &config, oauth, credential, overrides).await
+                }
                 None => Ok(None),
             },
             Some(Credential::ApiKey(mut credential)) if api_key_auth => {
@@ -210,7 +221,9 @@ impl AuthResolver {
                 self.resolve_api_key(provider_id, &config, Some(&credential), overrides.env.as_ref())
             }
             Some(_) => Ok(None),
-            None if api_key_auth => self.resolve_api_key(provider_id, &config, None, overrides.env.as_ref()),
+            None if api_key_auth && slot == provider_id => {
+                self.resolve_api_key(provider_id, &config, None, overrides.env.as_ref())
+            }
             None => Ok(None),
         }
     }
@@ -235,6 +248,30 @@ impl AuthResolver {
         overrides: &AuthOverrides,
     ) -> AuthResult<Option<ResolvedAuth>> {
         let Some(mut resolved) = self.resolve(account, overrides).await? else { return Ok(None) };
+        self.apply_model_headers(&mut resolved, provider_id, model_id, overrides)?;
+        Ok(Some(resolved))
+    }
+
+    /// Resolve a native login slot using the provider's own OAuth flow and API configuration.
+    pub async fn resolve_login_account(
+        &self,
+        slot: &str,
+        provider_id: &str,
+        model_id: &str,
+    ) -> AuthResult<Option<ResolvedAuth>> {
+        let overrides = AuthOverrides::default();
+        let Some(mut resolved) = self.resolve_slot(slot, provider_id, &overrides).await? else { return Ok(None) };
+        self.apply_model_headers(&mut resolved, provider_id, model_id, &overrides)?;
+        Ok(Some(resolved))
+    }
+
+    fn apply_model_headers(
+        &self,
+        resolved: &mut ResolvedAuth,
+        provider_id: &str,
+        model_id: &str,
+        overrides: &AuthOverrides,
+    ) -> AuthResult<()> {
         let config = self.config(provider_id);
         if let Some(headers) = config.model_headers.get(model_id) {
             let env = merged_env(resolved.env.as_ref(), overrides.env.as_ref());
@@ -242,7 +279,51 @@ impl AuthResolver {
             let headers = resolve_headers_or_err(headers, &description, env.as_ref(), &*self.env);
             resolved.auth.headers.extend(headers.map_err(AuthError::Other)?);
         }
-        Ok(Some(resolved))
+        Ok(())
+    }
+
+    /// Refresh only if the rejected token is still current. Concurrent requests reuse the
+    /// winning refresh and a concurrent logout or login keeps ownership of the credential.
+    pub async fn refresh_rejected_oauth(&self, id: &str, rejected: &str) -> AuthResult<bool> {
+        self.refresh_rejected_login(id, id, rejected).await
+    }
+
+    /// Refresh a rejected token in a native account slot.
+    pub async fn refresh_rejected_login(&self, id: &str, provider: &str, rejected: &str) -> AuthResult<bool> {
+        let Some(oauth) = self.oauth(provider) else { return Ok(false) };
+        let store = self.store.clone();
+        let id = id.to_string();
+        let rejected = rejected.to_string();
+        let caller = CancellationToken::new();
+        let _guard = caller.clone().drop_guard();
+        let result = tokio::spawn(async move {
+            store
+                .update(
+                    &id,
+                    Box::new(move |current| {
+                        Box::pin(async move {
+                            if caller.is_cancelled() {
+                                return Err(AuthError::Cancelled);
+                            }
+                            let Some(Credential::OAuth(current)) = current else { return Ok(None) };
+                            if current.access != rejected {
+                                return Ok(None);
+                            }
+                            let cancel = CancellationToken::new();
+                            let _guard = cancel.clone().drop_guard();
+                            let credential =
+                                tokio::time::timeout(OAUTH_REFRESH_TIMEOUT, oauth.refresh(&current, cancel))
+                                    .await
+                                    .map_err(|_| AuthError::other("OAuth refresh timed out"))??;
+                            Ok(Some(Credential::OAuth(credential)))
+                        })
+                    }),
+                )
+                .await
+        })
+        .await
+        .map_err(|_| AuthError::other("OAuth refresh task failed"))??;
+        Ok(matches!(result, Some(Credential::OAuth(_))))
     }
 
     fn resolve_api_key(
@@ -295,6 +376,7 @@ impl AuthResolver {
 
     async fn resolve_stored_oauth(
         &self,
+        slot: &str,
         provider_id: &str,
         config: &ProviderAuthConfig,
         oauth: Arc<dyn OAuthAuth>,
@@ -304,7 +386,7 @@ impl AuthResolver {
         let minimum = DEFAULT_OAUTH_MIN_VALIDITY_MS.max(overrides.min_oauth_validity_ms.unwrap_or(0));
         let mut credential = stored;
         if credential.expires_within(now_ms(), minimum) {
-            let refreshed = refresh_stored_oauth(&self.store, provider_id, oauth.clone(), minimum).await?;
+            let refreshed = refresh_stored_oauth(&self.store, slot, oauth.clone(), minimum).await?;
             let Some(refreshed) = refreshed else { return Ok(None) };
             credential = refreshed;
             if overrides.min_oauth_validity_ms.is_some() && credential.expires_within(now_ms(), minimum) {
@@ -317,13 +399,13 @@ impl AuthResolver {
         let env: Option<ProviderEnv> =
             credential.extra.get("env").and_then(|env| serde_json::from_value(env.clone()).ok());
         self.apply_config_headers(provider_id, config, &mut auth, env.as_ref())?;
-        Ok(Some(ResolvedAuth { auth, env: None, source: Some("OAuth".into()) }))
+        Ok(Some(ResolvedAuth { auth, env, source: Some("OAuth".into()) }))
     }
 
     /// Whether `provider_id` has usable auth. Does not run `models.json` commands or refresh tokens.
     pub async fn check(&self, provider_id: &str) -> AuthResult<Option<AuthCheck>> {
         let config = self.config(provider_id);
-        let credential = self.store.read(provider_id).await?;
+        let credential = self.store.read_for_check(provider_id).await?;
         let found = |source: &str| Some(AuthCheck { auth_type: AuthType::ApiKey, source: source.to_string() });
         if let Some(Credential::OAuth(_)) = credential {
             return Ok(self

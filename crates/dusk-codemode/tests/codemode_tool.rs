@@ -70,7 +70,7 @@ async fn rejects_blocked_calls_with_the_tool_error_text() {
 async fn resolves_structured_tools_to_text_when_a_result_has_no_structured_content() {
     let host = Arc::new(FakeHost::default().tool(
         CodemodeToolInfo {
-            output_schema: Some(json!({ "type": "object" })),
+            output_schema: Some(std::sync::Arc::new(json!({ "type": "object" }))),
             ..CodemodeToolInfo::new("stats", "", json!({}))
         },
         |_| text_outcome("redacted"),

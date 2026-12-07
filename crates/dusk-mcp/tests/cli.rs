@@ -140,7 +140,7 @@ async fn rejects_unknown_servers_and_servers_without_oauth_for_login_and_logout(
     assert_eq!(run(&["frobnicate"], None, dir.path()).await.code, 1);
     let help = run(&["--help"], None, dir.path()).await;
     assert_eq!(help.code, 0);
-    assert!(help.output.starts_with("Usage:\n  pi mcp add <server> [options] -- <command> [args...]"));
+    assert!(help.output.starts_with("Usage:\n  dusk mcp add <server> [options] -- <command> [args...]"));
     assert!(help.output.contains("  --timeout <seconds>     Time limit for the whole sign-in (default: 300)"));
     assert!(
         help.output.contains("  --lifecycle <when>      eager (default) connects when a session starts; lazy connects")
@@ -181,7 +181,7 @@ async fn reports_unknown_options_as_typed() {
     for option in ["-l", "--local", "--unknown"] {
         let result = run(&["list", option], None, dir.path()).await;
         assert_eq!(result.code, 1);
-        assert_eq!(result.output, format!("Unknown option {option}.\nUse \"pi mcp --help\" for usage."));
+        assert_eq!(result.output, format!("Unknown option {option}.\nUse \"dusk mcp --help\" for usage."));
     }
 }
 
@@ -280,7 +280,7 @@ async fn adds_http_servers_and_keeps_other_content_of_the_file() {
         "Claude Code",
     ];
     let oauth = run(&args, None, dir.path()).await;
-    assert!(oauth.output.contains("If it requires sign-in: pi mcp login sentry"), "{}", oauth.output);
+    assert!(oauth.output.contains("If it requires sign-in: dusk mcp login sentry"), "{}", oauth.output);
     let sentry = &read_config(&dir.path().join("mcp.json"))["mcpServers"]["sentry"];
     assert_eq!(
         *sentry,
@@ -402,5 +402,5 @@ async fn signs_in_and_out_through_the_browser() {
     let listed = run_with(&["list"], None, dir.path(), |options| in_memory(options, &backend)).await;
     assert_eq!(listed.code, 1);
     assert!(listed.output.contains("issues: needs sign-in (codemode, global)\n"), "{}", listed.output);
-    assert!(listed.output.contains("  sign in with: pi mcp login issues"), "{}", listed.output);
+    assert!(listed.output.contains("  sign in with: dusk mcp login issues"), "{}", listed.output);
 }

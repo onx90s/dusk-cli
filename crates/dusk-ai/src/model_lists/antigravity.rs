@@ -32,7 +32,7 @@ pub(crate) async fn personalize_antigravity_catalog(
     let failed = |reason: &str| format!("Antigravity model list failed: {reason}");
     let offered = tokio::select! {
         () = context.cancel.cancelled() => return Err(failed("cancelled")),
-        result = tokio::time::timeout(LIST_TIMEOUT, acp::offered_models()) => match result {
+        result = tokio::time::timeout(LIST_TIMEOUT, acp::offered_models(context.account_home.as_deref())) => match result {
             Err(_) => return Err(failed("timed out")),
             Ok(Err(error)) if error == acp::NOT_INSTALLED => return Ok(Personalized::Models(catalog)),
             Ok(result) => result.map_err(|error| failed(&error))?,

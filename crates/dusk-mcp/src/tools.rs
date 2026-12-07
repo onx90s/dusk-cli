@@ -70,36 +70,39 @@ const SCHEMA_MAP_KEYWORDS: [&str; 6] =
 
 /// `schema` as a subschema at the JSON pointer `pointer` (`#/properties/structuredContent`) of another
 /// schema: its local references (`#`, `#/$defs/Item`) are rewritten to point below `pointer`, so they
-/// resolve to the same subschemas as before.
-fn relocate_schema(schema: &Value, pointer: &str) -> Value {
+/// resolve to the same subschemas as before. Takes ownership: a server's output schema can be far
+/// larger than its input schema, and copying it once per tool is the difference between a few MB and
+/// a resident heap of tens of MB.
+fn relocate_schema(schema: Value, pointer: &str) -> Value {
     match schema {
-        Value::Array(items) => Value::Array(items.iter().map(|item| relocate_schema(item, pointer)).collect()),
+        Value::Array(items) => Value::Array(items.into_iter().map(|item| relocate_schema(item, pointer)).collect()),
         Value::Object(fields) => {
-            let relocated = fields.iter().map(|(key, value)| {
+            let relocated = fields.into_iter().map(|(key, value)| {
                 let value = match value {
                     Value::String(reference) if key == "$ref" && (reference == "#" || reference.starts_with("#/")) => {
                         Value::String(format!("{pointer}{}", &reference[1..]))
                     }
-                    _ if SCHEMA_DATA_KEYWORDS.contains(&key.as_str()) => value.clone(),
+                    // Data, not schemas: a `$ref` key in them refers to nothing.
+                    unchanged if SCHEMA_DATA_KEYWORDS.contains(&key.as_str()) => unchanged,
                     Value::Object(named) if SCHEMA_MAP_KEYWORDS.contains(&key.as_str()) => Value::Object(
                         named
-                            .iter()
-                            .map(|(name, subschema)| (name.clone(), relocate_schema(subschema, pointer)))
+                            .into_iter()
+                            .map(|(name, subschema)| (name, relocate_schema(subschema, pointer)))
                             .collect(),
                     ),
-                    _ => relocate_schema(value, pointer),
+                    other => relocate_schema(other, pointer),
                 };
-                (key.clone(), value)
+                (key, value)
             });
             Value::Object(relocated.collect())
         }
-        other => other.clone(),
+        other => other,
     }
 }
 
 /// Output schema of every MCP tool: the `CallToolResult` scripts receive (without `_meta`, which
 /// [`convert_mcp_result`] drops), with the tool's own output schema as `structuredContent`.
-pub fn create_mcp_result_schema(structured_content_schema: Option<&Value>) -> Value {
+pub fn create_mcp_result_schema(structured_content_schema: Option<Value>) -> Value {
     // Servers may send structured content without declaring a schema for it, and it may be any JSON value.
     let structured = structured_content_schema
         .map_or_else(|| json!({}), |schema| relocate_schema(schema, "#/properties/structuredContent"));
@@ -117,9 +120,9 @@ pub fn create_mcp_result_schema(structured_content_schema: Option<&Value>) -> Va
 }
 
 /// Input schemas must be objects. Servers may omit `type`, and some providers reject object schemas
-/// without `properties`.
-fn to_parameters(schema: &Value) -> Value {
-    let mut schema = schema.as_object().cloned().unwrap_or_default();
+/// without `properties`. Takes ownership for the same reason as [`create_mcp_result_schema`].
+fn to_parameters(schema: Value) -> Value {
+    let Value::Object(mut schema) = schema else { return json!({ "type": "object", "properties": {} }) };
     if schema.get("type").is_none_or(Value::is_null) {
         schema.insert("type".into(), json!("object"));
     }
@@ -130,8 +133,8 @@ fn to_parameters(schema: &Value) -> Value {
 }
 
 /// The boolean hints of a tool's annotations, or `None` without any.
-fn to_tool_annotations(tool: &Tool) -> Option<ToolAnnotations> {
-    let hint = |name: &str| tool.annotations.as_ref()?.get(name)?.as_bool();
+fn to_tool_annotations(annotations: &Option<Value>) -> Option<ToolAnnotations> {
+    let hint = |name: &str| annotations.as_ref()?.get(name)?.as_bool();
     let annotations = ToolAnnotations {
         read_only_hint: hint("readOnlyHint"),
         destructive_hint: hint("destructiveHint"),
@@ -160,8 +163,10 @@ pub struct McpTool {
     name: String,
     label: String,
     description: String,
-    parameters: Value,
-    output_schema: Value,
+    /// Parsed once and shared: a tool with a large output schema is read by the arg validator,
+    /// the codemode declarations, and the prompt, and copying it per reader multiplies it.
+    parameters: Arc<Value>,
+    output_schema: Arc<Value>,
     exposure: ToolExposure,
     namespace: ToolNamespace,
     annotations: Option<ToolAnnotations>,
@@ -181,16 +186,17 @@ impl McpTool {
             .or_else(|| tool.display_title())
             .map(str::to_string)
             .unwrap_or_else(|| format!("MCP tool {} from server {server}", tool.name));
+        let Tool { name: tool_name, input_schema, output_schema, annotations, .. } = tool;
         Self {
             name,
-            label: format!("{server}/{}", tool.name),
+            label: format!("{server}/{tool_name}"),
             description,
-            parameters: to_parameters(&tool.input_schema),
-            output_schema: create_mcp_result_schema(tool.output_schema.as_ref()),
+            parameters: Arc::new(to_parameters(input_schema)),
+            output_schema: Arc::new(create_mcp_result_schema(output_schema)),
             exposure: to_tool_exposure(exposure),
             namespace,
-            annotations: to_tool_annotations(&tool),
-            tool: tool.name,
+            annotations: to_tool_annotations(&annotations),
+            tool: tool_name,
             server,
             timeout,
             caller,
@@ -221,8 +227,8 @@ impl McpTool {
         self.annotations.as_ref()
     }
 
-    pub fn output_schema(&self) -> &Value {
-        &self.output_schema
+    pub fn output_schema(&self) -> Arc<Value> {
+        Arc::clone(&self.output_schema)
     }
 
     pub fn server(&self) -> &str {
@@ -298,11 +304,19 @@ impl AgentTool for McpTool {
     }
 
     fn parameters(&self) -> Value {
-        self.parameters.clone()
+        (*self.parameters).clone()
+    }
+
+    fn parameters_shared(&self) -> Option<Arc<Value>> {
+        Some(Arc::clone(&self.parameters))
     }
 
     fn output_schema(&self) -> Option<Value> {
-        Some(self.output_schema.clone())
+        Some((*self.output_schema).clone())
+    }
+
+    fn output_schema_shared(&self) -> Option<Arc<Value>> {
+        Some(Arc::clone(&self.output_schema))
     }
 
     fn exposure(&self) -> ToolExposure {

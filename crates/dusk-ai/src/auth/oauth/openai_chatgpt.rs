@@ -20,7 +20,7 @@ use crate::auth::{
 
 // Every login registers a new client with this id; OpenAI returns the issued id in the callback.
 const DYNAMIC_CLIENT_ID: &str = "dynamic_agent_client";
-const AGENT_NAME_HINT: &str = "Pi";
+const AGENT_NAME_HINT: &str = "Dusk";
 const AUTHORIZE_URL: &str = "https://auth.openai.com/api/accounts/authorize";
 const TOKEN_URL: &str = "https://auth.openai.com/api/accounts/oauth/token";
 const RESOURCE: &str = "https://api.openai.com/v1";
@@ -200,7 +200,7 @@ impl OpenAIChatGPTOAuth {
         let server = LoopbackServer::bind(&self.hooks.callback_host(), self.callback_port, handler).await.map_err(|error| {
             if error.kind() == std::io::ErrorKind::AddrInUse {
                 AuthError::other(format!(
-                    "Port {} is in use, probably by an unfinished login in another pi session or by the Codex CLI. Cancel that login and try again.",
+                    "Port {} is in use, probably by an unfinished login in another Dusk session or by the Codex CLI. Cancel that login and try again.",
                     self.callback_port
                 ))
             } else {
@@ -314,6 +314,6 @@ impl OAuthAuth for OpenAIChatGPTOAuth {
     }
 
     fn to_auth(&self, credential: &OAuthCredential) -> ModelAuth {
-        ModelAuth { api_key: Some(credential.access.clone()), ..ModelAuth::default() }
+        ModelAuth { api_key: Some(credential.access.clone()), base_url: Some(RESOURCE.into()), ..ModelAuth::default() }
     }
 }

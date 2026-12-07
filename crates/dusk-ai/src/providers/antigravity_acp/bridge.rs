@@ -173,16 +173,16 @@ async fn call(socket: &mut TcpStream, state: &State, params: &Value) -> Value {
         let tools = state.1.read().unwrap_or_else(|poisoned| poisoned.into_inner());
         tools.iter().find(|tool| exposed_name(&tool.name) == requested).map(|tool| tool.name.clone())
     };
-    let Some(tool) = tool else { return error_result(&format!("Unknown pi tool: {requested}")) };
+    let Some(tool) = tool else { return error_result(&format!("Unknown Dusk tool: {requested}")) };
     let arguments = params["arguments"].as_object().cloned().unwrap_or_default();
     let (reply, result) = oneshot::channel();
     if state.2.send(ParkedCall { id: random_uuid(), tool, arguments, reply }).is_err() {
-        return error_result("pi is not running this Antigravity session");
+        return error_result("Dusk is not running this Antigravity session");
     }
     let mut result = std::pin::pin!(result);
     loop {
         tokio::select! {
-            outcome = &mut result => return outcome.unwrap_or_else(|_| error_result("pi ended the turn without a tool result")),
+            outcome = &mut result => return outcome.unwrap_or_else(|_| error_result("Dusk ended the turn without a tool result")),
             () = tokio::time::sleep(KEEPALIVE) => {
                 if socket.write_all(b": keepalive\n\n").await.is_err() {
                     return error_result("connection closed");

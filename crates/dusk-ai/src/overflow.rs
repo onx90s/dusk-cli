@@ -74,7 +74,12 @@ pub fn is_context_overflow(message: &AssistantMessage, context_window: Option<u6
         }
     }
     let Some(window) = context_window.filter(|window| *window > 0) else { return false };
-    let input = message.usage.input + message.usage.cache_read;
+    // Multi-step agentic/ACP providers report cumulative billed `input + cache_read` across
+    // internal turns while setting `total_tokens` to the actual current context occupancy.
+    // Single-request providers leave `total_tokens == 0` or set it >= `input + cache_read`.
+    let billed_input = message.usage.input.saturating_add(message.usage.cache_read);
+    let input =
+        if message.usage.total_tokens > 0 { billed_input.min(message.usage.total_tokens) } else { billed_input };
     match message.stop_reason {
         StopReason::Stop => input > window,
         StopReason::Length => message.usage.output == 0 && input as f64 >= window as f64 * 0.99,
@@ -183,5 +188,36 @@ mod tests {
             message.stop_reason = stop_reason;
             assert!(!is_context_overflow(&message, None));
         }
+    }
+
+    #[test]
+    fn uses_total_tokens_cap_for_multistep_cumulative_usage() {
+        let mut message = AssistantMessage::empty(&FauxProvider::model());
+        message.stop_reason = StopReason::Stop;
+        // Multi-step ACP turn: cumulative billed input + cache_read exceeds 1M window,
+        // while reported current context occupancy (`total_tokens`) is only 385k.
+        message.usage.input = 350_000;
+        message.usage.cache_read = 6_000_000;
+        message.usage.output = 12_000;
+        message.usage.total_tokens = 385_000;
+        assert!(!is_context_overflow(&message, Some(1_048_576)));
+
+        // If real context occupancy exceeds the window, silent overflow is still detected.
+        message.usage.total_tokens = 1_060_000;
+        assert!(is_context_overflow(&message, Some(1_048_576)));
+
+        // Single-request provider: output pushing total_tokens over window must not trigger input overflow.
+        let mut single = AssistantMessage::empty(&FauxProvider::model());
+        single.stop_reason = StopReason::Stop;
+        single.usage.input = 195_000;
+        single.usage.output = 10_000;
+        single.usage.total_tokens = 205_000;
+        assert!(!is_context_overflow(&single, Some(200_000)));
+
+        // Single-request provider whose input + cache_read actually exceeds the window still overflows.
+        single.usage.input = 150_000;
+        single.usage.cache_read = 60_000;
+        single.usage.total_tokens = 220_000;
+        assert!(is_context_overflow(&single, Some(200_000)));
     }
 }

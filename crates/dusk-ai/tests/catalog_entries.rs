@@ -225,3 +225,19 @@ fn opencode_models_use_protocol_specific_endpoints() {
         assert_eq!(model.base_url, "https://opencode.ai/inference/go/anthropic", "{id}");
     }
 }
+
+#[test]
+fn opencode_go_hungerg_free_is_free_reasoning_with_a_million_token_context() {
+    let model = find("opencode-go", "hungerg-free", "chat");
+    assert_eq!(model.api, "openai-completions");
+    assert_eq!(model.base_url, "https://opencode.ai/inference/go/openai/v1");
+    assert!(model.reasoning);
+    assert_eq!(model.input, ["text", "image"]);
+    assert_eq!((model.context_window, model.max_tokens), (1_000_000, 65_536));
+    let cost = &model.cost;
+    assert_eq!((cost.input, cost.output, cost.cache_read, cost.cache_write), (0.0, 0.0, 0.0, 0.0));
+    assert_eq!(
+        model.compat,
+        Some(json!({"supportsStore": false, "supportsStrictMode": true, "maxTokensField": "max_tokens"}))
+    );
+}

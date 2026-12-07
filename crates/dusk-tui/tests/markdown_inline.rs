@@ -161,12 +161,30 @@ fn switches_from_raw_to_rendered_math_when_a_streamed_delimiter_closes() {
 fn rendered_tagged(text: &str) -> Vec<String> {
     let theme = MarkdownTheme {
         bold: Rc::new(|text: &str| format!("<b>{text}</b>")),
+        attention: None,
         italic: Rc::new(|text: &str| format!("<i>{text}</i>")),
         code: Rc::new(|text: &str| format!("<code>{text}</code>")),
         ..default_theme()
     };
     let mut md = Markdown::new(text, 0, 0, theme, None, MarkdownOptions::default());
     md.render(80).iter().map(|line| line.trim_end().to_string()).collect()
+}
+
+#[test]
+fn inline_code_uses_the_theme_and_attention_words_are_tagged() {
+    let _caps = Capabilities::plain();
+    let theme = MarkdownTheme {
+        bold: Rc::new(|text: &str| format!("<b>{text}</b>")),
+        code: Rc::new(|text: &str| format!("<code>{text}</code>")),
+        attention: Some(Rc::new(|text: &str| format!("<a>{text}</a>"))),
+        ..default_theme()
+    };
+    let mut md =
+        Markdown::new("use `swarm_spawn` e atenção ao RunState", 0, 0, theme, None, MarkdownOptions::default());
+    let line = md.render(80).join("");
+    assert!(line.contains("<code>swarm_spawn</code>"), "{line}");
+    assert!(line.contains("<a>atenção</a>"), "{line}");
+    assert!(line.contains("<a>RunState</a>"), "{line}");
 }
 
 #[test]

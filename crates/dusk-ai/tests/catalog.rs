@@ -35,7 +35,7 @@ const COUNTS: [(&str, usize, usize, usize); 42] = [
     ("nvidia", 21, 0, 0),
     ("openai-codex", 10, 0, 0),
     ("openai", 47, 0, 1),
-    ("opencode-go", 30, 0, 0),
+    ("opencode-go", 31, 0, 0),
     ("opencode", 82, 0, 2),
     ("openrouter", 402, 66, 33),
     ("qwen-token-plan-cn", 21, 0, 0),
@@ -118,8 +118,8 @@ fn totals_per_type_match_upstream() {
     for model in upstream_models() {
         totals[type_index(model.model_type.as_deref().expect("every bundled model declares its type"))] += 1;
     }
-    assert_eq!(totals, [1634, 66, 57]);
-    assert_eq!(upstream_models().len(), 1757);
+    assert_eq!(totals, [1635, 66, 57]);
+    assert_eq!(upstream_models().len(), 1758);
     assert_eq!(bundled_counts().len(), 42);
 }
 

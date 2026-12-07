@@ -1,6 +1,8 @@
 //! Ported from upstream `packages/codemode/test/declarations.test.ts`.
 
 use pi_codemode::{ToolDeclaration, render_declarations, render_tool_sample, render_tool_signature, schema_to_type};
+use std::sync::Arc;
+
 use serde_json::{Value, json};
 
 fn ty(schema: Value) -> String {
@@ -8,7 +10,12 @@ fn ty(schema: Value) -> String {
 }
 
 fn declaration(name: &str, input: Option<Value>, output: Option<Value>) -> ToolDeclaration {
-    ToolDeclaration { name: name.into(), input_schema: input, output_schema: output, ..ToolDeclaration::default() }
+    ToolDeclaration {
+        name: name.into(),
+        input_schema: input.map(Arc::new),
+        output_schema: output.map(Arc::new),
+        ..ToolDeclaration::default()
+    }
 }
 
 #[test]

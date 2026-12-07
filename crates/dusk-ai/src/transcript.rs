@@ -268,13 +268,14 @@ pub fn resolve_transcript_tools(messages: &[Message], support: TranscriptToolSup
 
 /// Added and removed tools between two complete tool states.
 pub fn tool_state_changes(previous: &[Tool], current: &[Tool]) -> (Vec<Tool>, Vec<ToolReference>) {
-    let by_name =
-        |tools: &[Tool]| tools.iter().map(|tool| (tool.name.clone(), tool.clone())).collect::<BTreeMap<_, _>>();
+    fn by_name(tools: &[Tool]) -> BTreeMap<&str, &Tool> {
+        tools.iter().map(|tool| (tool.name.as_str(), tool)).collect()
+    }
     let (before, after) = (by_name(previous), by_name(current));
-    let added = current.iter().filter(|tool| before.get(&tool.name) != Some(*tool)).cloned().collect();
+    let added = current.iter().filter(|tool| before.get(tool.name.as_str()).copied() != Some(*tool)).cloned().collect();
     let removed = previous
         .iter()
-        .filter(|tool| after.get(&tool.name) != Some(*tool))
+        .filter(|tool| after.get(tool.name.as_str()).copied() != Some(*tool))
         .map(|tool| ToolReference { name: tool.name.clone() })
         .collect();
     (added, removed)

@@ -134,7 +134,7 @@ pub struct JsRuntimeOptions {
 
 impl JsRuntimeOptions {
     pub fn new(cwd: impl Into<PathBuf>) -> Self {
-        let exe = std::env::current_exe().map(|path| path.display().to_string()).unwrap_or_else(|_| "pi".into());
+        let exe = std::env::current_exe().map(|path| path.display().to_string()).unwrap_or_else(|_| "dusk".into());
         Self {
             backend: JsBackend::QuickJs,
             name: "pi-js".into(),

@@ -59,6 +59,9 @@ pub struct Loader {
 }
 
 impl Loader {
+    /// Initial default frame, also used by static previews without an animation timer.
+    pub const FIRST_FRAME: &'static str = DEFAULT_FRAMES[0];
+
     pub fn new(
         ui: Option<&Tui>,
         spinner_color_fn: StyleFn,

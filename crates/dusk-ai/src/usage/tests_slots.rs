@@ -21,7 +21,7 @@ fn service(base_url: &str, credentials: Vec<(&str, Credential)>) -> UsageService
     let store = Arc::new(InMemoryCredentialStore::new(credentials));
     // As the host registers them: `anthropic-2` logs in with the flow of `anthropic`.
     let flow = |id: &str| crate::auth::oauth::builtin_oauth(id.strip_suffix("-2").unwrap_or(id));
-    let resolver = AuthResolver::new(store, Arc::new(flow));
+    let resolver = AuthResolver::new(store, Arc::new(flow)).with_env(Arc::new(|_: &str| None));
     let url = || base_url.to_string();
     let endpoints = UsageEndpoints { anthropic: url(), chatgpt: url(), cursor: url(), grok: url() };
     UsageService::with_endpoints(Arc::new(resolver), endpoints)

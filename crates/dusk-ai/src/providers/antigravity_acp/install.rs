@@ -140,7 +140,7 @@ async fn download(
     file.flush().await.map_err(|error| error.to_string())?;
     if written != release.bytes || hex(hash.finish().as_ref()) != release.sha256 {
         return Err(
-            "The downloaded Antigravity ACP server does not match the pinned SHA-256; pi did not install it".into()
+            "The downloaded Antigravity ACP server does not match the pinned SHA-256; Dusk did not install it".into()
         );
     }
     Ok(())
@@ -171,7 +171,7 @@ fn check(directory: &Path, release: &Release) -> Result<(), String> {
         .iter()
         .all(|(name, bytes)| std::fs::metadata(directory.join(name)).is_ok_and(|metadata| metadata.len() == *bytes));
     if names != expected || !sizes_match {
-        return Err("The Antigravity ACP archive holds unexpected files; pi did not install it".into());
+        return Err("The Antigravity ACP archive holds unexpected files; Dusk did not install it".into());
     }
     #[cfg(unix)]
     for (name, _) in [release.binary, release.harness] {
