@@ -23,6 +23,11 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const VECTOR_SEMANTIC_FLOOR: f32 = 0.28;
 const VECTOR_BOOST_FLOOR: f32 = 0.14;
 const RRF_K: f32 = 30.0;
+const MAX_VECTOR_HITS: usize = 20;
+/// Bounded recent vector scan per scope; curated `note-%` entries are always scanned in full.
+const MAX_RECENT_VECTOR_SCAN: i64 = 400;
+/// Automatic turn-capture retention per workspace; curated `note-%` entries are never evicted.
+const MAX_AUTO_NOTES_PER_WORKSPACE: usize = 500;
 
 impl Store {
     pub(super) fn open(root: &Path) -> Result<Self> {
@@ -201,6 +206,18 @@ impl Store {
 
     pub(super) fn prune(&mut self) -> Result<PruneStats> {
         let db_bytes_before = db_disk_bytes(&self.root);
+        let workspaces: Vec<String> = {
+            let mut stmt = self.db.prepare("SELECT DISTINCT workspace FROM notes")?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row?);
+            }
+            out
+        };
+        for workspace in workspaces {
+            let _ = self.enforce_workspace_retention(&workspace, MAX_AUTO_NOTES_PER_WORKSPACE);
+        }
         let removed_empty_dirs =
             prune_empty_dirs(&self.root.join("notes")) + prune_empty_dirs(&self.root.join("source"));
         self.db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM; PRAGMA optimize;")?;
@@ -242,7 +259,51 @@ impl Store {
         }
         write_markdown(&self.root, note, date, &files, false)?;
         tx.commit()?;
+        if !note.entry.starts_with("note-") {
+            let _ = self.enforce_workspace_retention(&note.workspace, MAX_AUTO_NOTES_PER_WORKSPACE);
+        }
         Ok(())
+    }
+
+    /// Cap automatic run notes per workspace while keeping 100% of curated `note-%` entries.
+    pub(super) fn enforce_workspace_retention(&mut self, workspace: &str, max_auto_notes: usize) -> Result<usize> {
+        let auto_count: i64 = self
+            .db
+            .prepare_cached("SELECT COUNT(*) FROM notes WHERE workspace=?1 AND entry NOT LIKE 'note-%'")?
+            .query_row(params![workspace], |row| row.get(0))?;
+        if auto_count as usize <= max_auto_notes {
+            return Ok(0);
+        }
+        let excess = auto_count - max_auto_notes as i64;
+        let tx = self.db.transaction()?;
+        let evicted: Vec<(i64, String, String, String)> = {
+            let mut stmt = tx.prepare_cached(
+                "SELECT id, session, entry, timestamp FROM notes
+                 WHERE workspace=?1 AND entry NOT LIKE 'note-%'
+                 ORDER BY timestamp ASC, id ASC LIMIT ?2",
+            )?;
+            let rows = stmt.query_map(params![workspace, excess], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })?;
+            let mut out = Vec::with_capacity(excess as usize);
+            for row in rows {
+                out.push(row?);
+            }
+            out
+        };
+        for (id, _, _, _) in &evicted {
+            tx.execute("DELETE FROM search WHERE rowid=?1", params![id])?;
+            tx.execute("DELETE FROM vectors WHERE note=?1", params![id])?;
+            tx.execute("DELETE FROM links WHERE note=?1", params![id])?;
+            tx.execute("DELETE FROM notes WHERE id=?1", params![id])?;
+        }
+        tx.commit()?;
+        for (_, row_session, row_entry, timestamp) in &evicted {
+            if let Some(date) = timestamp.get(..10) {
+                remove_markdown_for_entry(&self.root, workspace, date, row_session, row_entry);
+            }
+        }
+        Ok(evicted.len())
     }
 
     pub(super) fn update(&mut self, update: &NoteUpdate) -> Result<bool> {
@@ -560,43 +621,80 @@ impl Store {
                 run_fts(&broad_query, 20, false)?;
             }
 
-            // 2. Semantic vector cosine retrieval across workspace + global scope.
+            // 2. Zero-allocation bounded semantic vector cosine retrieval across workspace + global:
+            //    scans ALL curated `note-%` entries plus the newest recent notes per scope, keeping
+            //    only the top-K hits in memory without per-row Vec/String allocations.
             if has_q_vec {
-                let mut vec_hits: Vec<(i64, String, f32)> = Vec::new();
-                let mut stmt = if include_current {
-                    self.db.prepare_cached(
+                let mut vec_hits: Vec<(i64, bool, f32)> = Vec::with_capacity(MAX_VECTOR_HITS + 1);
+                let mut push_hit = |id: i64, is_ws: bool, sim: f32| {
+                    if sim < VECTOR_BOOST_FLOOR {
+                        return;
+                    }
+                    if vec_hits.len() == MAX_VECTOR_HITS {
+                        let worst = vec_hits[MAX_VECTOR_HITS - 1];
+                        if sim < worst.2 || (sim == worst.2 && id <= worst.0) {
+                            return;
+                        }
+                    }
+                    let pos = vec_hits
+                        .binary_search_by(|item| {
+                            item.2.total_cmp(&sim).reverse().then_with(|| item.0.cmp(&id).reverse())
+                        })
+                        .unwrap_or_else(|idx| idx);
+                    if pos < MAX_VECTOR_HITS {
+                        vec_hits.insert(pos, (id, is_ws, sim));
+                        if vec_hits.len() > MAX_VECTOR_HITS {
+                            vec_hits.pop();
+                        }
+                    }
+                };
+                if include_current {
+                    let mut stmt = self.db.prepare_cached(
                         "SELECT v.note, v.workspace, v.vec
                          FROM vectors v
-                         WHERE v.workspace=?1 OR v.workspace=?2",
-                    )?
+                         WHERE v.note IN (
+                             SELECT id FROM notes WHERE workspace=?1 AND entry LIKE 'note-%'
+                             UNION
+                             SELECT id FROM (SELECT id FROM notes WHERE workspace=?1 ORDER BY timestamp DESC, id DESC LIMIT ?3)
+                             UNION
+                             SELECT id FROM notes WHERE workspace=?2 AND entry LIKE 'note-%'
+                             UNION
+                             SELECT id FROM (SELECT id FROM notes WHERE workspace=?2 ORDER BY timestamp DESC, id DESC LIMIT ?3)
+                         )",
+                    )?;
+                    let mut rows = stmt.query(params![workspace, &global, MAX_RECENT_VECTOR_SCAN])?;
+                    while let Some(row) = rows.next()? {
+                        let id = row.get::<_, i64>(0)?;
+                        let is_ws = row.get_ref(1)?.as_str()? == workspace;
+                        let blob = row.get_ref(2)?.as_bytes()?;
+                        push_hit(id, is_ws, hybrid::decode_dot(blob, &q_vec));
+                    }
                 } else {
-                    self.db.prepare_cached(
+                    let mut stmt = self.db.prepare_cached(
                         "SELECT v.note, v.workspace, v.vec
                          FROM vectors v
                          JOIN notes n ON n.id=v.note
-                         WHERE (v.workspace=?1 OR v.workspace=?2) AND n.session<>?3",
-                    )?
-                };
-                let map_vec = |row: &rusqlite::Row<'_>| {
-                    Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, Vec<u8>>(2)?))
-                };
-                let rows = if include_current {
-                    stmt.query_map(params![workspace, &global], map_vec)?
-                } else {
-                    stmt.query_map(params![workspace, &global, session], map_vec)?
-                };
-                for row in rows {
-                    let (id, ws, blob) = row?;
-                    let sim = hybrid::decode_dot(&blob, &q_vec);
-                    if sim >= VECTOR_BOOST_FLOOR {
-                        vec_hits.push((id, ws, sim));
+                         WHERE n.session<>?4 AND v.note IN (
+                             SELECT id FROM notes WHERE workspace=?1 AND entry LIKE 'note-%'
+                             UNION
+                             SELECT id FROM (SELECT id FROM notes WHERE workspace=?1 ORDER BY timestamp DESC, id DESC LIMIT ?3)
+                             UNION
+                             SELECT id FROM notes WHERE workspace=?2 AND entry LIKE 'note-%'
+                             UNION
+                             SELECT id FROM (SELECT id FROM notes WHERE workspace=?2 ORDER BY timestamp DESC, id DESC LIMIT ?3)
+                         )",
+                    )?;
+                    let mut rows = stmt.query(params![workspace, &global, MAX_RECENT_VECTOR_SCAN, session])?;
+                    while let Some(row) = rows.next()? {
+                        let id = row.get::<_, i64>(0)?;
+                        let is_ws = row.get_ref(1)?.as_str()? == workspace;
+                        let blob = row.get_ref(2)?.as_bytes()?;
+                        push_hit(id, is_ws, hybrid::decode_dot(blob, &q_vec));
                     }
                 }
-                vec_hits.sort_by(|a, b| b.2.total_cmp(&a.2).then_with(|| b.0.cmp(&a.0)));
-                vec_hits.truncate(20);
-                for (rank, (id, ws, sim)) in vec_hits.into_iter().enumerate() {
+                for (rank, (id, is_ws, sim)) in vec_hits.into_iter().enumerate() {
                     let entry = candidates.entry(id).or_insert_with(|| Candidate {
-                        workspace: ws,
+                        workspace: if is_ws { workspace.to_owned() } else { global.clone() },
                         fts_exact_rank: None,
                         fts_broad_rank: None,
                         vec_rank: None,
@@ -604,6 +702,18 @@ impl Store {
                     });
                     entry.vec_rank = Some(rank);
                     entry.vec_sim = sim;
+                }
+                // Score any older FTS5 lexical matches by primary key so they still receive semantic boost.
+                let mut by_id = self.db.prepare_cached("SELECT vec FROM vectors WHERE note=?1")?;
+                for (&id, cand) in candidates.iter_mut() {
+                    if cand.vec_rank.is_none()
+                        && let Some(sim) = by_id
+                            .query_row(params![id], |row| Ok(hybrid::decode_dot(row.get_ref(0)?.as_bytes()?, &q_vec)))
+                            .optional()?
+                        && sim >= VECTOR_BOOST_FLOOR
+                    {
+                        cand.vec_sim = sim;
+                    }
                 }
             }
 

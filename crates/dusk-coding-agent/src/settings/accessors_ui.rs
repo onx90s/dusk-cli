@@ -72,6 +72,17 @@ impl SettingsManager {
         self.set_global_value("nativeMemory", Some(json!(enabled)));
     }
 
+    /// Configured `codemodeMaxWorkers` limit clamped to `1..=16`, or `None` to use the default.
+    pub fn codemode_max_workers(&self) -> Option<usize> {
+        self.state().global_typed.codemode_max_workers.map(|limit| limit.clamp(1, 16))
+    }
+
+    pub fn set_codemode_max_workers(&self, limit: Option<usize>) {
+        let clamped = limit.map(|value| value.clamp(1, 16));
+        self.set_global_value("codemodeMaxWorkers", clamped.map(|value| json!(value)));
+        crate::agent_session::auth::configure_codemode_from_settings(self);
+    }
+
     pub fn antigravity_credits(&self) -> bool {
         self.state().global_typed.antigravity_credits.unwrap_or(false)
     }

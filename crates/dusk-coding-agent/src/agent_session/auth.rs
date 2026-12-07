@@ -357,14 +357,28 @@ pub fn auth_stream_fn(
     })
 }
 
-/// Apply the global `httpProxy` and `httpIdleTimeoutMs` settings to every HTTP client, and
-/// export the proxy to child processes.
+/// Apply the global `httpProxy`, `httpIdleTimeoutMs`, and `codemodeMaxWorkers` settings.
 pub fn configure_http_from_settings(settings: &SettingsManager) {
     apply_http_proxy_env(settings.http_proxy().as_deref());
     configure_http(HttpSettings {
         http_proxy: settings.http_proxy(),
         idle_timeout_ms: settings.http_idle_timeout_ms().ok(),
     });
+    configure_codemode_from_settings(settings);
+}
+
+/// Apply `codemodeMaxWorkers` (or a concurrency-aware default in `onx-native` when unset and no
+/// `PI_CODEMODE_MAX_WORKERS` env override is present). Workers spawn lazily on demand and exit
+/// when done, so a higher cap uses zero idle RAM while avoiding queue stalls under `/swarm`.
+pub fn configure_codemode_from_settings(settings: &SettingsManager) {
+    if let Some(limit) = settings.codemode_max_workers() {
+        pi_codemode::set_codemode_worker_limit(limit);
+    } else if std::env::var_os("PI_CODEMODE_MAX_WORKERS").is_none() && crate::build_profile::IS_ONX_NATIVE {
+        let default_limit = std::thread::available_parallelism().map_or(4, usize::from).clamp(2, 4);
+        pi_codemode::set_codemode_worker_limit(default_limit);
+    } else {
+        pi_codemode::set_codemode_worker_limit(0);
+    }
 }
 
 /// Upstream `applyHttpProxySettings`: `HTTP_PROXY` and `HTTPS_PROXY` for child processes,

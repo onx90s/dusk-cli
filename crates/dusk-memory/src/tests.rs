@@ -338,3 +338,42 @@ fn reset_wipes_all_workspaces_global_notes_markdown_and_sources() {
     assert!(store.recall(&ws1.workspace, "sess-3", "Repo one").unwrap().is_empty());
     assert!(store.recall(&ws2.workspace, "sess-3", "Global fact").unwrap().is_empty());
 }
+
+#[test]
+fn retention_evicts_oldest_auto_notes_while_preserving_all_curated_notes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    let scope = "/tmp/retention-ws";
+    let ws = workspace_key(scope.as_ref());
+
+    let mut curated =
+        note(scope, "curated", "2026-01-01", "Architecture decision: use mimalloc", &["architecture", "mimalloc"]);
+    curated.entry = "note-arch-1".into();
+    store.record(&curated).unwrap();
+
+    for i in 0..5 {
+        let mut auto = note(
+            scope,
+            &format!("sess-{i}"),
+            &format!("2026-01-0{}", i + 2),
+            &format!("Auto turn {i} worked on routine task"),
+            &[],
+        );
+        auto.entry = format!("entry-{i}");
+        store.record(&auto).unwrap();
+    }
+
+    let evicted = store.enforce_workspace_retention(&ws, 2).unwrap();
+    assert_eq!(evicted, 3);
+
+    let stats = store.stats(&ws).unwrap();
+    // 1 curated + 2 newest auto notes remain.
+    assert_eq!(stats.workspace_notes, 3);
+
+    let recalled_curated = store.recall(&ws, "sess-next", "mimalloc architecture").unwrap();
+    assert!(recalled_curated.contains("note-arch-1"));
+
+    let recalled_newest = store.recall(&ws, "sess-next", "Auto turn 4").unwrap();
+    assert!(recalled_newest.contains("entry-4"));
+    assert!(!recalled_newest.contains("entry-0"));
+}

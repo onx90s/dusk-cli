@@ -421,6 +421,9 @@ pub struct Settings {
     /// Reasoning effort for native `/swarm` members. Global only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub swarm_thinking_level: Option<ThinkingLevel>,
+    /// Maximum concurrent `codemode` QuickJS workers (clamped to `1..=16`). Global only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codemode_max_workers: Option<usize>,
     /// Keyed by `provider/modelId`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_thinking_levels: Option<BTreeMap<String, ThinkingLevel>>,
@@ -569,6 +572,7 @@ pub const PI_SETTINGS_KEYS: &[&str] = &[
     "subagentThinkingLevel",
     "swarmModel",
     "swarmThinkingLevel",
+    "codemodeMaxWorkers",
     "modelThinkingLevels",
     "transport",
     "sessionShareDestination",
