@@ -70,6 +70,7 @@ pub struct SessionManager {
 
 /// A [`SessionManager`] whose entries appended since [`SessionManager::trial`] are not written
 /// and go away on drop, with the leaf they replaced.
+#[cfg_attr(not(feature = "extensions-js"), allow(dead_code))]
 pub(crate) struct TrialEntries<'a> {
     manager: &'a mut SessionManager,
     len: usize,
@@ -401,6 +402,7 @@ impl SessionManager {
 
     /// This session with entries appended through the result kept in memory, and removed when
     /// it drops (pi-rust: boundary previews without a copy of the session).
+    #[cfg_attr(not(feature = "extensions-js"), allow(dead_code))]
     pub(crate) fn trial(&mut self) -> TrialEntries<'_> {
         let (len, leaf, persist) = (self.entries.len(), self.leaf.clone(), self.persist);
         self.persist = false;

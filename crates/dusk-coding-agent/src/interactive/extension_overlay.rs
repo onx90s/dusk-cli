@@ -34,7 +34,7 @@ fn custom_overlay_options(options: Option<&Value>, js: &JsComponent) -> OverlayO
     if options.is_some() {
         return overlay_options(options);
     }
-    let width = js.js().blocking_get("width").ok().and_then(|value| value.as_json().and_then(Value::as_f64));
+    let width = js.blocking_get_json("width").and_then(|value| value.as_f64());
     match width {
         Some(width) if width > 0.0 => overlay_options(Some(&json!({"width": width}))),
         _ => OverlayOptions::default(),

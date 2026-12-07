@@ -137,6 +137,17 @@ impl JsComponent {
         self.component.blocking_call_method(method, args).ok().map(HostValue::into_json)
     }
 
+    /// Call `method` with JSON arguments and return its JSON result, if any.
+    pub fn blocking_call_json(&self, method: &str, args: Vec<Value>) -> Option<Value> {
+        let args: Vec<HostValue> = args.into_iter().map(HostValue::from).collect();
+        self.call(method, args)
+    }
+
+    /// Read a property on the JS component as JSON.
+    pub fn blocking_get_json(&self, property: &str) -> Option<Value> {
+        self.component.blocking_get(property).ok().map(HostValue::into_json)
+    }
+
     /// Call `dispose()` when the component has one.
     pub fn dispose(&self) {
         let _ = self.component.blocking_call_optional_method("dispose");

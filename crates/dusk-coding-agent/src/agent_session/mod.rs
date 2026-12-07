@@ -7,6 +7,7 @@ mod antigravity;
 pub mod auth;
 mod background_commands;
 pub mod bash;
+#[cfg_attr(not(feature = "extensions-js"), allow(dead_code))]
 mod boundary;
 pub mod builtins;
 mod cache;
@@ -15,7 +16,9 @@ pub mod context_breakdown;
 pub mod events;
 mod export_tools;
 mod extension_hooks;
+#[cfg_attr(not(feature = "extensions-js"), allow(dead_code))]
 mod extension_host;
+#[cfg_attr(not(feature = "extensions-js"), allow(dead_code))]
 mod file_checkpoints;
 mod hooks;
 mod listener;

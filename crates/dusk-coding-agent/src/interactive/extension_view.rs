@@ -7,7 +7,6 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use pi_js::HostValue;
 use pi_tui::components::LoaderIndicatorOptions;
 use pi_tui::{
     ComponentRef, Container, OverlayAnchor, OverlayMargin, OverlayOptions, SizeValue, Spacer, Text, component,
@@ -163,9 +162,7 @@ fn text_widget(lines: &[String]) -> ComponentRef {
 
 /// Call `method` on a JavaScript object when it has one.
 pub(super) fn call_js(js: &SharedJs, method: &str, args: Vec<Value>) -> Option<Value> {
-    let target = js.try_borrow().ok()?.js().clone();
-    let args: Vec<HostValue> = args.into_iter().map(HostValue::from).collect();
-    target.blocking_call_method(method, args).ok().map(HostValue::into_json)
+    js.try_borrow().ok()?.blocking_call_json(method, args)
 }
 
 impl InteractiveMode {

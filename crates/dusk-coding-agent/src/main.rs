@@ -685,6 +685,7 @@ static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 fn main() {
     pi_coding_agent::diagnostics::install_broken_pipe_guard();
     // child_process.fork in an extension starts this binary to run a script like node.
+    #[cfg(feature = "extensions-js")]
     if !cfg!(feature = "onx-native")
         && let Some(code) = pi_js::runner::child_main()
     {

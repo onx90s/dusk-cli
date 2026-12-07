@@ -59,9 +59,30 @@ impl FileSettingsStorage {
 
 /// Node's message for a failed file call, such as `EISDIR: illegal operation on a directory, read`.
 fn node_error(error: &std::io::Error, syscall: &str, path: &Path) -> String {
-    let path = path.display().to_string();
-    let path = (error.kind() != std::io::ErrorKind::IsADirectory).then_some(path.as_str());
-    pi_js::JsError::from_io(error, if path.is_some() { syscall } else { "read" }, path).message
+    let is_dir = error.kind() == std::io::ErrorKind::IsADirectory;
+    let effective_syscall = if is_dir { "read" } else { syscall };
+    let (code, description) = io_error_code(error);
+    if is_dir {
+        format!("{code}: {description}, {effective_syscall}")
+    } else {
+        format!("{code}: {description}, {effective_syscall} '{}'", path.display())
+    }
+}
+
+fn io_error_code(error: &std::io::Error) -> (&'static str, &'static str) {
+    use std::io::ErrorKind as K;
+    match error.kind() {
+        K::NotFound => ("ENOENT", "no such file or directory"),
+        K::PermissionDenied => ("EACCES", "permission denied"),
+        K::AlreadyExists => ("EEXIST", "file already exists"),
+        K::NotADirectory => ("ENOTDIR", "not a directory"),
+        K::IsADirectory => ("EISDIR", "illegal operation on a directory"),
+        K::DirectoryNotEmpty => ("ENOTEMPTY", "directory not empty"),
+        K::InvalidInput => ("EINVAL", "invalid argument"),
+        K::BrokenPipe => ("EPIPE", "broken pipe"),
+        K::TimedOut => ("ETIMEDOUT", "operation timed out"),
+        _ => ("EIO", "i/o error"),
+    }
 }
 
 /// Upstream's lock: 10 tries 20 ms apart, then proper-lockfile's `ELOCKED` message.

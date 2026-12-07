@@ -12,9 +12,11 @@ autobins = false
 autotests = false
 
 [features]
-default = ["experimental"]
+default = ["experimental", "extensions-js"]
 # Experimental Chord/Durable client-server runtime (behind `PI_EXPERIMENTAL=1`).
 experimental = ["dep:pi-chord", "dep:pi-client", "dep:pi-durable", "dep:pi-protocol", "dep:pi-server"]
+# JavaScript/TypeScript extension host powered by QuickJS/Node (`pi-js`).
+extensions-js = ["dep:pi-js"]
 # Compile the Dusk native customization into the executable, with no plugin host at startup.
 onx-native = []
 # Optional local microphone capture and CPU speech recognition.
@@ -64,7 +66,7 @@ pi-chord = { path = "../dusk-chord", features = ["js"], optional = true }
 pi-client = { path = "../dusk-client", optional = true }
 pi-codemode = { path = "../dusk-codemode" }
 pi-durable = { path = "../dusk-durable", optional = true }
-pi-js = { path = "../dusk-js" }
+pi-js = { path = "../dusk-js", optional = true }
 pi-mcp = { path = "../dusk-mcp" }
 pi-protocol = { path = "../dusk-protocol", optional = true }
 pi-server = { path = "../dusk-server", optional = true }

@@ -10,10 +10,10 @@ pub const IS_ONX_NATIVE: bool = cfg!(feature = "onx-native");
 pub const ALLOW_EXPERIMENTAL: bool = cfg!(feature = "experimental");
 
 /// Whether external extension files and the JS/Node extension runtimes are allowed.
-pub const ALLOW_EXTERNAL_EXTENSIONS: bool = !IS_ONX_NATIVE;
+pub const ALLOW_EXTERNAL_EXTENSIONS: bool = cfg!(feature = "extensions-js") && !IS_ONX_NATIVE;
 
 /// Whether `--extension-runtime` is exposed in CLI help and shell completion.
-pub const ALLOW_EXTENSION_RUNTIME_FLAG: bool = !IS_ONX_NATIVE;
+pub const ALLOW_EXTENSION_RUNTIME_FLAG: bool = cfg!(feature = "extensions-js") && !IS_ONX_NATIVE;
 
 /// Whether native subagents (`/agents` and built-in subagent tools) are compiled in.
 pub const ALLOW_NATIVE_SUBAGENTS: bool = IS_ONX_NATIVE;

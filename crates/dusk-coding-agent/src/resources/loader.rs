@@ -205,7 +205,6 @@ impl ResourceLoader {
         &self.loaded
     }
 
-    #[cfg(feature = "onx-native")]
     pub(crate) fn project_trusted(&self) -> bool {
         self.options.project_trusted
     }
