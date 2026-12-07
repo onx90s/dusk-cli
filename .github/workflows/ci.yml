@@ -74,6 +74,40 @@ jobs:
         env:
           PI_EXTENSION_RUNTIME: node
 
+  onx-native:
+    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.trust_store_oracle || github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: onx-native
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - run: cargo clippy --locked -p pi-coding-agent --all-targets --features onx-native -- -D warnings
+      - run: >-
+          cargo nextest run --locked -p pi-coding-agent --features onx-native --profile ci
+          --lib --bins
+      - run: >-
+          cargo nextest run --locked -p pi-coding-agent --features onx-native --profile ci
+          --test integration
+          -E 'test(/^(agent_session::(swarm|builtins::subagents|login|mcp_discovery|tool_search)|cli::help|sessions_cli|tools::web|interactive::(swarm_command|agents_command|goal_|extensions::slash_login_offers|scoped_instructions|slash_typo|verification_report_|working_status|renderers::tests::web_search)|compaction_summary::|resources::tests::system_prompt|session::entry::tests|session_context::|session_files::|session_tree::)/)'
+      - run: cargo build --locked -p pi-coding-agent --bin dusk --features onx-native
+      - name: Smoke test the native executable
+        run: |
+          smoke_dir=$(mktemp -d)
+          trap 'rm -rf "$smoke_dir"' EXIT
+          export PI_CODING_AGENT_DIR="$smoke_dir"
+          target/debug/dusk --version | grep -F '+dusk.native'
+          target/debug/dusk --offline --no-mcp --no-session --help > "$smoke_dir/help.txt"
+          if grep -F -- '--extension-runtime' "$smoke_dir/help.txt"; then exit 1; fi
+          test "$(target/debug/dusk sessions --all --json)" = '[]'
+
   install-scripts:
     if: ${{ github.event_name != 'workflow_dispatch' || !inputs.trust_store_oracle || github.ref == 'refs/heads/main' }}
     name: install scripts (${{ matrix.os }})

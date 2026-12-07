@@ -1,2 +1,3 @@
 [alias]
+build-dusk = "build --locked -p pi-coding-agent --bin dusk --features onx-native"
 xtask = "run --quiet --package xtask --"

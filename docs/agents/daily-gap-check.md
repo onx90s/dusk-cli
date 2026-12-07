@@ -4,7 +4,7 @@ Use this file as the prompt for a scheduled agent. Examples: a Claude Code routi
 
 ## Prompt
 
-Your task is to find gaps between pi-rust (github.com/yannelli/pi-rust) and upstream pi (github.com/earendil-works/pi). First, read `AGENTS.md` and `docs/parity/README.md`.
+Your task is to find gaps between Dusk CLI (github.com/yannelli/pi-rust) and upstream pi (github.com/earendil-works/pi). First, read `AGENTS.md` and `docs/parity/README.md`.
 
 1. Get the latest report from the open issue with the label `parity-report` (`gh issue list -R yannelli/pi-rust -l parity-report`). If there is no report, run it locally as in [the playbook](../parity/README.md#daily-gap-check). Include the model data step.
 2. Compare the report with `docs/parity/GAPS.md`. List the findings that are new since the last review of the register.

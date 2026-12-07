@@ -1,8 +1,11 @@
 # Subscription usage limits
 
-Created: 2026-10-30. Last updated: 2026-10-31.
+Created 2026-10-30. Updated 2026-12-03.
 
-`/usage`, `pi usage`, and the native extension method `usage.get` show the limits of pi's subscription logins.
+`/usage`, `dusk usage`, and the native extension method `usage.get` show subscription limits.
+Use `/login` to choose an API key or an account sign-in. `/usage` shows each configured provider with a supported quota endpoint. In the native Dusk profile, `/usage openai` reads the ChatGPT Codex subscription. Use `/usage opencode-go` to read the OpenCode Go limits.
+
+OpenCode Go uses the same key as inference. Dusk can read the existing stored key, the provider's `apiKey` in `models.json`, or `OPENCODE_API_KEY`. [OpenCode Go usage endpoint](https://opencode.ai/docs/console/go/#usage)
 
 The code is in:
 
@@ -29,6 +32,7 @@ Read on 2026-10-30:
 | --- | --- | --- | --- |
 | `anthropic` | `GET https://api.anthropic.com/api/oauth/usage` | `Authorization: Bearer <OAuth token>`, `anthropic-beta: oauth-2025-04-20`, `user-agent: claude-cli/<version>`, `x-app: cli` | `five_hour` and `seven_day`: `utilization` (0 to 100) and `resets_at` (ISO 8601). `seven_day_<model>` keys and `limits[]` entries with `kind: "weekly_scoped"` (`percent`, `resets_at`, `scope.model.display_name`) are weekly limits of one model. |
 | `openai-codex` | `GET https://chatgpt.com/backend-api/wham/usage` | `Authorization: Bearer <OAuth token>`, `chatgpt-account-id` (stored `accountId`, or the claim of the token), `originator: pi` | `plan_type`. `rate_limit.primary_window` and `secondary_window`: `used_percent`, `limit_window_seconds` (18000 is 5 hours, 604800 is a week), `reset_at` (Unix seconds). `additional_rate_limits[]` has the same shape under `limit_name`. A body that starts with `<` is an HTML error page. |
+| `opencode-go` | `GET https://opencode.ai/inference/go/v1/usage` | `Authorization: Bearer <Go API key>` | `usage.rolling`, `usage.weekly`, and `usage.monthly` each contain `percent` and `resetsAt`. |
 | `cursor` | `POST https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage` with body `{}` | `Authorization: Bearer <Cursor login token>`, `connect-protocol-version: 1`, `x-cursor-client-version` | `planUsage.totalPercentUsed`, `autoPercentUsed`, `apiPercentUsed`. `billingCycleStart` and `billingCycleEnd` are Unix milliseconds, as numbers or strings. |
 | `xai` | `GET https://cli-chat-proxy.grok.com/v1/billing?format=credits`. For unified billing, also `GET .../v1/billing` without `format`. | `Authorization: Bearer <xai OAuth token>`, `X-XAI-Token-Auth: xai-grok-cli` | `config.currentPeriod` (`start`, `end`, a `type` with `WEEK`), `creditUsagePercent` (missing in an active period means 0), and `productUsage[]` (`product`, `usagePercent`). Unified billing (`isUnifiedBillingUser`, or no weekly data): `billingPeriodStart`, `billingPeriodEnd`, `monthlyLimit.val`, and `used.val`. |
 | `google-antigravity` | ACP `session/prompt` with the text `/usage` to the Antigravity ACP server | The server uses its own Google credential. pi holds no Google token. | The Markdown report of the server. pi reads the lines under `### Quota Limits`, shown below the table. |
@@ -49,12 +53,13 @@ oh-my-pi reads Cursor usage from `https://cursor.com/api/usage-summary` with a s
 | Provider ID | Windows |
 | --- | --- |
 | `anthropic` | `5h` (300 minutes), `Weekly` (10080 minutes), and `Weekly <model>` for each model limit, for example `Weekly Opus` |
-| `openai-codex` | `5h` and `Weekly` from the window length, or `Primary` and `Secondary` when the response has no length. Extra limits are `<limit name> 5h`. The plan type is the plan. |
+| `openai-codex` | `5h` and `Weekly` show the quota left in each window. A response without a window length uses `Primary` and `Secondary`. Extra limits are `<limit name> 5h`. |
+| `opencode-go` | `5h`, `Weekly`, and `Monthly` with their reset times. |
 | `cursor` | `Total`, `Auto`, and `API` for the billing cycle. The reset is the end of the cycle. |
 | `xai` | `Weekly` (the SuperGrok credits) and `Weekly <product>`, for example `Weekly Grok Build` and `Weekly API`. Unified billing shows `Monthly` as `used` of `monthlyLimit`. |
 | `google-antigravity` | `<group>: <bucket>`, for example `Gemini Models: Weekly`. The used percentage is 100 minus the remaining percentage. |
 
-- Each window has `label`, `usedPercent` (0 to 100), `resetsAt` (ISO 8601 UTC or `null`), and `windowMinutes` (or `null`). It also has:
+- In JSON, each window has `label`, `usedPercent` (0 to 100), `resetsAt` (ISO 8601 UTC or `null`), and `windowMinutes` (or `null`). It also has:
   - `scope`: `provider`, or `model` for a limit of some models only, with `families` (for example `["opus"]` from `seven_day_opus`). Every window has `scope`, so a missing `scope` means an older pi.
   - `id`: the name the provider gives the window, for example `five_hour`, `seven_day_opus`, `primary_window`, or `Spark/primary_window` for an extra Codex limit.
   - `resetsAtMs`: the reset in Unix milliseconds, as exact as the provider reports it. Codex `reset_after_seconds` counts from the fetch.
@@ -65,7 +70,7 @@ oh-my-pi reads Cursor usage from `https://cursor.com/api/usage-summary` with a s
   - `retryAfterMs` is the `retry-after` header in milliseconds, from a delay or an HTTP date.
 - `plan` is the Codex `plan_type` (or `tier`) and the Anthropic `plan_type`.
 - An extension provider that logs in with `oauth: { builtin: "anthropic" | "openai-codex" | "cursor" | "xai" }` reads its usage with that provider's endpoint and its own login. For example, `usage.get { provider: "anthropic-2" }` sends the token of `anthropic-2`. pi caches the result under the id of the extension provider, and unregistering the provider removes it. A `google-antigravity` slot has no usage: its fetcher starts the one ACP session of pi, which cannot use a second login.
-- pi keeps each result for 60 seconds. For `google-antigravity` it keeps a result for 5 minutes, because each fetch starts the ACP server. `/usage` and `pi usage` fetch again. `usage.get` fetches again with `refresh: true`.
+- pi keeps each result for 60 seconds. For `google-antigravity` it keeps a result for 5 minutes, because each fetch starts the ACP server. `pi usage` and headless `/usage` fetch again. The interactive `/usage` panel fetches again on open, except in the native build, which shows cached results first; while it is open it refreshes as described in [/usage](../../crates/dusk-coding-agent/docs/commands.md#usage). `usage.get` fetches again with `refresh: true`.
 - These cases give an entry with `error` and no windows:
   - a provider without a login
   - a rejected token (HTTP 401 or 403)
@@ -77,5 +82,5 @@ oh-my-pi reads Cursor usage from `https://cursor.com/api/usage-summary` with a s
 ## Not supported
 
 - A separate `grok-build` provider. Pull request 126 removed it because the `xai` login is the same SuperGrok device login. The `Weekly Grok Build` window of `xai` shows Grok Build use.
-- Usage of API keys. The endpoints above report subscription limits only.
-- The `openai` login (Sign in with ChatGPT for the OpenAI API). Its token is for `api.openai.com`, and no source reads `wham/usage` with it.
+- OpenAI API key spending. The ChatGPT report uses the Codex subscription.
+- The `openai` API login targets `api.openai.com`. The native alias `/usage openai` reads the separate `openai-codex` subscription.

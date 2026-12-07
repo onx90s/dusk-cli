@@ -103,7 +103,7 @@ Params:
 - `ui.chatStyle`
 - `contextEntries`: a `resources_discover` result can have `contextEntries`. See [Deferred context](../../crates/dusk-coding-agent/docs/deferred-context.md#extension-api-context-entries).
 - `toolResultExpander`
-- `providerAuth`: the `before_provider_auth` event. See [pi-rust events](#pi-rust-events).
+- `providerAuth`: the `before_provider_auth` event. See [Dusk CLI events](#dusk-cli-events).
 - `contextEvents`: see [Events](#events).
 - `compactionInstructions`: a `session_before_compact` result can have `customInstructions`. See [Events](#events).
 
@@ -233,9 +233,9 @@ The ctx snapshot is `{ cwd, mode, hasUI, model, scopedModels, thinkingLevel, ses
 - `flags` maps each flag of this extension to its value.
 - `footer` is `{ gitBranch, sessionStats?, runState? }`, when the host supplies it.
 
-#### pi-rust events
+#### Dusk CLI events
 
-pi-rust adds these events for hook runners. Upstream pi has no such events. JavaScript extensions receive them with `pi.on(name)` too. Each event object also has `type`.
+Dusk CLI adds these events for hook runners. Upstream pi has no such events. JavaScript extensions receive them with `pi.on(name)` too. Each event object also has `type`.
 
 | Event | Payload | Result |
 | --- | --- | --- |

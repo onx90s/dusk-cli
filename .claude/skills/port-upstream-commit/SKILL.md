@@ -1,6 +1,6 @@
 ---
 name: port-upstream-commit
-description: Port one commit from upstream pi (earendil-works/pi) to pi-rust with tests. Use when the parity report or GAPS.md lists an unported upstream commit, or when asked to port an upstream fix or feature.
+description: Port one commit from upstream pi (earendil-works/pi) to Dusk CLI with tests. Use when the parity report or GAPS.md lists an unported upstream commit, or when asked to port an upstream fix or feature.
 ---
 
 # Port an upstream commit

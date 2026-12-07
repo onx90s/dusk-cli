@@ -40,7 +40,7 @@ cargo xtask parity --upstream ../pi-upstream --out parity-report.md
 | Model catalog | `packages/ai/src/providers/data/*.json` (generated, not in git) | `crates/dusk-ai/models.json` |
 | Extension API | `ExtensionAPI` in `packages/coding-agent/src/core/extensions/types.ts` | `crates/dusk-coding-agent/src/extensions/` |
 | Node built-ins | `require("module").builtinModules` (Node 22) | `crates/dusk-js/src/resolve/mod.rs`, `unsupported.rs` |
-| Packages | `packages/*` | `crates/pi-*` |
+| Packages | `packages/*` | `crates/dusk-*` |
 | Edit diff dependency | `dependencies.diff` in `packages/coding-agent/package.json` | `jsdiffVersion` in `docs/parity/upstream.json` |
 
 The report cannot see these items. When an upstream commit changes them, check them by hand: TUI rendering, keybindings, themes, the system prompt text, compaction prompts, provider request bodies, and docs.

@@ -1,2 +1,4 @@
 /target
 THIRD-PARTY-LICENSES.md
+.codegraph/
+scripts/__pycache__/

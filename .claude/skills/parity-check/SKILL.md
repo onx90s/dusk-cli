@@ -1,6 +1,6 @@
 ---
 name: parity-check
-description: Find gaps between pi-rust and upstream pi (earendil-works/pi). Use when asked what is missing, whether pi-rust matches upstream, or to review the daily parity report.
+description: Find gaps between Dusk CLI and upstream pi (earendil-works/pi). Use when asked what is missing, whether Dusk CLI matches upstream, or to review the daily parity report.
 ---
 
 # Parity check

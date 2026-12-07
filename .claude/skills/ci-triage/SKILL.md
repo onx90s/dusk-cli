@@ -1,6 +1,6 @@
 ---
 name: ci-triage
-description: Find the cause of a failed or hung CI or Release run in pi-rust and fix it. Use when a PR check fails, a test is flaky, a job runs much longer than usual, or a release did not publish.
+description: Find the cause of a failed or hung CI or Release run in Dusk CLI and fix it. Use when a PR check fails, a test is flaky, a job runs much longer than usual, or a release did not publish.
 ---
 
 # CI triage

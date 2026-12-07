@@ -194,7 +194,7 @@ jobs:
           TAG: ${{ needs.plan.outputs.tag }}
           TARGET: ${{ matrix.target }}
         run: |
-          name="pi-$TAG-$TARGET"
+          name="dusk-$TAG-$TARGET"
           mkdir -p "dist/$name"
           cp README.md LICENSE THIRD-PARTY-LICENSES.md crates/dusk-coding-agent/src/acp/LICENSE-pi-acp \
             crates/dusk-js/src/js/LICENSE-node crates/dusk-js/src/js/LICENSE-v8 \
@@ -205,10 +205,10 @@ jobs:
           cp crates/dusk-coding-agent/src/settings/LICENSE-v8 "dist/$name/LICENSE-v8-settings"
           [ -f CHANGELOG.md ] && cp CHANGELOG.md "dist/$name/"
           if [ "${{ runner.os }}" = Windows ]; then
-            cp "target/$TARGET/release/pi.exe" "dist/$name/"
+            cp "target/$TARGET/release/dusk.exe" "dist/$name/"
             (cd dist && 7z a -tzip -bso0 "$name.zip" "$name")
           else
-            cp "target/$TARGET/release/pi" "dist/$name/"
+            cp "target/$TARGET/release/dusk" "dist/$name/"
             tar -C dist -czf "dist/$name.tar.gz" "$name"
           fi
           rm -rf "dist/$name"
@@ -236,7 +236,7 @@ jobs:
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: pi-${{ matrix.target }}
+          name: dusk-${{ matrix.target }}
           path: dist/*
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
@@ -308,7 +308,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: actions/download-artifact@v4
         with:
-          pattern: pi-*
+          pattern: dusk-*
           path: dist
           merge-multiple: true
       - uses: actions/download-artifact@v4
@@ -355,7 +355,7 @@ jobs:
         with:
           subject-checksums: dist/SHA256SUMS
 
-  # Points the Homebrew tap (brew install yannelli/tap/pi) at the new release. Skipped until the
+  # Points the Homebrew tap (brew install yannelli/tap/dusk) at the new release. Skipped until the
   # HOMEBREW_TAP_TOKEN secret exists: a fine-grained token with contents write on yannelli/homebrew-tap.
   homebrew:
     needs: [plan, publish]
@@ -378,11 +378,11 @@ jobs:
           gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p SHA256SUMS -D "$RUNNER_TEMP"
           git clone --depth 1 "https://x-access-token:$GH_TOKEN@github.com/yannelli/homebrew-tap.git" "$RUNNER_TEMP/tap"
           mkdir -p "$RUNNER_TEMP/tap/Formula"
-          scripts/homebrew-formula.sh "$VERSION" "$RUNNER_TEMP/SHA256SUMS" > "$RUNNER_TEMP/tap/Formula/pi.rb"
+          scripts/homebrew-formula.sh "$VERSION" "$RUNNER_TEMP/SHA256SUMS" > "$RUNNER_TEMP/tap/Formula/dusk.rb"
           cd "$RUNNER_TEMP/tap"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add Formula/pi.rb
+          git add Formula/dusk.rb
           git diff --cached --quiet && exit 0
-          git commit -m "pi $VERSION"
+          git commit -m "Dusk CLI $VERSION"
           git push origin HEAD

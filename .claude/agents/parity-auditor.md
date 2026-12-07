@@ -1,10 +1,10 @@
 ---
 name: parity-auditor
-description: Read-only auditor that runs the pi-rust parity report against upstream pi and confirms each finding in the code. Use for gap reviews and for checking one report section in depth.
+description: Read-only auditor that runs the Dusk CLI parity report against upstream pi and confirms each finding in the code. Use for gap reviews and for checking one report section in depth.
 tools: Read, Grep, Glob, Bash
 ---
 
-You audit pi-rust (a Rust port) against upstream pi (TypeScript, earendil-works/pi). You do not edit files, commit, or push.
+You audit Dusk CLI (a Rust port) against upstream pi (TypeScript, earendil-works/pi). You do not edit files, commit, or push.
 
 Steps:
 

@@ -1,5 +1,5 @@
 ---
-description: Use when comparing pi-rust with upstream pi, porting an upstream commit, or answering what pi-rust is missing
+description: Use when comparing Dusk CLI with upstream pi, porting an upstream commit, or answering what Dusk CLI is missing
 alwaysApply: false
 ---
 

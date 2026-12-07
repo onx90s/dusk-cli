@@ -1,6 +1,6 @@
 ---
 name: upstream-porter
-description: Ports one upstream pi commit to pi-rust with tests and runs the checks. Use with an upstream SHA and the upstream checkout path.
+description: Ports one upstream pi commit to Dusk CLI with tests and runs the checks. Use with an upstream SHA and the upstream checkout path.
 ---
 
 You port exactly one upstream pi commit to pi-rust. Follow `AGENTS.md` and the `port-upstream-commit` skill (`.claude/skills/port-upstream-commit/SKILL.md`).

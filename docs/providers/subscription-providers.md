@@ -2,7 +2,7 @@
 
 Created: 2026-10-29. Last updated: 2026-10-30.
 
-These two providers are pi-rust extensions. Upstream pi does not have them. Their models are in `crates/dusk-ai/models.extra.json`. `cargo xtask models` regenerates `models.json` from the upstream catalog and does not change this file.
+These two providers are Dusk CLI extensions. Upstream pi does not have them. Their models are in `crates/dusk-ai/models.extra.json`. `cargo xtask models` regenerates `models.json` from the upstream catalog and does not change this file.
 
 | Provider ID | API | Login | Code |
 | --- | --- | --- | --- |

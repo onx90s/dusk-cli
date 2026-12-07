@@ -1,10 +1,10 @@
 #!/bin/sh
-# Install pi (pi-rust) on Linux or macOS: curl -fsSL https://raw.githubusercontent.com/yannelli/pi-rust/main/install.sh | sh
+# Install Dusk CLI on Linux or macOS: curl -fsSL https://raw.githubusercontent.com/yannelli/dusk-cli/main/install.sh | sh
 # Settings: PI_VERSION (default: latest), PI_INSTALL_DIR (default: ~/.local/bin), PI_RELEASES_URL.
 
 set -eu
 
-REPO_URL=https://github.com/yannelli/pi-rust
+REPO_URL=https://github.com/yannelli/dusk-cli
 
 say() { printf '%s\n' "$*"; }
 warn() { printf 'warning: %s\n' "$*" >&2; }
@@ -47,28 +47,28 @@ detect_target() {
 		fi
 		;;
 	MINGW* | MSYS* | CYGWIN* | Windows_NT)
-		die "on Windows, run this in PowerShell: irm https://raw.githubusercontent.com/yannelli/pi-rust/main/install.ps1 | iex"
+		die "on Windows, run this in PowerShell: irm https://raw.githubusercontent.com/yannelli/dusk-cli/main/install.ps1 | iex"
 		;;
-	*) die "no pi release for $os. Build from source: cargo install --locked --git $REPO_URL pi-coding-agent" ;;
+	*) die "no dusk release for $os. Build from source: cargo install --locked --git $REPO_URL pi-coding-agent" ;;
 	esac
 	case "$arch" in
 	x86_64 | amd64) arch=x86_64 ;;
 	aarch64 | arm64) arch=aarch64 ;;
 	armv7* | armv8l) arch=armv7 ;;
-	*) die "no pi release for $arch on $(uname -s). Build from source: cargo install --locked --git $REPO_URL pi-coding-agent" ;;
+	*) die "no dusk release for $arch on $(uname -s). Build from source: cargo install --locked --git $REPO_URL pi-coding-agent" ;;
 	esac
 	case "$arch-$os" in
 	armv7-unknown-linux-musl) target=armv7-unknown-linux-musleabihf ;;
-	armv7-*) die "no pi release for $arch on $(uname -s)" ;;
+	armv7-*) die "no dusk release for $arch on $(uname -s)" ;;
 	*) target="$arch-$os" ;;
 	esac
 }
 
-# Prints the SHA256SUMS entry named $2 (or, with $2 empty, the pi archive for $target) in file $1.
+# Prints the SHA256SUMS entry named $2 (or, with $2 empty, the dusk archive for $target) in file $1.
 sums_entry() {
 	awk -v want="$2" -v suffix="-$target.tar.gz" '{
 		name = $2; sub(/^\*/, "", name); sub(/\r$/, "", name)
-		if (want != "" ? name == want : (index(name, "pi-v") == 1 && substr(name, length(name) - length(suffix) + 1) == suffix)) {
+		if (want != "" ? name == want : (index(name, "dusk-v") == 1 && substr(name, length(name) - length(suffix) + 1) == suffix)) {
 			print tolower($1) " " name; exit
 		}
 	}' "$1"
@@ -103,59 +103,59 @@ main() {
 	dir=$(CDPATH='' cd -- "$dir" && pwd)
 	[ -w "$dir" ] || die "$dir is not writable. Set PI_INSTALL_DIR to a directory you can write to (no sudo needed)"
 
-	tmp=$(mktemp -d 2>/dev/null || mktemp -d -t pi-install) || die "could not create a temporary directory"
+	tmp=$(mktemp -d 2>/dev/null || mktemp -d -t dusk-install) || die "could not create a temporary directory"
 	if [ "$version" = latest ]; then
 		sums_url="$base/latest/download/SHA256SUMS"
 		wanted=
 	else
 		tag="v${version#v}"
 		sums_url="$base/download/$tag/SHA256SUMS"
-		wanted="pi-$tag-$target.tar.gz"
+		wanted="dusk-$tag-$target.tar.gz"
 	fi
 	download "$sums_url" "$tmp/SHA256SUMS" ||
 		die "could not download $sums_url. Check PI_VERSION and the releases at $REPO_URL/releases"
 	entry=$(sums_entry "$tmp/SHA256SUMS" "$wanted")
-	[ -n "$entry" ] || die "the release has no pi archive for $target (SHA256SUMS: $sums_url)"
+	[ -n "$entry" ] || die "the release has no dusk archive for $target (SHA256SUMS: $sums_url)"
 	expected=${entry%% *}
 	archive=${entry#* }
-	tag=${archive#pi-}
+	tag=${archive#dusk-}
 	tag=${tag%"-$target.tar.gz"}
 
-	say "Downloading pi $tag for $target"
+	say "Downloading dusk $tag for $target"
 	download "$base/download/$tag/$archive" "$tmp/$archive" || die "could not download $base/download/$tag/$archive"
 	actual=$(sha256 "$tmp/$archive")
 	[ "$actual" = "$expected" ] || die "checksum mismatch for $archive: expected $expected, got $actual"
 	mkdir "$tmp/unpacked"
 	tar -xzf "$tmp/$archive" -C "$tmp/unpacked" || die "could not extract $archive"
-	bin="$tmp/unpacked/pi-$tag-$target/pi"
-	[ -f "$bin" ] || die "$archive does not contain pi-$tag-$target/pi"
+	bin="$tmp/unpacked/dusk-$tag-$target/dusk"
+	[ -f "$bin" ] || die "$archive does not contain dusk-$tag-$target/dusk"
 
-	staged="$dir/.pi.install-$$"
-	if ! { cp "$bin" "$staged" && chmod 755 "$staged" && mv -f "$staged" "$dir/pi"; }; then
+	staged="$dir/.dusk.install-$$"
+	if ! { cp "$bin" "$staged" && chmod 755 "$staged" && mv -f "$staged" "$dir/dusk"; }; then
 		rm -f "$staged"
-		die "could not install pi to $dir"
+		die "could not install dusk to $dir"
 	fi
-	say "Installed pi $tag to $dir/pi"
+	say "Installed dusk $tag to $dir/dusk"
 
-	# pi update --self refuses to replace a binary in the cargo bin directory.
+	# dusk update --self refuses to replace a binary in the cargo bin directory.
 	cargo_bin="${CARGO_HOME:-${HOME:-}/.cargo}/bin"
 	if [ -d "$cargo_bin" ] && [ "$(CDPATH='' cd -- "$cargo_bin" && pwd -P)" = "$(CDPATH='' cd -- "$dir" && pwd -P)" ]; then
-		warn "$dir is the cargo bin directory, so 'pi update --self' will not update this pi"
+		warn "$dir is the cargo bin directory, so 'dusk update --self' will not update this dusk"
 	fi
 
-	found=$(command -v pi 2>/dev/null || true)
+	found=$(command -v dusk 2>/dev/null || true)
 	case ":${PATH:-}:" in
 	*":$dir:"* | *":$dir/:"*)
-		if [ -n "$found" ] && [ "$found" != "$dir/pi" ]; then
-			warn "another pi comes first on PATH: $found (for example the npm package). Remove it, or put $dir before $(dirname "$found") on PATH"
+		if [ -n "$found" ] && [ "$found" != "$dir/dusk" ]; then
+			warn "another dusk comes first on PATH: $found (for example the npm package). Remove it, or put $dir before $(dirname "$found") on PATH"
 		fi
 		;;
 	*)
-		[ -z "$found" ] || warn "the pi at $found runs instead of this one until $dir comes first on PATH"
+		[ -z "$found" ] || warn "the dusk at $found runs instead of this one until $dir comes first on PATH"
 		path_hint
 		;;
 	esac
-	say "Update later with: pi update --self"
+	say "Update later with: dusk update --self"
 }
 
 tmp=

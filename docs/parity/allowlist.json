@@ -6,7 +6,7 @@
     },
     {
       "item": "973b74c55",
-      "reason": "Already ported: main 2f1da357 crates/pi-durable/tests/sqlite_cloudflare.rs:279-298 puts the probe row at b/x outside the bulk range, added in 43e04216 (whose message names only upstream 8025c414d). Upstream change is workerd test-only."
+      "reason": "Already ported: main 2f1da357 crates/dusk-durable/tests/sqlite_cloudflare.rs:279-298 puts the probe row at b/x outside the bulk range, added in 43e04216 (whose message names only upstream 8025c414d). Upstream change is workerd test-only."
     },
     {
       "item": "177e2ad7e",
@@ -14,7 +14,7 @@
     },
     {
       "item": "db14038bd",
-      "reason": "Accepted difference: upstream bounds Node SQLite prepared statements with a 256-entry LRU. pi-durable already uses rusqlite prepare_cached with a 512-entry LRU (crates/pi-durable/src/storage/sqlite/connection.rs:30,73,160 at main 2f1da357); there is no unbounded Rust cache."
+      "reason": "Accepted difference: upstream bounds Node SQLite prepared statements with a 256-entry LRU. pi-durable already uses rusqlite prepare_cached with a 512-entry LRU (crates/dusk-durable/src/storage/sqlite/connection.rs:30,73,160 at main 2f1da357); there is no unbounded Rust cache."
     },
     {
       "item": "81d6759fc",
@@ -34,7 +34,7 @@
     },
     {
       "item": "e509d7edc",
-      "reason": "Upstream installer docs (pi.dev install.ps1 tab). pi-rust documents its own installer in README.md:28 and crates/pi-coding-agent/docs/install.md at main 2f1da357."
+      "reason": "Upstream installer docs (pi.dev install.ps1 tab). pi-rust documents its own installer in README.md:28 and crates/dusk-coding-agent/docs/install.md at main 2f1da357."
     },
     {
       "item": "068e972c7",
@@ -214,7 +214,7 @@
     },
     {
       "item": "a87b742ff",
-      "reason": "Doc comment in env/daemon windows.rs and env/docs/protocol.md only. pi-env-daemon already sets JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK (crates/pi-env-daemon/src/sys/windows.rs:454-455 at main 2f1da357); pi-rust ships no protocol.md copy."
+      "reason": "Doc comment in env/daemon windows.rs and env/docs/protocol.md only. pi-env-daemon already sets JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK (crates/dusk-env-daemon/src/sys/windows.rs:454-455 at main 2f1da357); pi-rust ships no protocol.md copy."
     },
     {
       "item": "1ce44bede",
@@ -385,6 +385,10 @@
   ],
   "settings": [
     {
+      "item": "nativeMemory",
+      "reason": "Dusk-only, global and on by default. Controls recall and recording of local workspace activity. The TUI exposes it as Memory."
+    },
+    {
       "item": "listOverflow",
       "reason": "pi-rust extension: selectable TUI rows can truncate, wrap, or scroll. The /settings menu applies changes live; PI_REDUCED_MOTION=1 disables scrolling."
     },
@@ -438,10 +442,22 @@
     },
     {
       "item": "acpAgents",
-      "reason": "pi-rust extension: ACP agents (Kiro CLI, Amp, ACP registry agents) that pi runs as providers with the acp API. See crates/pi-coding-agent/docs/acp-providers.md."
+      "reason": "pi-rust extension: ACP agents (Kiro CLI, Amp, ACP registry agents) that pi runs as providers with the acp API. See crates/dusk-coding-agent/docs/acp-providers.md."
     }
   ],
   "slashCommands": [
+    {
+      "item": "bug",
+      "reason": "Native Dusk records crashes locally and omits the interactive bug-report command."
+    },
+    {
+      "item": "login",
+      "reason": "Native Dusk manages multiple ordered credentials per sign-in method and retries compatible accounts on confirmed quota exhaustion before response output."
+    },
+    {
+      "item": "models",
+      "reason": "Dusk opens the unscoped model picker and labels zero-price OpenCode Go entries from the provider catalog."
+    },
     {
       "item": "mcp",
       "reason": "Upstream registers /mcp from its built-in mcp extension (extensions/mcp). pi-rust implements MCP natively and lists /mcp as a built-in command."
@@ -475,6 +491,10 @@
       "reason": "pi-rust extension: /retry"
     },
     {
+      "item": "swarm",
+      "reason": "pi-rust extension: /swarm runs a team of named agents on one shared board, with a coordinator, verifier and stall monitor (a port of the Antigravity /swarm preview). Upstream pi has no swarm command."
+    },
+    {
       "item": "extensions",
       "reason": "pi-rust extension: /extensions browser for installed extensions and the marketplace"
     },
@@ -488,11 +508,15 @@
     },
     {
       "item": "usage",
-      "reason": "pi-rust extension: /usage shows the subscription limits of the current provider login. See docs/providers/usage.md."
+      "reason": "Native Dusk includes per-login meters and an estimate of combined quota per provider window in /usage."
     }
   ],
   "tools": [],
   "models": [
+    {
+      "item": "deepseek-v4.1-flash",
+      "reason": "Dusk detects repetitive generation and recurring completed tool calls. Lengthy reasoning enables a broader repetition check. Its native DeepSeek advisor makes one short, tool-free request to guide recovery. Recovery checks the host cost limit and temporarily caps DeepSeek effort. Original tool results remain available."
+    },
     {
       "item": "kimi-coding",
       "reason": "New OAuth logins default to global auth.kimi.ai and api.kimi.ai endpoints, retain endpoint metadata across refreshes, and preserve mainland endpoints for legacy credentials. Kimi/Moonshot tool requests infer omitted types from enum, const, and structural schema keywords; other providers keep their schemas unchanged."

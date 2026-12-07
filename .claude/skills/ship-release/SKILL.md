@@ -1,6 +1,6 @@
 ---
 name: ship-release
-description: Get a pi-rust change from a branch to a published GitHub release. Use when asked to ship, release, or publish pi-rust, or to check why a release did not appear.
+description: Get a Dusk CLI change from a branch to a published GitHub release. Use when asked to ship, release, or publish Dusk CLI, or to check why a release did not appear.
 ---
 
 # Ship a release
