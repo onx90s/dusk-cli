@@ -187,6 +187,7 @@ async fn run_node(
                 "Parent tool policy denied this workflow gate"
             );
             let args = json!({"command":command_shell_string(command)});
+            let _autonomous = session.enter_autonomous_bash();
             let result = tokio::select! {
                 biased;
                 () = cancel.cancelled() => bail!("Workflow cancelled"),

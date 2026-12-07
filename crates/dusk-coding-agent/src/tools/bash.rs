@@ -34,6 +34,8 @@ pub struct BashToolOptions {
     /// Supplies the session variables. Sessions supply their own; standalone tools default to
     /// [`super::set_session_environment`].
     pub session_environment: Option<SessionEnvironmentFn>,
+    /// Optional Linux `bwrap` workspace sandbox policy applied when running commands locally.
+    pub sandbox: Option<super::sandbox::SandboxPolicy>,
 }
 
 impl Default for BashToolOptions {
@@ -45,6 +47,7 @@ impl Default for BashToolOptions {
             expose_session_environment: true,
             spawn_hook: None,
             session_environment: None,
+            sandbox: None,
         }
     }
 }
@@ -56,8 +59,9 @@ impl ShellTool {
     }
 
     pub fn bash(cwd: PathBuf, options: BashToolOptions) -> Self {
-        let operations =
-            options.operations.unwrap_or_else(|| Arc::new(LocalShellOperations::bash(options.shell_path.clone())));
+        let operations = options.operations.unwrap_or_else(|| {
+            Arc::new(LocalShellOperations::bash(options.shell_path.clone()).with_sandbox(options.sandbox.clone()))
+        });
         let mut tool = Self::with_config(cwd, BASH_TOOL_CONFIG, operations);
         tool.command_prefix = options.command_prefix.filter(|prefix| !prefix.is_empty());
         tool.expose_session_environment = options.expose_session_environment;

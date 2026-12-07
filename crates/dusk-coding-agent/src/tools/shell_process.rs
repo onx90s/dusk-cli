@@ -84,6 +84,7 @@ type ShellResolver = Arc<dyn Fn() -> anyhow::Result<ShellConfig> + Send + Sync>;
 pub struct LocalShellOperations {
     shell_name: String,
     resolve: ShellResolver,
+    sandbox: Option<super::sandbox::SandboxPolicy>,
 }
 
 impl LocalShellOperations {
@@ -92,12 +93,18 @@ impl LocalShellOperations {
         shell_name: impl Into<String>,
         resolve: impl Fn() -> anyhow::Result<ShellConfig> + Send + Sync + 'static,
     ) -> Self {
-        Self { shell_name: shell_name.into(), resolve: Arc::new(resolve) }
+        Self { shell_name: shell_name.into(), resolve: Arc::new(resolve), sandbox: None }
     }
 
     /// Bash, or the `shellPath` setting when given (upstream `createLocalBashOperations`).
     pub fn bash(shell_path: Option<PathBuf>) -> Self {
         Self::new("bash", move || bash_shell_config(shell_path.as_deref()))
+    }
+
+    /// Confine writes to the workspace via `bwrap` whenever `sandbox` is active.
+    pub fn with_sandbox(mut self, sandbox: Option<super::sandbox::SandboxPolicy>) -> Self {
+        self.sandbox = sandbox;
+        self
     }
 }
 
@@ -221,11 +228,28 @@ impl ShellOperations for LocalShellOperations {
         }
 
         let from_stdin = config.transport == CommandTransport::Stdin;
-        let mut process = tokio::process::Command::new(&config.shell);
-        process.args(&config.args);
-        if !from_stdin {
-            process.arg(command);
-        }
+        let mut process = if let Some(sandbox) = self.sandbox.as_ref().filter(|policy| policy.is_active()) {
+            let bwrap = super::sandbox::bwrap_executable().ok_or_else(|| {
+                anyhow!("Bash sandbox is enabled, but `bwrap` (bubblewrap) was not found on Linux PATH")
+            })?;
+            let args = super::sandbox::build_bwrap_args(
+                sandbox.workspace(),
+                cwd,
+                &config.shell,
+                &config.args,
+                (!from_stdin).then_some(command),
+            );
+            let mut cmd = tokio::process::Command::new(bwrap);
+            cmd.args(args);
+            cmd
+        } else {
+            let mut cmd = tokio::process::Command::new(&config.shell);
+            cmd.args(&config.args);
+            if !from_stdin {
+                cmd.arg(command);
+            }
+            cmd
+        };
         match options.env {
             Some(env) => process.env_clear().envs(env),
             None => process.envs(shell_env()),

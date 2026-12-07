@@ -128,6 +128,8 @@ pub(crate) struct RunState {
     pub abort_requested: bool,
     /// A UI-owned automation loop, such as `/goal`, is active even between agent rounds.
     pub automation_active: bool,
+    /// Active autonomous bash scopes (e.g. workflow subagent gates).
+    pub autonomous_bash_depth: usize,
     /// Covers native work started before the agent loop, such as `@agent` mentions.
     pub run_cancel: CancellationToken,
     pub retry_attempt: u32,
@@ -345,6 +347,17 @@ impl AgentSession {
         lock(&self.state).automation_active = active;
     }
 
+    pub(crate) fn is_autonomous_bash_active(&self) -> bool {
+        let state = lock(&self.state);
+        state.automation_active || state.autonomous_bash_depth > 0
+    }
+
+    #[cfg(feature = "onx-native")]
+    pub(crate) fn enter_autonomous_bash(&self) -> AutonomousBashGuard<'_> {
+        lock(&self.state).autonomous_bash_depth += 1;
+        AutonomousBashGuard(self)
+    }
+
     /// Whether an agent run, compaction, shell command, worker, or automation loop is active.
     pub fn has_active_work(&self) -> bool {
         !self.is_idle() || lock(&self.state).automation_active || self.is_bash_running() || {
@@ -517,5 +530,16 @@ impl Drop for AgentSession {
         if let Some(id) = lock(&self.agent_listener).take() {
             self.agent.unsubscribe(id);
         }
+    }
+}
+
+#[cfg(feature = "onx-native")]
+pub(crate) struct AutonomousBashGuard<'a>(&'a AgentSession);
+
+#[cfg(feature = "onx-native")]
+impl Drop for AutonomousBashGuard<'_> {
+    fn drop(&mut self) {
+        let mut state = lock(&self.0.state);
+        state.autonomous_bash_depth = state.autonomous_bash_depth.saturating_sub(1);
     }
 }

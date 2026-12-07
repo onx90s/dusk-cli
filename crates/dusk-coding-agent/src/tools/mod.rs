@@ -26,6 +26,7 @@ mod output;
 pub mod path_utils;
 mod powershell;
 mod read;
+pub mod sandbox;
 mod shell;
 mod shell_process;
 pub mod truncate;
@@ -49,6 +50,7 @@ pub use output::{FullOutput, OutputAccumulator, OutputSnapshot};
 pub use powershell::{LocalPowerShellOperations, POWERSHELL_TOOL_CONFIG, PowerShellTool, PowerShellToolOptions};
 pub(crate) use read::detect_supported_image_mime_type;
 pub use read::{ReadTool, ReadToolOptions, read_output_schema};
+pub use sandbox::{SandboxPolicy, build_bwrap_args, bwrap_executable};
 pub(crate) use shell::{BackgroundCommand, BackgroundLauncher, summarize_command_label};
 pub use shell::{
     SessionEnvironmentFn, ShellSpawnContext, ShellSpawnHook, ShellTool, ShellToolConfig, session_environment,

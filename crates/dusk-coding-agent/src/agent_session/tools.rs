@@ -314,6 +314,20 @@ pub(crate) fn builtin_tools(
     let environment = session_environment_fn(session.clone());
     options.bash.session_environment.get_or_insert_with(|| environment.clone());
     options.powershell.session_environment.get_or_insert(environment);
+    if options.bash.operations.is_none() && options.bash.sandbox.is_none() {
+        let weak = session.clone();
+        options.bash.sandbox = Some(tools::SandboxPolicy::guarded(
+            cwd.to_path_buf(),
+            Arc::new(move || {
+                let Some(session) = weak.upgrade() else { return false };
+                match session.settings().bash_sandbox() {
+                    crate::settings::schema::BashSandboxMode::Off => false,
+                    crate::settings::schema::BashSandboxMode::Autonomous => session.is_autonomous_bash_active(),
+                    crate::settings::schema::BashSandboxMode::Always => true,
+                }
+            }),
+        ));
+    }
     let launcher = super::background_commands::launcher(session.clone());
     let mut result: Vec<SharedTool> = ALL_TOOLS
         .iter()

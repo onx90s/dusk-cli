@@ -83,6 +83,15 @@ impl SettingsManager {
         crate::agent_session::auth::configure_codemode_from_settings(self);
     }
 
+    /// Optional Linux `bwrap` sandbox mode for `bash` (`off`, `autonomous`, or `always`).
+    pub fn bash_sandbox(&self) -> crate::settings::schema::BashSandboxMode {
+        self.state().global_typed.bash_sandbox.unwrap_or_default()
+    }
+
+    pub fn set_bash_sandbox(&self, mode: crate::settings::schema::BashSandboxMode) {
+        self.set_global_value("bashSandbox", Some(json!(mode)));
+    }
+
     pub fn antigravity_credits(&self) -> bool {
         self.state().global_typed.antigravity_credits.unwrap_or(false)
     }

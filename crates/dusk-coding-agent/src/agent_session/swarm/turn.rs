@@ -364,7 +364,14 @@ fn member_tools(
     isolated: bool,
 ) -> Vec<SharedTool> {
     let custom = lock(&session.tools).tool_options.clone();
-    let options = custom.unwrap_or_else(|| crate::tools::ToolsOptions::from_settings(session.settings()));
+    let mut options = custom.unwrap_or_else(|| crate::tools::ToolsOptions::from_settings(session.settings()));
+    if options.bash.operations.is_none() && options.bash.sandbox.is_none() {
+        let settings = session.settings().clone();
+        options.bash.sandbox = Some(crate::tools::SandboxPolicy::guarded(
+            cwd.to_path_buf(),
+            Arc::new(move || settings.bash_sandbox() != crate::settings::schema::BashSandboxMode::Off),
+        ));
+    }
     let mut tools: Vec<SharedTool> = tool_names(member.role)
         .iter()
         .filter(|name| (**name != "bash" || isolated) && repo_tool_allowed(session, name))

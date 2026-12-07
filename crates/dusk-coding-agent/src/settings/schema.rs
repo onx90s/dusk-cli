@@ -172,6 +172,18 @@ pub struct ThinkingBudgetsSettings {
     pub high: Option<u64>,
 }
 
+/// Optional Linux `bwrap` filesystem sandbox mode for `bash`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BashSandboxMode {
+    #[default]
+    Off,
+    /// Sandbox `bash` during autonomous runs (`/goal`, `/swarm`, and workflow subagent gates).
+    Autonomous,
+    /// Sandbox every `bash` tool execution.
+    Always,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum MermaidRenderingMode {
@@ -424,6 +436,9 @@ pub struct Settings {
     /// Maximum concurrent `codemode` QuickJS workers (clamped to `1..=16`). Global only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codemode_max_workers: Option<usize>,
+    /// Optional Linux `bwrap` filesystem sandbox for `bash` (`off`, `autonomous`, or `always`). Global only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bash_sandbox: Option<BashSandboxMode>,
     /// Keyed by `provider/modelId`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_thinking_levels: Option<BTreeMap<String, ThinkingLevel>>,
@@ -573,6 +588,7 @@ pub const PI_SETTINGS_KEYS: &[&str] = &[
     "swarmModel",
     "swarmThinkingLevel",
     "codemodeMaxWorkers",
+    "bashSandbox",
     "modelThinkingLevels",
     "transport",
     "sessionShareDestination",
