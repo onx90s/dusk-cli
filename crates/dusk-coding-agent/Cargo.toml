@@ -12,6 +12,9 @@ autobins = false
 autotests = false
 
 [features]
+default = ["experimental"]
+# Experimental Chord/Durable client-server runtime (behind `PI_EXPERIMENTAL=1`).
+experimental = ["dep:pi-chord", "dep:pi-client", "dep:pi-durable", "dep:pi-protocol", "dep:pi-server"]
 # Compile the Dusk native customization into the executable, with no plugin host at startup.
 onx-native = []
 # Optional local microphone capture and CPU speech recognition.
@@ -41,6 +44,7 @@ name = "crash_hook"
 
 [[test]]
 name = "experimental_radius"
+required-features = ["experimental"]
 
 [[test]]
 name = "interactive_keybindings"
@@ -52,17 +56,18 @@ name = "native_memory"
 anyhow.workspace = true
 async-trait.workspace = true
 futures.workspace = true
+dusk-diff = { path = "../dusk-diff" }
 dusk-memory = { path = "../dusk-memory" }
 pi-agent.workspace = true
 pi-ai.workspace = true
-pi-chord = { path = "../dusk-chord", features = ["js"] }
-pi-client = { path = "../dusk-client" }
+pi-chord = { path = "../dusk-chord", features = ["js"], optional = true }
+pi-client = { path = "../dusk-client", optional = true }
 pi-codemode = { path = "../dusk-codemode" }
-pi-durable = { path = "../dusk-durable" }
+pi-durable = { path = "../dusk-durable", optional = true }
 pi-js = { path = "../dusk-js" }
 pi-mcp = { path = "../dusk-mcp" }
-pi-protocol = { path = "../dusk-protocol" }
-pi-server = { path = "../dusk-server" }
+pi-protocol = { path = "../dusk-protocol", optional = true }
+pi-server = { path = "../dusk-server", optional = true }
 pi-tui = { path = "../dusk-tui" }
 reqwest.workspace = true
 serde.workspace = true

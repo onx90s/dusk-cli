@@ -1056,6 +1056,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "dusk-diff"
+version = "0.12.26"
+dependencies = [
+ "ring",
+ "serde_json",
+]
+
+[[package]]
 name = "dusk-memory"
 version = "0.12.26"
 dependencies = [
@@ -3407,6 +3415,7 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "cpal",
+ "dusk-diff",
  "dusk-memory",
  "flate2",
  "futures",
@@ -3460,6 +3469,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "base64 0.22.1",
+ "dusk-diff",
  "futures",
  "image",
  "notify",

@@ -324,9 +324,11 @@ fn report(diagnostics: &[RuntimeDiagnostic]) {
 }
 
 async fn run(raw: Vec<String>) -> anyhow::Result<i32> {
+    #[cfg(feature = "experimental")]
     if pi_coding_agent::experimental::process::run_internal_process_from_env(&raw).await? {
         return Ok(0);
     }
+    #[cfg(feature = "experimental")]
     if let Some(code) = pi_coding_agent::experimental::entry::run_experimental_entry(&raw).await {
         return Ok(code);
     }

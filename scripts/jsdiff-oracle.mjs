@@ -1,4 +1,4 @@
-// Writes jsdiff results for the Rust port in crates/dusk-durable/src/diff to compare against (docs/parity/jsdiff.md).
+// Writes jsdiff results for the Rust port in crates/dusk-diff to compare against (docs/parity/jsdiff.md).
 // Usage: node scripts/jsdiff-oracle.mjs <upstream pi checkout> <jsdiff package dir> > oracle.json
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -21,7 +21,7 @@ const patch = (old, next, context) =>
 		headerOptions: Diff.FILE_HEADERS_ONLY,
 	});
 
-// xorshift32, also in crates/dusk-durable/src/diff/tests.rs, so both sides build the same large pair.
+// xorshift32, also in crates/dusk-diff/src/tests.rs, so both sides build the same large pair.
 function xorshift(seed) {
 	let state = seed >>> 0;
 	return (n) => {

@@ -6,6 +6,9 @@
 /// Whether this executable was compiled with `--features onx-native`.
 pub const IS_ONX_NATIVE: bool = cfg!(feature = "onx-native");
 
+/// Whether the experimental Chord/Durable runtime is compiled in.
+pub const ALLOW_EXPERIMENTAL: bool = cfg!(feature = "experimental");
+
 /// Whether external extension files and the JS/Node extension runtimes are allowed.
 pub const ALLOW_EXTERNAL_EXTENSIONS: bool = !IS_ONX_NATIVE;
 

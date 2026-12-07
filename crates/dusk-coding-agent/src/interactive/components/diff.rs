@@ -1,7 +1,7 @@
 //! Colored diffs with intra-line highlighting (upstream `components/diff.ts`). Input lines look
 //! like `+12 text`, `-12 text`, ` 12 text`, or `     ...`, as the edit tool writes them.
 
-use pi_durable::diff::{ChangeKind, diff_words, leading_whitespace};
+use dusk_diff::{ChangeKind, diff_words, leading_whitespace};
 
 use crate::theme::{ThemeColor, theme};
 

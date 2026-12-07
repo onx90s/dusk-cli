@@ -26,6 +26,7 @@ mod compaction_recovery;
 mod compaction_summary;
 mod component_exports;
 mod deleted_cwd;
+#[cfg(feature = "experimental")]
 mod experimental;
 mod export_html;
 mod extension_markdown;

@@ -5,10 +5,9 @@ use unicode_normalization::UnicodeNormalization;
 
 use super::edit_context::{MAX_CANDIDATES, nearby_lines, recovery_context};
 
-pub use pi_durable::diff::{
+pub use dusk_diff::{
     DEFAULT_CONTEXT_LINES, EditDiff, generate_diff_string, generate_edit_diff, generate_unified_patch,
 };
-pub use pi_durable::tools::edit_diff::spawn_edit_diff;
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -232,4 +231,18 @@ pub fn apply_edits_to_normalized_content(
         bail!("No changes made to {path}. The replacements produced identical content.");
     }
     Ok((content.to_string(), new_content))
+}
+
+/// Computes the patch and display diff outside the caller's executor.
+pub async fn spawn_edit_diff(path: String, old: String, new: String) -> EditDiff {
+    let work = move || generate_edit_diff(&path, &old, &new);
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+        let (send, receive) = tokio::sync::oneshot::channel();
+        std::thread::spawn(move || send.send(work()));
+        return receive.await.expect("edit diff worker stopped");
+    };
+    match runtime.spawn_blocking(work).await {
+        Ok(diff) => diff,
+        Err(error) => std::panic::resume_unwind(error.into_panic()),
+    }
 }

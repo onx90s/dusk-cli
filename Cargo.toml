@@ -7,6 +7,7 @@ members = [
     "crates/dusk-client",
     "crates/dusk-codemode",
     "crates/dusk-coding-agent",
+    "crates/dusk-diff",
     "crates/dusk-durable",
     "crates/dusk-embedded",
     "crates/dusk-env",

@@ -16,6 +16,7 @@ pub mod completion;
 pub mod config;
 pub mod diagnostics;
 pub mod doctor;
+#[cfg(feature = "experimental")]
 pub mod experimental;
 pub mod export;
 pub mod extension_ui;
