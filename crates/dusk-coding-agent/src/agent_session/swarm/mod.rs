@@ -21,16 +21,26 @@
 //! reasoning level the model supports.
 
 pub(crate) mod board;
+mod helpers;
 mod prompt;
+mod session;
+#[cfg(test)]
+mod tests;
 mod tools;
 mod turn;
 mod workspace;
+
+use helpers::{
+    dash, group_matches, member_view, millis_now, normalize_name, release_summary, resolve_targets, sleep, spawn_actor,
+};
+use session::title_from;
+pub(crate) use session::{SwarmSlot, tool_names, workspace_digest};
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, bail, ensure};
 use pi_ai::{Message, Model, ThinkingLevel, Usage};
@@ -95,13 +105,13 @@ impl Phase {
     }
 }
 
-struct State {
+pub(super) struct State {
     title: String,
     task: String,
     phase: Phase,
     seq: u64,
-    members: Vec<Member>,
-    posts: Vec<Post>,
+    pub(super) members: Vec<Member>,
+    pub(super) posts: Vec<Post>,
     started: Instant,
     last_post: Instant,
     stalls: u32,
@@ -123,19 +133,19 @@ pub(crate) struct Swarm {
     pub id: String,
     dir: Option<PathBuf>,
     session: Weak<AgentSession>,
-    state: Mutex<State>,
+    pub(super) state: Mutex<State>,
     changed: Notify,
-    cancel: CancellationToken,
-    lanes: Arc<Semaphore>,
+    pub(super) cancel: CancellationToken,
+    pub(super) lanes: Arc<Semaphore>,
     model: Model,
     thinking: ThinkingLevel,
-    max_parallel: usize,
+    pub(super) max_parallel: usize,
     workspace: OnceCell<Option<workspace::Workspace>>,
     actors: Mutex<Vec<tokio::task::JoinHandle<()>>>,
 }
 
 impl Swarm {
-    fn new(
+    pub(super) fn new(
         id: String,
         dir: Option<PathBuf>,
         session: Weak<AgentSession>,
@@ -187,7 +197,7 @@ impl Swarm {
         self.cancel.is_cancelled()
     }
 
-    fn spawn(&self, work: impl Future<Output = ()> + Send + 'static) {
+    pub(super) fn spawn(&self, work: impl Future<Output = ()> + Send + 'static) {
         let mut actors = lock(&self.actors);
         if !self.cancelled() {
             actors.push(tokio::spawn(work));
@@ -246,13 +256,13 @@ impl Swarm {
         TURN_BUDGET.min(SWARM_DEADLINE.saturating_sub(elapsed)).max(Duration::from_secs(30))
     }
 
-    fn orphaned(&self) -> bool {
+    pub(super) fn orphaned(&self) -> bool {
         self.session.strong_count() == 0
     }
 
     // -- members -----------------------------------------------------------------------------
 
-    fn member_index(state: &State, name: &str) -> Option<usize> {
+    pub(super) fn member_index(state: &State, name: &str) -> Option<usize> {
         state.members.iter().position(|member| member.name.eq_ignore_ascii_case(name))
     }
 
@@ -642,7 +652,7 @@ impl Swarm {
         self.post("monitor", PostKind::Note, &report, Some(vec!["all".into()]));
     }
 
-    fn record_error(&self, text: String) {
+    pub(super) fn record_error(&self, text: String) {
         let mut state = lock(&self.state);
         state.errors.push(text);
         if state.errors.len() > 12 {
@@ -879,483 +889,5 @@ impl Swarm {
             // The monitor's own posts wake no one, so a model turn for it would only spend tokens.
             self.post("monitor", PostKind::Stall, &text, Some(vec!["coordinator".into(), target]));
         }
-    }
-}
-
-/// The report the monitor ships when the coordinator did not write one: what was delivered, what was
-/// verified, and what is still open.
-fn release_summary(state: &State) -> String {
-    let mut shipped = String::new();
-    let mut open = String::new();
-    for member in &state.members {
-        match (member.role, member.state, member.killed_reason.as_deref()) {
-            (Role::Worker, MemberState::Killed, Some("front verified" | "piece frozen")) => {
-                shipped.push_str(&format!(
-                    "- `{}` — @{} delivered and verified\n",
-                    dash(&member.brief.owns),
-                    member.name
-                ));
-            }
-            (Role::Worker, _, _) => {
-                open.push_str(&format!("- @{} — `{}` not verified\n", member.name, dash(&member.brief.owns)));
-            }
-            _ => {}
-        }
-    }
-    let mut report = String::from("The work that passed verification:\n");
-    report.push_str(if shipped.is_empty() { "- nothing was verified\n" } else { &shipped });
-    if !open.is_empty() {
-        report.push_str("\nStill open:\n");
-        report.push_str(&open);
-    }
-    report.push_str(&format!("\nBoard: {} posts. Same files stay on disk.", state.posts.len()));
-    report
-}
-
-fn member_view(member: &Member) -> MemberView {
-    MemberView {
-        name: member.name.clone(),
-        role: member.role,
-        state: member.state,
-        turns: member.turns,
-        last_post: member.last_post,
-        turn_started: member.turn_started,
-        working_on: member.working_on.clone(),
-        owns: member.brief.owns.clone(),
-        done_when: member.brief.done_when.clone(),
-        killed_reason: member.killed_reason.clone(),
-    }
-}
-
-fn dash(text: &str) -> String {
-    if text.trim().is_empty() { "unrestricted".to_string() } else { text.trim().to_string() }
-}
-
-fn normalize_name(name: &str) -> anyhow::Result<String> {
-    let name = name.trim().trim_start_matches('@').to_ascii_lowercase();
-    ensure!(!name.is_empty(), "A member needs a name");
-    ensure!(name.len() <= 32, "A member name is at most 32 characters");
-    ensure!(
-        name.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_'),
-        "Member names use letters, numbers, '-' and '_'"
-    );
-    Ok(name)
-}
-
-/// `@workers` / `@verifiers` also match the group; a post never addresses its own sender.
-fn resolve_targets(members: &[Member], targets: &[String], from: &str) -> Vec<String> {
-    let mut resolved = Vec::new();
-    for target in targets {
-        let lower = target.to_ascii_lowercase();
-        if lower == from {
-            continue;
-        }
-        if members.iter().any(|member| member.name.eq_ignore_ascii_case(&lower)) {
-            if !resolved.contains(&lower) {
-                resolved.push(lower);
-            }
-            continue;
-        }
-        if matches!(lower.as_str(), "workers" | "verifiers" | "monitor" | "coordinator") {
-            if lower != from && !resolved.contains(&lower) {
-                resolved.push(lower);
-            }
-            continue;
-        }
-        if lower == "all" && !resolved.contains(&lower) {
-            resolved.push(lower);
-        }
-    }
-    resolved
-}
-
-fn group_matches(target: &str, role: Role) -> bool {
-    target == role.group()
-}
-
-fn millis_now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_millis() as u64)
-}
-
-async fn sleep(duration: Duration) {
-    tokio::time::sleep(duration).await;
-}
-
-fn spawn_actor(swarm: Arc<Swarm>, name: String, wake: Arc<Notify>) {
-    let owner = swarm.clone();
-    owner.spawn(async move {
-        loop {
-            if swarm.cancelled() || swarm.orphaned() {
-                return;
-            }
-            let runnable = {
-                let state = lock(&swarm.state);
-                let Some(index) = Swarm::member_index(&state, &name) else { return };
-                let member = &state.members[index];
-                if member.cancel.is_cancelled() || member.role == Role::Monitor {
-                    return;
-                }
-                member.is_runnable()
-            };
-            if !runnable {
-                tokio::select! {
-                    () = swarm.cancel.cancelled() => return,
-                    () = wake.notified() => {}
-                    () = sleep(Duration::from_millis(400)) => {}
-                }
-                continue;
-            }
-            let role = {
-                let state = lock(&swarm.state);
-                Swarm::member_index(&state, &name).map(|index| state.members[index].role)
-            };
-            let _permit = match role {
-                Some(Role::Worker) | Some(Role::Verifier) if swarm.max_parallel > 0 => {
-                    tokio::select! {
-                        () = swarm.cancel.cancelled() => return,
-                        permit = swarm.lanes.clone().acquire_owned() => match permit {
-                            Ok(permit) => Some(permit),
-                            Err(_) => return,
-                        },
-                    }
-                }
-                _ => None,
-            };
-            if let Err(error) = turn::run_turn(&swarm, &name).await {
-                swarm.record_error(format!("@{name}: {error:#}"));
-                if name != "coordinator" && !swarm.cancelled() {
-                    swarm.post(
-                        "monitor",
-                        PostKind::Question,
-                        &format!("@{name} could not deliver this turn: {error:#}"),
-                        Some(vec!["coordinator".into()]),
-                    );
-                }
-                swarm.park(&name, "", Usage::default());
-            }
-        }
-    });
-}
-
-// -- AgentSession surface ------------------------------------------------------------------
-
-impl AgentSession {
-    pub(crate) fn swarm(&self) -> Option<Arc<Swarm>> {
-        lock(&self.swarm.inner).clone()
-    }
-
-    fn swarm_handle(&self) -> anyhow::Result<Arc<Swarm>> {
-        self.swarm().context("No swarm is running in this conversation")
-    }
-
-    pub(crate) fn swarm_active(&self) -> bool {
-        self.swarm().is_some_and(|swarm| !swarm.snapshot().finished)
-    }
-
-    pub(crate) fn swarm_snapshot(&self) -> Option<SwarmSnapshot> {
-        self.swarm().map(|swarm| swarm.snapshot())
-    }
-
-    pub(crate) fn swarm_posts(&self, limit: usize, only: Option<&str>) -> Vec<PostView> {
-        self.swarm().map(|swarm| swarm.posts(limit, only)).unwrap_or_default()
-    }
-
-    pub(crate) fn swarm_member_log(&self, name: &str) -> Vec<String> {
-        self.swarm().map(|swarm| swarm.member_transcript(name)).unwrap_or_default()
-    }
-
-    pub(crate) fn swarm_is_active(&self) -> bool {
-        self.swarm_active()
-    }
-
-    /// Send an operator message to the coordinator, or to one member with `@name`.
-    pub(crate) fn swarm_deliver(&self, text: &str) -> anyhow::Result<String> {
-        self.swarm_handle()?.deliver(text)
-    }
-
-    pub(crate) fn swarm_kill(&self, name: &str) -> anyhow::Result<()> {
-        self.swarm_handle()?.kill_member(name, "killed by the operator", "operator")
-    }
-
-    pub(crate) fn swarm_stop(&self) -> anyhow::Result<()> {
-        let swarm = self.swarm_handle()?;
-        swarm.stop("stopped by the operator");
-        Ok(())
-    }
-
-    pub(super) fn cancel_swarm(&self) {
-        if let Some(swarm) = self.swarm() {
-            swarm.stop("the session closed");
-        }
-    }
-
-    pub(super) async fn shutdown_swarm(&self) {
-        if let Some(swarm) = self.swarm() {
-            swarm.shutdown().await;
-        }
-    }
-
-    /// Turn this conversation into the coordinator of a new swarm and start the plan.
-    pub(crate) fn start_swarm(self: &Arc<Self>, task: &str) -> anyhow::Result<String> {
-        let task = task.trim();
-        ensure!(!task.is_empty(), "Usage: /swarm <task>");
-        ensure!(!self.disposed.load(std::sync::atomic::Ordering::Acquire), "The session is disposed");
-        if let Some(existing) = self.swarm() {
-            ensure!(existing.snapshot().finished, "A swarm is already running; /swarm stop it first");
-        }
-        let model = swarm_model(self)?;
-        let thinking = swarm_thinking(self, &model)?;
-        let render = format!("{}/{}", model.provider, model.id);
-        let id = format!("{}-swarm", crate::session::ids::uuid_v7());
-        let dir = {
-            let session = self.session_manager();
-            session.is_persisted().then(|| session.session_dir().join("swarm").join(&id))
-        };
-        if let Some(dir) = &dir {
-            fs::create_dir_all(dir).with_context(|| format!("Cannot create {}", dir.display()))?;
-        }
-        let swarm = Arc::new(Swarm::new(id.clone(), dir, Arc::downgrade(self), task, model, thinking));
-        *lock(&self.swarm.inner) = Some(swarm.clone());
-
-        // The coordinator, the verifier that will audit deliveries, and the stall monitor.
-        let mut state = lock(&swarm.state);
-        let cancel = swarm.cancel.clone();
-        state.members.push(Member::new(
-            "coordinator",
-            Role::Coordinator,
-            Brief {
-                owns: "the plan, the assignments, the final report".into(),
-                must_not_touch: "product code; workers own every file".into(),
-                done_when: "every front is verified and the report is posted".into(),
-                instructions: task.to_string(),
-            },
-            &render,
-            cancel.child_token(),
-        ));
-        state.members.push(Member::new(
-            "verifier",
-            Role::Verifier,
-            Brief {
-                owns: "tests and diff review of every delivery".into(),
-                must_not_touch: "product code; report problems to the worker instead".into(),
-                done_when: "every delivery has a verdict".into(),
-                instructions: "Run the project's own checks; never weaken a test to make it pass.".into(),
-            },
-            &render,
-            cancel.child_token(),
-        ));
-        state.members.push(Member::new(
-            "monitor",
-            Role::Monitor,
-            Brief {
-                owns: "stall detection".into(),
-                must_not_touch: "product code".into(),
-                done_when: "the swarm finished".into(),
-                instructions: String::new(),
-            },
-            &render,
-            cancel.child_token(),
-        ));
-        let wakes: Vec<(String, Arc<Notify>)> =
-            state.members.iter().map(|member| (member.name.clone(), member.wake.clone())).collect();
-        drop(state);
-        for (name, wake) in wakes {
-            spawn_actor(swarm.clone(), name, wake);
-        }
-        swarm.post("operator", PostKind::Task, task, Some(vec!["coordinator".into()]));
-        swarm.touch();
-        swarm.spawn(swarm.clone().monitor_loop());
-        Ok(id)
-    }
-}
-
-fn parse_provider_model(raw: &str) -> Option<(String, String)> {
-    let (provider, id) = raw.trim().split_once('/')?;
-    (!provider.is_empty() && !id.is_empty()).then(|| (provider.to_string(), id.to_string()))
-}
-
-fn swarm_model_spec(session: &AgentSession) -> (String, String) {
-    if let Ok(raw) = std::env::var("DUSK_SWARM_MODEL")
-        && let Some(spec) = parse_provider_model(&raw)
-    {
-        return spec;
-    }
-    if let Some(raw) = session.settings().swarm_model()
-        && let Some(spec) = parse_provider_model(&raw)
-    {
-        return spec;
-    }
-    (SWARM_PROVIDER.to_string(), SWARM_MODEL.to_string())
-}
-
-fn swarm_model(session: &AgentSession) -> anyhow::Result<Model> {
-    let (provider, id) = swarm_model_spec(session);
-    session
-        .model_runtime()
-        .registry()
-        .all_models()
-        .iter()
-        .find(|model| model.provider == provider && model.id == id)
-        .cloned()
-        .with_context(|| format!("Swarm agents need {provider}/{id}, which is not in the model registry"))
-}
-
-fn swarm_thinking(session: &AgentSession, model: &Model) -> anyhow::Result<ThinkingLevel> {
-    if let Some(configured) = session.settings().swarm_thinking_level() {
-        return Ok(pi_ai::models::clamp_thinking_level(model, configured));
-    }
-    highest_thinking(model)
-}
-
-fn highest_thinking(model: &Model) -> anyhow::Result<ThinkingLevel> {
-    let level = pi_ai::models::supported_thinking_levels(model).last().copied().unwrap_or(ThinkingLevel::Off);
-    ensure!(level >= ThinkingLevel::High, "Swarm model {} does not support high reasoning", model.id);
-    Ok(level)
-}
-
-fn title_from(task: &str) -> String {
-    let line = task.lines().next().unwrap_or(task).trim();
-    let mut title: String = line.chars().take(72).collect();
-    if title.len() < line.len() {
-        title.push('…');
-    }
-    title
-}
-
-/// The tools a member may call, by role. Scope isolation is enforced on the call, not here.
-pub(crate) fn tool_names(role: Role) -> &'static [&'static str] {
-    match role {
-        Role::Coordinator => &[],
-        Role::Worker => &["read", "grep", "find", "ls", "edit", "write", "bash"],
-        Role::Verifier => &["read", "grep", "find", "ls", "bash"],
-        Role::Monitor => &[],
-    }
-}
-
-/// A one-shot view of the workspace, so the coordinator can plan without tool calls: the entry names
-/// at the repository root and whether the tree is a git checkout.
-pub(crate) fn workspace_digest(cwd: &std::path::Path) -> String {
-    let mut entries: Vec<String> = std::fs::read_dir(cwd)
-        .map(|read| {
-            read.filter_map(|entry| entry.ok())
-                .filter(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
-                .map(|entry| {
-                    let name = entry.file_name().to_string_lossy().to_string();
-                    if entry.path().is_dir() { format!("{name}/") } else { name }
-                })
-                .take(40)
-                .collect()
-        })
-        .unwrap_or_default();
-    entries.sort();
-    let git = if cwd.join(".git").exists() { "git checkout" } else { "not a git checkout" };
-    let agents = if cwd.join("AGENTS.md").exists() { ", has AGENTS.md" } else { "" };
-    let listing = if entries.is_empty() { "(empty)".to_string() } else { entries.join(" ") };
-    format!("Workspace {} ({git}{agents}). Entries: {listing}", cwd.display())
-}
-
-/// Session-scoped slot holding the active swarm, if any.
-#[derive(Default)]
-pub(crate) struct SwarmSlot {
-    inner: Mutex<Option<Arc<Swarm>>>,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn member(name: &str, role: Role) -> Member {
-        Member::new(name, role, Brief::default(), "opencode-go/deepseek-v4.1-flash", CancellationToken::new())
-    }
-
-    #[test]
-    fn names_are_normalized_and_checked() {
-        assert_eq!(normalize_name("@Parser").expect("name"), "parser");
-        assert!(normalize_name("fix-1").is_ok());
-        assert!(normalize_name("two words").is_err());
-        assert!(normalize_name("").is_err());
-    }
-
-    #[test]
-    fn a_post_never_addresses_its_sender_and_groups_expand() {
-        let members = vec![
-            member("coordinator", Role::Coordinator),
-            member("parser", Role::Worker),
-            member("verifier", Role::Verifier),
-        ];
-        let targets = resolve_targets(&members, &["workers".into(), "parser".into(), "worker".into()], "parser");
-        assert_eq!(targets, vec!["workers".to_string()]);
-        let targets = resolve_targets(&members, &["all".into()], "verifier");
-        assert_eq!(targets, vec!["all".to_string()]);
-    }
-
-    #[test]
-    fn a_delivery_always_reaches_a_live_verifier() {
-        let members = vec![member("verifier", Role::Verifier), member("parser", Role::Worker)];
-        let targets = resolve_targets(&members, &["coordinator".into()], "parser");
-        assert_eq!(targets, vec!["coordinator".to_string()]);
-        assert!(group_matches("verifiers", Role::Verifier));
-    }
-
-    #[test]
-    fn counts_each_turn_once_and_retires_a_worker_before_the_next_turn() {
-        let swarm = Swarm::new("test".into(), None, Weak::new(), "test", Model::default(), ThinkingLevel::Off);
-        let mut worker = member("parser", Role::Worker);
-        worker.turns = turn_cap(Role::Worker) - 1;
-        lock(&swarm.state).members.push(worker);
-        assert!(swarm.activate("parser").is_some());
-
-        let usage = Usage { total_tokens: 12, ..Usage::default() };
-        swarm.park("parser", "done", usage);
-        swarm.park("parser", "", usage);
-        assert_eq!(lock(&swarm.state).members[0].turns, turn_cap(Role::Worker));
-        assert!(swarm.activate("parser").is_none());
-
-        let state = lock(&swarm.state);
-        assert_eq!(state.members[0].state, MemberState::Killed);
-        assert_eq!(state.members[0].killed_reason.as_deref(), Some("turn limit reached"));
-        assert_eq!(state.total_tokens, 12);
-        assert!(state.posts.iter().any(|post| post.kind == PostKind::Question));
-    }
-
-    #[test]
-    fn deliveries_and_verdicts_leave_the_coordinator_parked() {
-        let swarm = Swarm::new("test".into(), None, Weak::new(), "test", Model::default(), ThinkingLevel::Off);
-        {
-            let mut state = lock(&swarm.state);
-            for (name, role) in
-                [("coordinator", Role::Coordinator), ("parser", Role::Worker), ("verifier", Role::Verifier)]
-            {
-                let mut member = member(name, role);
-                member.state = MemberState::Waiting;
-                state.members.push(member);
-            }
-        }
-        swarm.post("parser", PostKind::Delivery, "Done @coordinator, parser.rs is ready", None);
-        swarm.post("verifier", PostKind::Verdict, "FAIL @parser: tests break. cc @coordinator", None);
-        let state = lock(&swarm.state);
-        let inbox = |name: &str| state.members.iter().find(|member| member.name == name).unwrap().inbox.len();
-        assert_eq!(inbox("coordinator"), 0);
-        assert_eq!((inbox("verifier"), inbox("parser")), (1, 1));
-    }
-
-    #[test]
-    fn the_coordinator_plans_deep_and_then_runs_lighter() {
-        let model = Model { reasoning: true, ..Model::default() };
-        let swarm = Swarm::new("test".into(), None, Weak::new(), "test", model, ThinkingLevel::Max);
-        assert_eq!(swarm.thinking_for(Role::Coordinator, true), ThinkingLevel::Max);
-        assert_ne!(swarm.thinking_for(Role::Coordinator, false), ThinkingLevel::Max);
-    }
-
-    #[test]
-    fn a_full_board_stops_with_one_final_post() {
-        let swarm = Swarm::new("test".into(), None, Weak::new(), "test", Model::default(), ThinkingLevel::Off);
-        for _ in 0..=MAX_POSTS {
-            swarm.post("operator", PostKind::Note, "fixture", None);
-        }
-        let state = lock(&swarm.state);
-        assert!(state.finished && swarm.cancelled());
-        assert_eq!(state.posts.len(), MAX_POSTS + 1);
-        assert_eq!(state.posts.last().unwrap().text, "Swarm stopped: the board reached its post limit");
     }
 }

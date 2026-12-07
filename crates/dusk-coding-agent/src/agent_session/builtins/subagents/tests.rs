@@ -1,12 +1,18 @@
-use super::repo::{RepoKind, RepoTool};
 use std::collections::BTreeMap;
 
+use futures::future::join_all;
+use pi_agent::{AgentLoopConfig, SharedTool};
+use pi_ai::ApiProvider;
 use pi_ai::auth::{ApiKeyCredential, Credential, InMemoryCredentialStore};
 use pi_ai::providers::faux::{FauxProvider, FauxResponse};
+use tokio::time::timeout;
 
+use super::mentions::{AGENT_MENTION, agent_mention_prompt, strip_agent_mentions};
+use super::repo::{RepoKind, RepoTool};
+use super::worker::{run_worker, worker_context};
 use super::*;
 use crate::agent_session::{
-    AgentSessionServices, CreateAgentSessionOptions, ModelRuntimeOptions, NoTools, create_agent_session,
+    AgentSessionServices, CreateAgentSessionOptions, ModelRuntime, ModelRuntimeOptions, NoTools, create_agent_session,
 };
 use crate::resources::{ResourceLoader, ResourceLoaderOptions};
 use crate::session::SessionManager;

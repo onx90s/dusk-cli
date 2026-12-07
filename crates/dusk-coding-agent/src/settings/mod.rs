@@ -30,7 +30,9 @@ pub use accessors::{
 };
 pub use defaults::DEFAULT_THINKING_LEVEL;
 #[cfg(any(test, feature = "extensions-js"))]
-pub(crate) use deferred::{HostStorage, Read, Thrown};
+pub(crate) use deferred::HostStorage;
+#[cfg(feature = "extensions-js")]
+pub(crate) use deferred::{Read, Thrown};
 pub use manager::{SettingsError, SettingsManager, SettingsOptions};
 pub use schema::Settings;
 pub use storage::{FileSettingsStorage, InMemorySettingsStorage, SettingsEdit, SettingsScope, SettingsStorage};
