@@ -1,6 +1,7 @@
 //! Release tooling: `cargo xtask plan | prepare | notes | check-tag`. Versions come from
 //! conventional commits since the last `v*` tag; see `usage()` for arguments.
 
+mod docs_check;
 mod models;
 mod parity;
 mod vendor_assets;
@@ -25,7 +26,8 @@ fn usage() -> String {
   check-tag <tag>                                          fail unless the tag matches the workspace version
   models <upstream-data-dir> [--out <path>]                regenerate crates/dusk-ai/models.json from upstream
   vendor-js <upstream-root> [--out <path>]                 bundle the upstream JavaScript the extension host embeds
-  parity --upstream <path> [--out <file>] [--strict]       write a Markdown gap report against an upstream pi checkout"
+  parity --upstream <path> [--out <file>] [--strict]       write a Markdown gap report against an upstream pi checkout
+  docs-check                                               verify workspace members, DEFAULT_TOOLS, and features in docs/ARQUITETURA.md"
         .into()
 }
 
@@ -242,6 +244,7 @@ fn run(args: &[String]) -> Result<(), String> {
         Some("models") => models::run(&args[1..], &root()),
         Some("vendor-js") => vendor_js::run(&args[1..], &root()),
         Some("parity") => parity::run(&args[1..], &root()),
+        Some("docs-check") => docs_check::run(&root()),
         _ => Err(usage()),
     }
 }

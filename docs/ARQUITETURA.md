@@ -1,6 +1,6 @@
 # Arquitetura do Dusk CLI — mapa completo
 
-Análise estática do repositório em `3b85b2c` (v0.12.26), com as alterações locais ainda não commitadas do worktree. Nenhum build nem teste foi executado para produzir este documento; os números de linhas e contagens vêm da leitura dos arquivos.
+Mapa arquitetural do repositório (v0.12.26), mantido em sincronia com o workspace e validado por `cargo xtask docs-check`.
 
 Este é o mapa de "como tudo funciona": por onde o processo entra, quem monta o quê, o caminho de um prompt até a resposta, onde cada estado é gravado e onde tocar para mudar cada comportamento. Nomes de tipos, flags e arquivos aparecem como no código; a prosa está em português.
 
@@ -10,11 +10,11 @@ Este é o mapa de "como tudo funciona": por onde o processo entra, quem monta o 
 
 - **Produto**: `dusk`, uma CLI de coding agent interativa com modos headless (texto, JSON, RPC, ACP).
 - **Origem**: porte em Rust do [earendil-works/pi](https://github.com/earendil-works/pi) (TypeScript), sobre o fork MIT `yannelli/pi-rust`. O binário e a documentação usam **Dusk**; bibliotecas, variáveis de ambiente, caminhos e protocolo continuam com nomes `pi` por compatibilidade.
-- **Código**: workspace com 19 membros, ~556 mil linhas de Rust em `crates/`, sendo ~205 mil só em `dusk-coding-agent`.
+- **Código**: workspace com **21 membros**, sendo `dusk-coding-agent` o único crate de aplicação (~181 mil linhas de Rust em `src/`) e os demais bibliotecas ou binários/ferramentas auxiliares.
 - **Binário**: `pi-coding-agent` produz o executável `dusk` (`crates/dusk-coding-agent/src/main.rs`).
-- **Regra de nomes**: diretório `crates/dusk-*`, biblioteca `pi-*`. `dusk-coding-agent` é o único crate de aplicação; os demais são bibliotecas (ou binários auxiliares).
+- **Regra de nomes**: diretório `crates/dusk-*`, biblioteca `pi-*` (e crates novos `dusk-diff`, `dusk-memory` já com nome `dusk-*`).
 
-O que o Dusk acrescenta ao upstream está catalogado no [README](../README.md#additions) e no [allowlist de paridade](parity/allowlist.json). Em resumo: `web_search`/`open_page` nativos, [memória nativa de workspace](MEMORIA-NATIVA.md), subagentes e `/swarm` no perfil nativo, ACP mode, `/diff`, `/review`, `/undo`, `/retry`, `/context`, marketplace de extensões, `dusk doctor|sessions|stats|usage|completion`, run limits, output schema, fast mode, provedores Cursor/Antigravity e o AgentBot (WhatsApp) no Linux.
+O que o Dusk acrescenta ao upstream está catalogado no [README](../README.md#additions) e no [allowlist de paridade](parity/allowlist.json). Em resumo: `web_search`/`open_page` nativos, [memória nativa de workspace](MEMORIA-NATIVA.md) (`dusk-memory`, CLI `dusk memory` e tool `memory`), subagentes, `/goal` e `/swarm` no perfil nativo, sandbox opcional via `bwrap` no Linux (`bashSandbox`), ACP mode + cliente ACP (`acp_client/`), `/diff`, `/review`, `/undo`, `/retry`, `/context`, entrada de voz opcional (`voice`), suporte a servidor local (`llama/`), marketplace de extensões, `dusk doctor|sessions|stats|usage|completion`, run limits, output schema, fast mode e provedores Cursor/Antigravity.
 
 ---
 
@@ -22,42 +22,49 @@ O que o Dusk acrescenta ao upstream está catalogado no [README](../README.md#ad
 
 ```
 pi-coding-agent  (bin dusk)
+  ├─► dusk-diff        (diff minimalista sem dependências)
+  ├─► dusk-memory      (SQLite FTS5 + busca vetorial zero-alloc + retenção)
   ├─► pi-agent ──► pi-ai ──► pi-schema, pi-telemetry
   ├─► pi-tui
-  ├─► pi-js  ◄── feature "js" ── pi-chord
   ├─► pi-mcp
   ├─► pi-codemode
-  └─► stack experimental
+  ├─► [feature extensions-js] pi-js  ◄── feature "js" ── pi-chord
+  ├─► [feature voice]         cpal, sherpa-onnx
+  └─► [feature experimental]  stack experimental
         pi-chord ────► pi-schema, pi-telemetry, [pi-js]
-        pi-durable ──► pi-chord, pi-agent, pi-ai, pi-codemode
+        pi-durable ──► dusk-diff, pi-chord, pi-agent, pi-ai, pi-codemode
         pi-server ───► pi-protocol, pi-chord
         pi-client ───► pi-protocol, pi-chord
         pi-protocol ─► pi-chord
 ```
+
+No build nativo enxuto (`--no-default-features --features onx-native`), o binário `dusk` linka apenas **7 crates do workspace** (`dusk-diff`, `dusk-memory`, `pi-agent`, `pi-ai`, `pi-codemode`, `pi-mcp`, `pi-tui`), removendo `pi-js` (QuickJS/oxc/Node) e todo o stack `experimental`.
 
 Fora do caminho do CLI: `pi-env` (execução remota via SSH, sem dependente), `pi-env-daemon` (binário `pi-env`, artefato de release separado), `pi-embedded` (sessões in-process + ABI C), `pi-evals` (QA, depende de `pi-coding-agent` no sentido inverso) e o runtime `host2`/chord2 do `pi-chord` (só testes próprios).
 
 | Crate | Lib | Responsabilidade | Está no `dusk`? |
 |---|---|---|---|
 | `dusk-coding-agent` | `pi_coding_agent` | CLI, sessões, ferramentas, extensões, TUI, modos, recursos | é o binário |
+| `dusk-diff` | `dusk_diff` | algoritmo de diff sem dependências (`edit_diff` e renderers) | sim (sempre) |
+| `dusk-memory` | `dusk_memory` | memória nativa SQLite (FTS5 + vetores + retenção de auto-notas) | sim (sempre) |
 | `dusk-agent` | `pi_agent` | loop do agente, streaming de turno, execução/validação de tools, eventos | sim |
 | `dusk-ai` | `pi_ai` | tipos de mensagem, streaming, 13 protocolos de wire, auth/OAuth, catálogo de modelos | sim |
 | `dusk-tui` | `pi_tui` | componentes, render diferencial, editor, markdown, imagens, teclado, loop de UI | sim |
-| `dusk-js` | `pi_js` | QuickJS embutido + módulos Node + TypeScript; backend Node opcional | sim |
 | `dusk-mcp` | `pi_mcp` | cliente MCP (stdio/HTTP), OAuth, cache de tools | sim |
 | `dusk-codemode` | `pi_codemode` | sandbox de scripts JS que chamam tools | sim |
 | `dusk-schema` | `pi_schema` | JSON Schema compatível com TypeBox | indireto (via `pi-ai`) |
-| `dusk-chord` | `pi_chord` | facets, serviços, estado replicado, RPC, plugins | sim (experimental) |
-| `dusk-durable` | `pi_durable` | sessões duráveis (SQLite/JSONL/memória), harness, tools de código | sim (diff no caminho normal) |
-| `dusk-server` | `pi_server` | servidor local de sessões duráveis | sim (experimental) |
-| `dusk-client` | `pi_client` | cliente do protocolo remoto + transporte Unix | sim (experimental) |
-| `dusk-protocol` | `pi_protocol` | envelopes CBOR e framing (protocolo 8) | sim (experimental) |
+| `dusk-js` | `pi_js` | QuickJS embutido + módulos Node + TypeScript; backend Node opcional | feature `extensions-js` |
+| `dusk-chord` | `pi_chord` | facets, serviços, estado replicado, RPC, plugins | feature `experimental` |
+| `dusk-durable` | `pi_durable` | sessões duráveis (SQLite/JSONL/memória), harness, tools de código | feature `experimental` |
+| `dusk-server` | `pi_server` | servidor local de sessões duráveis | feature `experimental` |
+| `dusk-client` | `pi_client` | cliente do protocolo remoto + transporte Unix | feature `experimental` |
+| `dusk-protocol` | `pi_protocol` | envelopes CBOR e framing (protocolo 8) | feature `experimental` |
 | `dusk-telemetry` | `pi_telemetry` | contratos de span/métrica | indireto |
 | `dusk-env` | `pi_env` | `ExecutionEnv` remoto via SSH e daemon | não |
 | `dusk-env-daemon` | bin `pi-env` | daemon do ambiente remoto | não |
 | `dusk-embedded` | `pi_embedded` | sessões in-process com ABI C | não |
 | `dusk-evals` | `pi_evals` | evals comportamentais | não |
-| `xtask` | — | release, catálogo de modelos, paridade, vendor de JS | ferramenta |
+| `xtask` | — | release, catálogo de modelos, paridade, vendor de JS, `docs-check` | ferramenta |
 
 ---
 
@@ -66,7 +73,7 @@ Fora do caminho do CLI: `pi-env` (execução remota via SSH, sem dependente), `p
 ### 3.1 `main()` (`crates/dusk-coding-agent/src/main.rs`)
 
 1. `install_broken_pipe_guard()`: instala um hook de pânico que, num "broken pipe" (stdout fechado), restaura o terminal e sai com 0 em vez de imprimir stack trace.
-2. `pi_js::runner::child_main()`: se o processo foi reexecutado por `child_process.fork` de uma extensão (variável `PI_JS_FORK`), ele age como `node` e executa o script — antes de qualquer parse de argumentos. Desligado em `onx-native`.
+2. `pi_js::runner::child_main()`: compilado apenas com a feature `extensions-js` (e desligado em `onx-native`); se o processo foi reexecutado por `child_process.fork` de uma extensão (`PI_JS_FORK`), age como `node` e executa o script antes do parse de argumentos.
 3. `--version`/`-v` de uma palavra só responde direto no build `onx-native`.
 4. Cria uma thread "main" com **8 MiB** de pilha (o padrão do Windows é 1 MiB e futures de debug estouram) e nela um runtime Tokio multi-thread, também com 8 MiB por worker (`onx-native` limita a 2 workers). O trabalho real roda em `run()`.
 5. Alocador global `mimalloc` (devolve memória ao SO; evita heaps de 64 MiB do glibc ficarem residentes).
@@ -75,7 +82,7 @@ Fora do caminho do CLI: `pi-env` (execução remota via SSH, sem dependente), `p
 
 ### 3.2 `run()` e `start()`
 
-`run()` tem dois atalhos antes do CLI normal:
+`run()` tem dois atalhos antes do CLI normal (compilados apenas com a feature `experimental`):
 
 - `experimental::process::run_internal_process_from_env`: reexecução interna com papel (`server`, `session-worker`, ...), usada pela camada remota.
 - `experimental::entry::run_experimental_entry`: `dusk experimental ...`, só com `PI_EXPERIMENTAL=1`.
@@ -90,10 +97,10 @@ Depois, `start()` executa os subcomandos **antes** de interpretar os argumentos 
 | 4 | `dusk usage [provider]` | argv | `usage_cli.rs` |
 | 5 | `dusk doctor` | argv | `doctor/` |
 | 6 | `dusk sessions ...`, `dusk stats ...` | argv | `sessions_cli/` |
-| 7 | settings de bootstrap (`SettingsManager::create`) + HTTP | — | `settings/`, `agent_session/auth.rs` |
-| 8 | `dusk install/remove/update` e `dusk extensions ...` | argv | `packages/` |
-| 9 | `dusk config` | argv | `packages/config_cmd.rs` |
-| 10 | `dusk whatsapp ...` (Linux) | argv | `whatsapp.rs` |
+| 7 | `dusk memory ...` | argv | `memory_cli.rs` |
+| 8 | settings de bootstrap (`SettingsManager::create`) + HTTP | — | `settings/`, `agent_session/auth.rs` |
+| 9 | `dusk install/remove/update` e `dusk extensions ...` | argv | `packages/` |
+| 10 | `dusk config` | argv | `packages/config_cmd.rs` |
 | 11 | `dusk mcp add\|remove\|list\|login\|logout` | argv | `mcp_cli.rs` |
 | 12 | `parse_args` | argv | `cli.rs` |
 | 13 | `--version` | Args | `main.rs` |
@@ -215,7 +222,7 @@ Passo a passo com os símbolos reais:
 ### Eventos
 
 - `pi_agent::AgentEvent` (`crates/dusk-agent/src/types.rs`): `AgentStart`, `AgentEnd`, `TurnStart`, `TurnEnd`, `MessageStart/Update/End`, `ToolExecutionStart/Update/End`. Serializa com tag `type` em snake_case.
-- `AgentSessionEvent` (`agent_session/events.rs`): o superconjunto do coding agent — compactação, fila, entrada adicionada, nome da sessão, thinking, fast mode, troca de modelo, auto-retry, run limit, subagentes, WhatsApp etc. Cada modo assina o que precisa.
+- `AgentSessionEvent` (`agent_session/events.rs`): o superconjunto do coding agent — compactação, fila, entrada adicionada, nome da sessão, thinking, fast mode, troca de modelo, auto-retry, run limit, subagentes etc. Cada modo assina o que precisa.
 
 Consumidores:
 
@@ -255,19 +262,19 @@ Semântica importante: `-nt` zera a allowlist (nem MCP sobra); `-nbt` só esvazi
 
 ### 7.2 Built-ins
 
-`DEFAULT_TOOLS` = `read`, `bash`, `edit`, `write`, `web_search`, `open_page`.
-`ALL_TOOLS` = os acima + `grep`, `find`, `ls` (+ `powershell` no Windows). A memória nativa é integrada à sessão, não uma tool.
+`DEFAULT_TOOLS` = `read`, `bash`, `edit`, `write`, `grep`, `find`, `ls`, `web_search`, `open_page` (9 tools).
+`ALL_TOOLS` = as mesmas (+ `powershell` no Windows). Além delas, extensões built-in nativas expõem `codemode`, `tool_search`, `Agent` (subagentes) e `memory` (busca híbrida, leitura de snapshot e notas curadas na memória nativa `dusk-memory`, complementando o recall/capture automático da sessão).
 
 | Tool | Para quê | Arquivo | Detalhe |
 |---|---|---|---|
 | `read` | texto e imagem | `tools/read.rs` | offset/limit, corte de 2000 linhas/50 KiB, resize de imagem por modelo |
-| `bash` | shell | `tools/{bash,shell,shell_process}.rs` | timeout, background, grupo de processos, artefato temporário |
-| `edit` | substituição por blocos | `tools/{edit,edit_diff,mutation_queue}.rs` | match no original, unicidade/overlap, fuzzy, BOM/CRLF |
+| `bash` | shell | `tools/{bash,shell,shell_process,sandbox}.rs` | timeout, background, grupo de processos, artefato temporário, sandbox opcional `bwrap` no Linux |
+| `edit` | substituição por blocos | `tools/{edit,edit_diff,mutation_queue}.rs` | match no original, unicidade/overlap, fuzzy, BOM/CRLF, diff via `dusk-diff` |
 | `write` | criar/sobrescrever | `tools/write.rs` | cria diretórios, guarda conteúdo anterior para `/undo` |
 | `grep` | regex em arquivos | `tools/grep.rs` | respeita ignore, 100 matches |
 | `find` | glob | `tools/find.rs` | 1000 resultados |
 | `ls` | listar | `tools/ls.rs` | 500 entradas |
-| `web_search`/`open_page` | web | `tools/web.rs` | read-only (auto-aprovadas no ACP) |
+| `web_search`/`open_page` | web | `tools/web.rs` + `tools/web/{http,parse,plan,rank,tokens,research,evidence,page,obscura,providers}.rs` | read-only (auto-aprovadas no ACP) |
 | `powershell` | shell Windows | `tools/powershell.rs` | mesmo motor, config distinta |
 
 Não existe tool de todo/plano no port; planejamento vem de subagentes/packages.
@@ -292,7 +299,7 @@ tool_call ─► prepare (resolver, prepare_arguments, validate_tool_arguments)
 - **Truncamento**: `format_output` corta para 2000 linhas/50 KiB e escreve o texto completo em `/tmp/pi-bash-*.log` quando estoura; `details.fullOutputPath` permite ao `read` reler.
 - **Só `content` vai ao modelo**; `details` e `structured_content` ficam para UI/sessão.
 - **Mutações por arquivo** são serializadas por um lock global por caminho canônico, mesmo em lote paralelo.
-- **Sem sandbox**: não há allowlist de comandos nem jaula de FS. `bash` roda com o ambiente do usuário; `before_tool_call` é o único ponto de aprovação.
+- **Sandbox opcional de FS no Linux (`bwrap`)**: configurável via `settings.bashSandbox` (`off` padrão | `autonomous` | `always`, em `tools/sandbox.rs`). Quando ativo (ou automaticamente durante execuções autônomas `/goal`, `/swarm` e gates de workflow no modo `autonomous`), `bash` roda sob `bwrap` com `--ro-bind / /`, `--dev /dev`, `--proc /proc`, `--tmpfs /tmp`, `--bind <workspace> <workspace>` e `--die-with-parent`, mantendo toolchains legíveis e restringindo escrita ao workspace e `/tmp`. `before_tool_call` continua sendo o ponto de aprovação de alto nível.
 
 ---
 
@@ -313,7 +320,7 @@ tool_call ─► prepare (resolver, prepare_arguments, validate_tool_arguments)
 
 - O modelo escreve JavaScript que chama tools; roda em QuickJS dedicado, **sem** Node, FS, rede, timers ou módulos.
 - Limites: heap 256 MiB, timeout padrão 300 s, saída 16 MB/100 mil itens, store ≤256 KiB por valor.
-- Pool global de **2** workers por processo (`PI_CODEMODE_MAX_WORKERS` ajusta); um script espera até 60 s por um worker livre e pode esgotá-lo para as outras sessões.
+- Pool global padrão de **2** workers por processo, ajustável via `PI_CODEMODE_MAX_WORKERS` ou `settings.codemodeMaxWorkers` (`1..=16`; em `onx-native`, sem override explícito, ajusta para `available_parallelism().clamp(2, 4)` com spawn sob demanda e zero RAM ociosa); um script espera até 60 s por um worker livre.
 - Chamadas passam pelo `CodemodeHost`; quando há `ToolContext`, voltam pelo loop (com aprovação e contagem de chamadas aninhadas).
 - `tool_search` é `ModelOnly`, ranqueia por BM25 e **ativa** as tools encontradas para a próxima request.
 
@@ -336,8 +343,7 @@ Tipos de entrada: `message`, `thinking_level_change`, `model_change`, `usage`, `
 - IDs de sessão: UUIDv7 (ou id customizado validado). IDs de entrada: 8 hex.
 - Nome do arquivo: `<timestamp ISO>_<id>.jsonl`; diretório `--<cwd com /,\,: virados em ->--`.
 - Criação **preguiçosa**: a sessão só vira arquivo depois da primeira mensagem `user`/`assistant`; entradas de setup sozinhas não persistem.
-- Escrita: primeira gravação com `create_new`, depois `append`; reescritas usam arquivo temporário + `rename`. Append falho desfaz a entrada em memória e restaura o leaf.
-- **Sem lock entre processos** no append da sessão (settings, auth e trust têm lock). Dois processos no mesmo arquivo podem intercalar.
+- Escrita e leitura concorrentes: primeira gravação com `create_new`, depois `append` sob lock exclusivo (`File::lock()`, assim como `repair_missing_newline`); reescritas usam arquivo temporário + `rename`. Leituras (`load_entries_from_file_with_report`) usam lock compartilhado (`File::lock_shared()`), reportam linhas JSONL malformadas em diagnósticos visíveis sem descartar silenciosamente, e append falho desfaz a entrada em memória restaurando o leaf.
 
 ### 9.2 Replay, branch e compactação
 
@@ -360,6 +366,7 @@ Resolução (`config.rs`): `DUSK_CODING_AGENT_DIR` (só `onx-native`) → `PI_CO
 | `sessions/--<cwd>--/<ts>_<id>.jsonl` | transcripts |
 | `sessions/.../subagents/<parent>/result.json` | resultados de subagentes |
 | `sessions/.../swarm/<id>/board.jsonl` | board do `/swarm` |
+| `memory/memory.db` | memória nativa SQLite (FTS5 + vetores + retenção automática de auto-notas com preservação de notas curadas `note-%`) |
 | `prompt-history.jsonl` | histórico de prompts entre sessões |
 | `crashes.json`, `keybindings.json`, `models-store.json`, `login-accounts.json` | crashes, atalhos, cache de catálogo, ordem de contas |
 | `mcp.json`, `mcp-auth.json`, `mcp.log`, `mcp-cache/` | MCP |
@@ -441,7 +448,7 @@ Execução: tools de extensão viram `ExtensionTool` (hooks bloqueantes com time
 
 Recarga (`/reload`): emite `session_shutdown`, desregistra modelos/tools, derruba o runner, recarrega recursos, sobe runner novo e emite `session_start(reason:"reload")`. Objetos `pi`/`ctx` capturados ficam obsoletos.
 
-**Não há sandbox de SO**: QuickJS pode usar FS, rede, `child_process` e `pi.exec` com os privilégios do usuário. No build `onx-native`, extensões externas e `--extension-runtime` são recusados (`main.rs`), e só built-ins carregam.
+**Não há sandbox de SO para extensões JS**: QuickJS pode usar FS, rede, `child_process` e `pi.exec` com os privilégios do usuário. Quando a feature `extensions-js` é desligada (como no build enxuto `--no-default-features --features onx-native`), o compilador usa o stub zero-cost `extensions/stub.rs` sem linkar `pi-js`, `oxc` nem backend Node; além disso, em `onx-native`, extensões externas e `--extension-runtime` são recusados (`main.rs`), e só built-ins carregam.
 
 ---
 
@@ -466,8 +473,8 @@ stdin (thread leitora) ──► StdinBuffer ──► LoopEvent::Input ──�
 - **Frame**: `render(width) -> Vec<String>` com ANSI; overlays compostos por ordem de foco; cursor falso/real resolvidos.
 - **Main screen**: compara linha a linha com o frame anterior; crescimento de scrollback é feito emitindo `\r\n`; deltas saem dentro de synchronized output (`?2026h`/`?2026l`); qualquer mudança acima do viewport força redraw completo; linha mais larga que o terminal é erro fatal (`LineTooWide`).
 - **Fullscreen**: viewport fixo, busca, seleção, copiar-ao-selecionar, scrollbar.
-- **TUI do agente**: `InteractiveMode::run` (`interactive/mode.rs`) monta layout, editor, header, autocomplete, histórico, atalhos, e processa `/comandos` (57 entradas em `BUILTIN_SLASH_COMMANDS`, algumas condicionais por plataforma/build, mais templates, skills e comandos de extensão). Diálogos de startup (first-time setup, trust, resume) rodam em TUIs próprias antes do modo principal.
-- **Comandos**: despacho em cadeia `if/else` em `interactive/commands.rs`; desconhecido vira sugestão ou prompt para o modelo.
+- **TUI do agente**: `InteractiveMode::run` (`interactive/mode.rs`) monta layout, editor, header, autocomplete, histórico, atalhos, e processa `/comandos` definidos em um registro único (`interactive/command_registry.rs`: `CommandId`, `COMMAND_SPECS`, `match_command`), compartilhado entre autocomplete (`autocomplete.rs`) e despacho (`commands.rs`), mais templates, skills e comandos de extensão. Diálogos de startup (first-time setup, trust, resume) rodam em TUIs próprias antes do modo principal.
+- **Comandos**: `interactive/commands.rs` faz o despacho sobre `CommandId` a partir de `command_registry::match_command`; comando desconhecido vira sugestão ou prompt para o modelo.
 
 ---
 
@@ -506,7 +513,7 @@ client TUI ── pi_client::Client ── framed CBOR (pi-protocol v8) ── U
 - `dusk experimental client` descobre servidores (`discover_unix_servers`) ou inicia um (`activate_server`, reexecutando o próprio `dusk` no papel `server`).
 - O servidor apenas roteia; quem abre `session.sqlite` é o worker (`open_sqlite_storage` → `Harness::open` → `Harness::root`).
 - Serviços de sessão (`agent_controller`, `models`, `transcript`) viajam por `create_client_service_transport`.
-- No caminho normal do CLI, do `pi-durable` só se usa `diff`/`edit_diff` (renderer e tool `edit`); `pi-chord`/`pi-server`/`pi-client`/`pi-protocol` aparecem apenas em `experimental/`.
+- No caminho normal do CLI, utilitários de diff ficam no crate dedicado `dusk-diff` (zero dependências, reexportado por `pi-durable`); todo o stack `pi-chord`/`pi-durable`/`pi-server`/`pi-client`/`pi-protocol` e `src/experimental/` só é compilado quando a feature Cargo `experimental` está ativa.
 - `pi-env` e `pi-embedded` **não** entram no binário: `pi-env` é o daemon separado `pi-env` (release asset), `pi-embedded` é superfície de embed (ABI C) sem consumidor no workspace.
 - `pi-schema` é crítico em produção: valida argumentos de tools, `--output-schema` e resultados do durable.
 
@@ -514,9 +521,14 @@ client TUI ── pi_client::Client ── framed CBOR (pi-protocol v8) ── U
 
 ## 15. Build, release e ferramentas
 
-- **Features**: `onx-native` compila o perfil local (sem host de plugins no boot): rejeita extensões externas, limita workers, fixa o modelo inicial em `opencode-go/deepseek-v4.1-flash` (thinking `max`), esconde o provedor `openai` do seletor, usa `~/.dusk/agent`, desliga package install automático e troca `/bug` por crash local.
-- **Perfis**: `release` com thin LTO, 1 codegen unit, strip; `dev` com line-tables-only e `rquickjs-sys` sempre otimizado.
-- **`xtask`**: `plan`, `prepare`, `notes`, `check-tag` (versão por Conventional Commits), `models` (regenera `models.json`), `vendor-js`, `parity --upstream <path>`.
+- **Features** (`crates/dusk-coding-agent/Cargo.toml`):
+  - `default = ["experimental", "extensions-js"]` — build completo compatível com o upstream.
+  - `experimental` — compila `src/experimental/` e os crates `pi-{chord,client,durable,protocol,server}`.
+  - `extensions-js` — compila o host JS/TS (`pi-js`, QuickJS/oxc/Node); sem ela entra `extensions/stub.rs`.
+  - `onx-native` — compila o perfil local nativo: rejeita extensões externas, limita workers, fixa o modelo inicial em `opencode-go/deepseek-v4.1-flash` (thinking `max`), esconde o provedor `openai` do seletor, usa `~/.dusk/agent`, desliga package install automático e troca `/bug` por crash local. Build enxuto recomendado: `cargo build --release --locked -p pi-coding-agent --bin dusk --no-default-features --features onx-native`.
+  - `voice` — captura opcional de microfone e reconhecimento de fala local em CPU (`cpal`, `sherpa-onnx`).
+- **Perfis**: `release` com thin LTO, 1 codegen unit, strip; `release-fast` sem LTO e com 16 codegen units para iteração local; `dev` com line-tables-only e `rquickjs-sys` sempre otimizado.
+- **`xtask`**: `plan`, `prepare`, `notes`, `check-tag` (versão por Conventional Commits), `models` (regenera `models.json`), `vendor-js`, `parity --upstream <path>`, `docs-check` (valida sincronia entre `Cargo.toml`, `DEFAULT_TOOLS`, features e `docs/ARQUITETURA.md`).
 - **Instalação**: `install.sh`/`install.ps1` baixam o tar do release, verificam SHA256SUMS, instalam em `~/.local/bin`.
 - **CI**: fmt, clippy `-D warnings`, build, nextest, testes de harness próprio, doc tests, testes no backend Node, build `onx-native` + smoke, testes dos install scripts, goldens de Windows.
 - **Release**: workflow próprio publica `dusk-v*` e `pi-env-daemons-*`; changelog derivado de commits.
@@ -535,7 +547,11 @@ client TUI ── pi_client::Client ── framed CBOR (pi-protocol v8) ── U
 | Uma tool built-in | `src/tools/` + `ALL_TOOLS`/`TOOL_INFOS` em `tools/mod.rs` + docs de permissão |
 | Uma tool/efeito de extensão | `extensions/js/api.js`, `src/extensions/*`, `docs/extensions/native-protocol.md` |
 | Um evento de extensão | `agent_session/events.rs` + host JS + protocolo nativo |
-| Um comando `/` | `interactive/commands.rs` + `autocomplete.rs` |
+| Um comando `/` | `interactive/command_registry.rs` + `commands.rs` + `autocomplete.rs` |
+| Memória nativa | `crates/dusk-memory/`, `agent_session/memory/`, `memory_cli.rs` |
+| Sandbox de `bash` (`bwrap`) | `tools/sandbox.rs`, `tools/{bash,shell_process}.rs`, `settings/schema.rs` |
+| Busca/leitura web | `tools/web.rs` + `tools/web/{http,parse,plan,rank,tokens,research,evidence,page,obscura,providers}.rs` |
+| `/swarm` e subagentes | `agent_session/swarm/`, `agent_session/builtins/subagents/` |
 | Aparência/entrada do terminal | `crates/dusk-tui/`, `interactive/components/`, `theme/` |
 | Formato de sessão | `session/entry.rs`, `storage.rs`, `mod.rs` (+ bump de versão e migração) |
 | Uma chave de settings | `settings/schema.rs`, `accessors*.rs`, `docs/settings.md` |
@@ -552,7 +568,7 @@ client TUI ── pi_client::Client ── framed CBOR (pi-protocol v8) ── U
 2. O prompt de sistema e as declarações de tools viajam no transcript; provedores sem `system` no meio recebem contexto achatado.
 3. O leaf da sessão é a **última linha** do arquivo; não há ponteiro persistido.
 4. Sessão só cria arquivo após a primeira mensagem de conversa.
-5. Append de sessão não tem lock entre processos (settings/auth/trust têm).
+5. Escritas de sessão (`append_line`, `repair_missing_newline`) usam lock exclusivo `File::lock()`; leituras usam `File::lock_shared()` e reportam linhas JSONL malformadas em diagnósticos.
 6. `StopReason::Length` invalida **todas** as tool calls daquela resposta.
 7. `terminate` só encerra o run se **todo** o lote concordar.
 8. Abort tem 400 ms de carência; ferramenta que ignora o token não trava o abort.
@@ -562,16 +578,15 @@ client TUI ── pi_client::Client ── framed CBOR (pi-protocol v8) ── U
 12. Settings de projeto são ignorados se o projeto não é confiável; `ask` sem UI = false.
 13. TUI é single-thread; nada fora da thread de UI toca componentes.
 14. Scrollback é append-only; mudança acima do viewport força redraw total; linha mais larga que o terminal é fatal.
-15. Codemode tem pool global de 2 workers e nenhum acesso a FS/rede/timers.
+15. Codemode tem pool global padrão de 2 workers (ajustável via `codemodeMaxWorkers` ou `PI_CODEMODE_MAX_WORKERS`) e nenhum acesso a FS/rede/timers.
 16. MCP SSE legado é rejeitado; nome exposto pode diferir do nome real da tool.
-17. A camada remota é experimental, Unix-only para sockets e não recebe correções do upstream (removida lá).
-18. `onx-native` desliga extensões externas, backend Node, marketplace e instalação automática de pacotes.
+17. A camada remota é opcional (feature `experimental`), Unix-only para sockets e não recebe correções do upstream.
+18. `onx-native` com `--no-default-features` remove tanto `experimental` quanto `extensions-js` do binário, além de desligar extensões externas, backend Node, marketplace e instalação automática de pacotes.
+19. `bashSandbox` (Linux `bwrap`) é opt-in (`off` por padrão; `autonomous` isola `/goal`, `/swarm` e gates de workflow; `always` isola todo `bash`).
 
 ---
 
-## 18. O que não foi verificado
+## 18. Verificação
 
-- Nenhum `cargo build`, `cargo test` ou execução do binário foi feito para este documento; os caminhos vêm de leitura de código e dos testes existentes.
-- Números de linhas são de `wc -l` no worktree atual e incluem testes.
-- Comportamento em tempo de execução de provedores reais (rede, quotas, OAuth) não foi exercitado.
-- Símbolos e caminhos foram verificados no worktree atual; renomeações em andamento (`pi-js` → `dusk-js`) e módulos novos podem deslocar arquivos.
+- Invariantes entre o workspace (`Cargo.toml`), `DEFAULT_TOOLS`, Cargo features e este documento são verificados por `cargo xtask docs-check`.
+- Comportamento em tempo de execução de provedores externos (rede, quotas, OAuth) continua dependente de credenciais e serviços externos.
