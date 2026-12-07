@@ -4,7 +4,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $script = Join-Path $root 'install.ps1'
 $tempRoot = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }
-$work = Join-Path $tempRoot ('pi-install-test-' + [Guid]::NewGuid().ToString('N'))
+$work = Join-Path $tempRoot ('dusk-install-test-' + [Guid]::NewGuid().ToString('N'))
 $site = Join-Path $work 'site'
 $envKey = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
 $savedPath = $envKey.GetValue('Path', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
@@ -15,12 +15,12 @@ function New-FakeRelease([string]$Tag, [switch]$Corrupt) {
     $rel = Join-Path $site "download\$Tag"
     New-Item -ItemType Directory -Force -Path $rel | Out-Null
     $lines = foreach ($target in 'x86_64-pc-windows-msvc', 'aarch64-pc-windows-msvc') {
-        $pkg = Join-Path $work "pkg\pi-$Tag-$target"
+        $pkg = Join-Path $work "pkg\dusk-$Tag-$target"
         New-Item -ItemType Directory -Force -Path $pkg | Out-Null
-        Set-Content -LiteralPath (Join-Path $pkg 'pi.exe') -Value "fake pi $Tag" -NoNewline
-        $zip = Join-Path $rel "pi-$Tag-$target.zip"
+        Set-Content -LiteralPath (Join-Path $pkg 'dusk.exe') -Value "fake dusk $Tag" -NoNewline
+        $zip = Join-Path $rel "dusk-$Tag-$target.zip"
         Compress-Archive -Path $pkg -DestinationPath $zip -Force
-        "$((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant())  pi-$Tag-$target.zip"
+        "$((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant())  dusk-$Tag-$target.zip"
         if ($Corrupt) { Add-Content -LiteralPath $zip -Value 'x' }
     }
     Set-Content -LiteralPath (Join-Path $rel 'SHA256SUMS') -Value $lines
@@ -41,7 +41,7 @@ function Invoke-Install([string]$Shell, [string]$Dir, [string]$Version, [switch]
 function Assert-Installed($Result, [string]$Exe, [string]$Tag, [string]$What) {
     if ($Result.Code -ne 0) { throw "${What}: exit code $($Result.Code)`n$($Result.Output)" }
     $got = Get-Content -Raw -LiteralPath $Exe
-    if ($got -ne "fake pi $Tag") { throw "${What}: $Exe holds '$got', expected 'fake pi $Tag'`n$($Result.Output)" }
+    if ($got -ne "fake dusk $Tag") { throw "${What}: $Exe holds '$got', expected 'fake dusk $Tag'`n$($Result.Output)" }
     Write-Host "ok: $What"
 }
 
@@ -67,28 +67,28 @@ try {
     $shells = @('pwsh') + @(Get-Command powershell -ErrorAction SilentlyContinue | ForEach-Object { 'powershell' })
     foreach ($shell in $shells) {
         $bin = Join-Path $work "bin-$shell"
-        Assert-Installed (Invoke-Install $shell $bin '') (Join-Path $bin 'pi.exe') v9.9.9 "$shell installs the latest release"
-        Assert-Installed (Invoke-Install $shell $bin '9.9.8' -Iex) (Join-Path $bin 'pi.exe') v9.9.8 "$shell via iex installs PI_VERSION over an existing pi"
+        Assert-Installed (Invoke-Install $shell $bin '') (Join-Path $bin 'dusk.exe') v9.9.9 "$shell installs the latest release"
+        Assert-Installed (Invoke-Install $shell $bin '9.9.8' -Iex) (Join-Path $bin 'dusk.exe') v9.9.8 "$shell via iex installs PI_VERSION over an existing dusk"
 
         $result = Invoke-Install $shell (Join-Path $work "bad-$shell") 'v9.9.7'
         if ($result.Code -eq 0 -or $result.Output -notmatch 'Checksum mismatch') { throw "$shell installed a bad checksum`n$($result.Output)" }
-        if (Test-Path (Join-Path $work "bad-$shell\pi.exe")) { throw "$shell left pi.exe after a bad checksum" }
+        if (Test-Path (Join-Path $work "bad-$shell\dusk.exe")) { throw "$shell left dusk.exe after a bad checksum" }
         Write-Host "ok: $shell fails on a bad checksum"
     }
 
     $other = Join-Path $work 'other'
     New-Item -ItemType Directory -Force -Path $other | Out-Null
-    Set-Content -LiteralPath (Join-Path $other 'pi.exe') -Value 'other pi'
+    Set-Content -LiteralPath (Join-Path $other 'dusk.exe') -Value 'other dusk'
     $savedSessionPath = $env:Path
     $env:Path = "$other;$env:Path"
     $result = Invoke-Install pwsh (Join-Path $work 'bin-pwsh') ''
     $env:Path = $savedSessionPath
-    if ($result.Output -notmatch 'Another pi comes first') { throw "no warning about another pi on Path`n$($result.Output)" }
-    Write-Host 'ok: another pi on Path is reported'
+    if ($result.Output -notmatch 'Another dusk comes first') { throw "no warning about another dusk on Path`n$($result.Output)" }
+    Write-Host 'ok: another dusk on Path is reported'
 
     $env:LOCALAPPDATA = Join-Path $work 'localappdata'
-    $default = Join-Path $env:LOCALAPPDATA 'Programs\pi'
-    Assert-Installed (Invoke-Install pwsh '' '') (Join-Path $default 'pi.exe') v9.9.9 'the default install dir is LOCALAPPDATA\Programs\pi'
+    $default = Join-Path $env:LOCALAPPDATA 'Programs\dusk'
+    Assert-Installed (Invoke-Install pwsh '' '') (Join-Path $default 'dusk.exe') v9.9.9 'the default install dir is LOCALAPPDATA\Programs\dusk'
     $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
     if (($userPath -split ';') -notcontains $default) { throw "the user Path does not list ${default}: $userPath" }
     Write-Host 'ok: the install dir is on the user Path'

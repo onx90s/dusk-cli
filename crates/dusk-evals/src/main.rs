@@ -12,7 +12,9 @@ const USAGE: &str = "Usage:
   pi-evals run --project host|docs [files] [-t pattern] [--json out] [--list out]
   pi-evals container [--discover] ... Image entrypoint
 
-Host and documentation evals need PI_PROVIDER and PI_MODEL.";
+Host and documentation evals need PI_PROVIDER and PI_MODEL.
+Set PI_EVAL_THINKING to choose the harness reasoning level (default: off).
+Set PI_EVAL_TIMEOUT_SECS to set the deadline per case (default: 180).";
 
 struct RunArgs {
     project: Project,

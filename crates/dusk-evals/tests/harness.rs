@@ -72,22 +72,22 @@ fn default_prompt() -> String {
     render_system_prompt(&options.with_builtin_tool_info()).unwrap()
 }
 
-// pi-rust's docs section links the project site instead of local `docs/models.md`,
+// Dusk CLI's docs section links the project site instead of local `docs/models.md`,
 // README, and examples paths, so the checks for those paths use the link.
 #[test]
 fn strips_only_the_documentation_routing_section_from_the_default_prompt() {
     let prompt = default_prompt();
-    assert!(prompt.contains("\n<docs>\nPi documentation (read only"));
+    assert!(prompt.contains("\n<docs>\nDusk documentation (read only"));
     assert!(prompt.contains("\n<rules>\n"));
     assert!(prompt.contains("\n<cwd>\n/workspace\n</cwd>"));
-    assert!(prompt.contains("github.com/yannelli/pi-rust"));
+    assert!(prompt.contains("github.com/yannelli/dusk-cli"));
 
     let stripped = exclude_pi_documentation(&prompt).unwrap();
     assert!(stripped.contains("\n<rules>\n"));
     assert!(stripped.contains("\n<cwd>\n/workspace\n</cwd>"));
     assert!(!stripped.contains("<docs>"));
-    assert!(!stripped.contains("Pi documentation"));
-    assert!(!stripped.contains("github.com/yannelli/pi-rust"));
+    assert!(!stripped.contains("Dusk documentation"));
+    assert!(!stripped.contains("github.com/yannelli/dusk-cli"));
 }
 
 #[test]

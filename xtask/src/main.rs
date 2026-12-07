@@ -14,8 +14,8 @@ use std::process::Command;
 
 use version::{Bump, Change, Commit, Section, Version, classify, required_bump};
 
-const CHANGELOG_HEADER: &str = "# Changelog\n\nAll notable changes to pi-rust are documented here. Versions follow [Semantic Versioning](https://semver.org/); before 1.0, breaking changes bump the minor version.\n";
-const REPOSITORY: &str = "https://github.com/yannelli/pi-rust";
+const CHANGELOG_HEADER: &str = "# Changelog\n\nAll notable changes to Dusk CLI are documented here. Versions follow [Semantic Versioning](https://semver.org/); before 1.0, breaking changes bump the minor version.\n";
+const REPOSITORY: &str = "https://github.com/yannelli/dusk-cli";
 
 fn usage() -> String {
     "usage: cargo xtask <command>

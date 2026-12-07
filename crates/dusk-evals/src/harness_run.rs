@@ -4,10 +4,11 @@
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use pi_ai::{Message, StopReason};
+use pi_ai::{Message, StopReason, ThinkingLevel};
 use serde_json::{Value, json};
+use tokio::time::{Instant as Deadline, timeout_at};
 
 use crate::fsutil::{create_private_dir, sha256_hex, write_private};
 use crate::harness::{
@@ -78,7 +79,7 @@ fn pi_binary(env: &EnvMap) -> PathBuf {
     if let Some(path) = env.get("PI_EVAL_PI_BIN") {
         return PathBuf::from(path);
     }
-    let name = if cfg!(windows) { "pi.exe" } else { "pi" };
+    let name = if cfg!(windows) { "dusk.exe" } else { "dusk" };
     let sibling = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|dir| dir.join(name)));
     sibling.filter(|path| path.is_file()).unwrap_or_else(|| PathBuf::from(name))
 }
@@ -100,7 +101,12 @@ fn seed_workspace(workspace: &Path, files: &[(String, String)]) -> anyhow::Resul
 }
 
 /// Copy only the selected provider's credential from the host `auth.json`.
-fn seed_credentials(host_agent_dir: &Path, agent_dir: &Path, provider: &str, sandboxed: bool) -> anyhow::Result<()> {
+fn seed_credentials(
+    host_agent_dir: &Path,
+    agent_dir: &Path,
+    provider: &str,
+    container_sandbox: bool,
+) -> anyhow::Result<()> {
     let host_auth = host_agent_dir.join("auth.json");
     let Ok(text) = std::fs::read_to_string(&host_auth) else { return Ok(()) };
     let credentials: Value = serde_json::from_str(&text)?;
@@ -108,14 +114,18 @@ fn seed_credentials(host_agent_dir: &Path, agent_dir: &Path, provider: &str, san
         let selected = json!({ provider: credential });
         write_private(&agent_dir.join("auth.json"), serde_json::to_string_pretty(&selected)?.as_bytes())?;
     }
-    if sandboxed {
+    if container_sandbox {
         std::fs::remove_file(&host_auth).ok();
     }
     Ok(())
 }
 
 #[cfg(unix)]
-fn enter_sandbox(command: &mut Command, root: &Path, identity: Option<SandboxIdentity>) -> anyhow::Result<()> {
+pub(crate) fn enter_sandbox(
+    command: &mut Command,
+    root: &Path,
+    identity: Option<SandboxIdentity>,
+) -> anyhow::Result<()> {
     use std::os::unix::process::CommandExt;
     fn chown_tree(path: &Path, identity: SandboxIdentity) -> std::io::Result<()> {
         let metadata = std::fs::symlink_metadata(path)?;
@@ -134,7 +144,11 @@ fn enter_sandbox(command: &mut Command, root: &Path, identity: Option<SandboxIde
 }
 
 #[cfg(not(unix))]
-fn enter_sandbox(_command: &mut Command, _root: &Path, identity: Option<SandboxIdentity>) -> anyhow::Result<()> {
+pub(crate) fn enter_sandbox(
+    _command: &mut Command,
+    _root: &Path,
+    identity: Option<SandboxIdentity>,
+) -> anyhow::Result<()> {
     if identity.is_some() {
         anyhow::bail!("The eval filesystem sandbox requires POSIX user APIs.");
     }
@@ -196,6 +210,14 @@ async fn run_steps(
     state: &mut Prepared,
 ) -> anyhow::Result<(String, String, EnvMap)> {
     let selection = resolve_model_selection(options.model.as_ref(), env)?;
+    let timeout_secs = env.get("PI_EVAL_TIMEOUT_SECS").map_or(Ok(180), |value| value.parse::<u64>())?;
+    anyhow::ensure!((1..=86400).contains(&timeout_secs), "PI_EVAL_TIMEOUT_SECS must be between 1 and 86400");
+    let deadline = Deadline::now() + Duration::from_secs(timeout_secs);
+    let thinking = env
+        .get("PI_EVAL_THINKING")
+        .map(|value| value.parse::<ThinkingLevel>().map_err(anyhow::Error::msg))
+        .transpose()?
+        .unwrap_or(ThinkingLevel::Off);
     let host_agent_dir = env.get("PI_CODING_AGENT_DIR").map(PathBuf::from).unwrap_or_else(|| {
         let home = env.get("HOME").or_else(|| env.get("USERPROFILE")).cloned().unwrap_or_default();
         Path::new(&home).join(".pi").join("agent")
@@ -206,7 +228,8 @@ async fn run_steps(
         create_private_dir(directory)?;
     }
     seed_workspace(&paths.workspace, &options.workspace_files)?;
-    seed_credentials(&host_agent_dir, &paths.agent_dir, &selection.provider, sandbox.is_some())?;
+    let container_sandbox = sandbox.is_some() && env.get("PI_EVAL_CONTAINER").is_some_and(|value| value == "1");
+    seed_credentials(&host_agent_dir, &paths.agent_dir, &selection.provider, container_sandbox)?;
     let mut extension_args = Vec::new();
     for (name, source) in &options.extensions {
         let path = paths.extensions.join(name);
@@ -220,7 +243,7 @@ async fn run_steps(
         let Step::Prompt(prompt) = step else { continue };
         let mut command = Command::new(pi_binary(env));
         command.current_dir(&paths.workspace).stdin(Stdio::null()).stdout(Stdio::null());
-        command.args(["--provider", &selection.provider, "--model", &selection.id, "--thinking", "off"]);
+        command.args(["--provider", &selection.provider, "--model", &selection.id, "--thinking", thinking.as_str()]);
         match &state.session_file {
             Some(file) => command.arg("--session").arg(file),
             None => command.arg("--session-dir").arg(&paths.sessions),
@@ -234,14 +257,30 @@ async fn run_steps(
         plan.apply(&mut command);
         command.envs(options.env.iter().cloned());
         enter_sandbox(&mut command, &paths.root, sandbox)?;
-        let status = tokio::task::spawn_blocking(move || command.status()).await??;
+        let mut command = tokio::process::Command::from(command);
+        command.kill_on_drop(true);
+        let status = timeout_at(deadline, command.status())
+            .await
+            .map_err(|_| anyhow::anyhow!("Dusk exceeded the {timeout_secs}s eval deadline"))
+            .and_then(|result| result.map_err(Into::into));
         state.session_file = state.session_file.take().or_else(|| find_session_file(&paths.sessions));
-        let Some(file) = &state.session_file else { anyhow::bail!("pi exited with {status} and wrote no session.") };
         let previous = state.snapshot.as_ref().map_or(0, |snapshot| snapshot.messages.len());
-        let snapshot = read_session(file)?;
-        let text = last_assistant_text(snapshot.messages.get(previous..).unwrap_or_default());
-        state.snapshot = Some(snapshot);
-        response = Some(text?);
+        let snapshot = state.session_file.as_deref().map(read_session).transpose();
+        let read_error = match snapshot {
+            Ok(Some(snapshot)) => {
+                state.snapshot = Some(snapshot);
+                None
+            }
+            Ok(None) => Some(anyhow::anyhow!("Dusk wrote no session.")),
+            Err(error) => Some(error),
+        };
+        let status = status?;
+        anyhow::ensure!(status.success(), "Dusk exited with {status}");
+        if let Some(error) = read_error {
+            return Err(error);
+        }
+        let messages = state.snapshot.as_ref().map_or(&[][..], |snapshot| snapshot.messages.as_slice());
+        response = Some(last_assistant_text(messages.get(previous..).unwrap_or_default())?);
     }
     let Some(response) = response else { anyhow::bail!("Pi eval input must include at least one prompt step.") };
     let messages = &state.snapshot.as_ref().map(|snapshot| snapshot.messages.clone()).unwrap_or_default();
@@ -340,4 +379,62 @@ fn diagnostics(snapshot: &SessionSnapshot, agent_dir: &Path) -> HarnessRun {
         artifacts.insert("runId".to_string(), id.clone());
     }
     HarnessRun { events: snapshot.events(), usage: snapshot.usage(agent_dir), artifacts, ..HarnessRun::default() }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use pi_ai::{AssistantMessage, ContentBlock, Model};
+
+    use super::*;
+
+    #[tokio::test]
+    async fn rejects_runner_failure_after_a_complete_assistant_message() {
+        let fixture = tempfile::tempdir().unwrap();
+        let transcript = fixture.path().join("fixture.jsonl");
+        let mut assistant = AssistantMessage::empty(&Model::default());
+        assistant.stop_reason = StopReason::Stop;
+        assistant.content.push(ContentBlock::text("Completed the patch"));
+        std::fs::write(
+            &transcript,
+            format!("{}\n", json!({ "type": "message", "message": Message::Assistant(assistant) })),
+        )
+        .unwrap();
+        let script = "#!/bin/sh\nwhile [ \"$1\" != --session-dir ]; do shift; done\ncp \"$DUSK_TEST_SESSION\" \"$2/fixture.jsonl\"\nexit 23\n";
+        let failure = run_fixture(&fixture, script, Some(&transcript), "15").await;
+        assert!(failure.error.contains("23"), "{}", failure.error);
+        let partial = failure.partial.unwrap();
+        assert_eq!(partial.events[0]["content"], "Completed the patch");
+    }
+
+    #[tokio::test]
+    async fn terminates_an_eval_process_at_the_deadline() {
+        let fixture = tempfile::tempdir().unwrap();
+        let failure = run_fixture(&fixture, "#!/bin/sh\nexec /bin/sleep 30\n", None, "1").await;
+        assert!(failure.error.contains("exceeded the 1s eval deadline"), "{}", failure.error);
+    }
+
+    async fn run_fixture(
+        fixture: &tempfile::TempDir,
+        script: &str,
+        transcript: Option<&Path>,
+        timeout: &str,
+    ) -> HarnessFailure {
+        let runner = fixture.path().join("runner.sh");
+        std::fs::write(&runner, script).unwrap();
+        std::fs::set_permissions(&runner, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let env = EnvMap::from([
+            ("PI_PROVIDER".into(), "local".into()),
+            ("PI_MODEL".into(), "test".into()),
+            ("PI_CODING_AGENT_DIR".into(), fixture.path().display().to_string()),
+            ("PI_EVAL_PI_BIN".into(), runner.display().to_string()),
+            ("PI_EVAL_TIMEOUT_SECS".into(), timeout.into()),
+        ]);
+        let options = HarnessOptions {
+            env: transcript.into_iter().map(|path| ("DUSK_TEST_SESSION".into(), path.display().to_string())).collect(),
+            ..HarnessOptions::default()
+        };
+        run_pi_coding_agent(&[Step::Prompt("Fix the fixture".into())], &options, env).await.unwrap_err()
+    }
 }

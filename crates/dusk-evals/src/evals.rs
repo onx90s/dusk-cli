@@ -12,6 +12,8 @@ use crate::framework::EvalSuite;
 
 #[path = "../evals/acme-server.rs"]
 pub mod acme_server;
+#[path = "../evals/bug-fix.eval.rs"]
+mod bug_fix;
 #[path = "../evals/configured-runtime.rs"]
 pub mod configured_runtime;
 #[path = "../evals/custom-provider.docs.eval.rs"]
@@ -24,6 +26,8 @@ pub mod extensions_docs;
 pub mod models_docs;
 #[path = "../evals/openai-provider.docs.eval.rs"]
 pub mod openai_provider_docs;
+#[path = "../evals/repository-repair.eval.rs"]
+mod repository_repair;
 #[path = "../evals/smoke.eval.rs"]
 pub mod smoke;
 #[path = "../evals/tui.docs.eval.rs"]
@@ -34,11 +38,13 @@ pub mod tui_oracle;
 /// Every suite, host and documentation.
 pub fn all_suites() -> Vec<EvalSuite> {
     vec![
+        bug_fix::suite(),
         custom_provider_docs::suite(),
         documentation_audit::suite(),
         extensions_docs::suite(),
         models_docs::suite(),
         openai_provider_docs::suite(),
+        repository_repair::suite(),
         smoke::suite(),
         tui_docs::suite(),
     ]

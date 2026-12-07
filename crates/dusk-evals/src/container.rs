@@ -7,8 +7,8 @@ use crate::harness::EnvMap;
 
 pub const EVALUATOR_DIR: &str = "/opt/pi-evals";
 pub const EVALUATOR_BIN: &str = "/opt/pi-evals/pi-evals";
-pub const PI_BIN: &str = "/usr/local/bin/pi";
-pub const DOCS_DIR: &str = "/usr/local/share/pi/docs";
+pub const PI_BIN: &str = "/usr/local/bin/dusk";
+pub const DOCS_DIR: &str = "/usr/local/share/dusk/docs";
 #[cfg(unix)]
 const AGENT_DIR: &str = "/tmp/pi-eval-host-agent";
 #[cfg(unix)]

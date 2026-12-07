@@ -21,20 +21,20 @@ fail() {
 pass() { printf 'ok: %s\n' "$*"; }
 sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
 
-# A fake release <tag> whose pi prints "pi <version>"; with "corrupt", the archives no longer match SHA256SUMS.
+# A fake release <tag> whose dusk prints "dusk <version>"; with "corrupt", the archives no longer match SHA256SUMS.
 release() {
 	rel="$work/site/download/$1"
 	mkdir -p "$rel"
 	for target in x86_64-unknown-linux-musl aarch64-unknown-linux-musl armv7-unknown-linux-musleabihf \
 		x86_64-apple-darwin aarch64-apple-darwin; do
-		mkdir -p "$work/pkg/pi-$1-$target"
-		printf '#!/bin/sh\necho "pi %s"\n' "${1#v}" >"$work/pkg/pi-$1-$target/pi"
-		chmod 755 "$work/pkg/pi-$1-$target/pi"
-		tar -C "$work/pkg" -czf "$rel/pi-$1-$target.tar.gz" "pi-$1-$target"
+		mkdir -p "$work/pkg/dusk-$1-$target"
+		printf '#!/bin/sh\necho "dusk %s"\n' "${1#v}" >"$work/pkg/dusk-$1-$target/dusk"
+		chmod 755 "$work/pkg/dusk-$1-$target/dusk"
+		tar -C "$work/pkg" -czf "$rel/dusk-$1-$target.tar.gz" "dusk-$1-$target"
 	done
 	printf 'daemons\n' >"$rel/pi-env-daemons-$1.tar.gz"
-	(cd "$rel" && sha256 pi-*.tar.gz >SHA256SUMS)
-	if [ "${2:-}" = corrupt ]; then for file in "$rel"/pi-v*.tar.gz; do printf 'x' >>"$file"; done; fi
+	(cd "$rel" && sha256 *.tar.gz >SHA256SUMS)
+	if [ "${2:-}" = corrupt ]; then for file in "$rel"/dusk-v*.tar.gz; do printf 'x' >>"$file"; done; fi
 }
 release v9.9.7 corrupt
 release v9.9.8
@@ -62,8 +62,8 @@ run_install() {
 	env TMPDIR="$work/tmp" PI_RELEASES_URL="$url" PI_INSTALL_DIR="$dir" "$@" "$shell" "$root/install.sh" >"$work/out" 2>&1
 }
 expect_version() {
-	got=$("$1/pi") || fail "$1/pi did not run"
-	[ "$got" = "pi $2" ] || fail "$1/pi printed '$got', expected 'pi $2'"
+	got=$("$1/dusk") || fail "$1/dusk did not run"
+	[ "$got" = "dusk $2" ] || fail "$1/dusk printed '$got', expected 'dusk $2'"
 }
 expect_output() { grep -q "$1" "$work/out" || fail "output does not contain '$1'"; }
 
@@ -79,11 +79,11 @@ run_install sh "$work/bin" PI_VERSION=9.9.8 PI_RELEASES_URL="$url/" || fail "ins
 expect_version "$work/bin" 9.9.8
 run_install sh "$work/bin" PI_VERSION=v9.9.9 || fail "upgrade to PI_VERSION=v9.9.9 failed"
 expect_version "$work/bin" 9.9.9
-pass "PI_VERSION selects a release and replaces an existing pi"
+pass "PI_VERSION selects a release and replaces an existing dusk"
 
 if run_install sh "$work/bad" PI_VERSION=9.9.7; then fail "an archive with a bad checksum was installed"; fi
 expect_output "checksum mismatch"
-[ ! -e "$work/bad/pi" ] || fail "pi was installed despite the bad checksum"
+[ ! -e "$work/bad/dusk" ] || fail "dusk was installed despite the bad checksum"
 pass "a bad checksum fails"
 
 if run_install sh "$work/missing" PI_VERSION=1.0.0; then fail "a missing release did not fail"; fi
@@ -91,9 +91,9 @@ expect_output "could not download"
 pass "a missing release fails"
 
 mkdir -p "$work/other"
-cp "$work/bin/pi" "$work/other/pi"
-run_install sh "$work/bin" PATH="$work/other:$work/bin:$PATH" || fail "install with another pi on PATH failed"
-expect_output "another pi comes first on PATH"
+cp "$work/bin/dusk" "$work/other/dusk"
+run_install sh "$work/bin" PATH="$work/other:$work/bin:$PATH" || fail "install with another dusk on PATH failed"
+expect_output "another dusk comes first on PATH"
 run_install sh "$work/bin" PATH="/usr/bin:/bin" || fail "install with the directory off PATH failed"
 expect_output "is not on your PATH"
 pass "PATH hints"

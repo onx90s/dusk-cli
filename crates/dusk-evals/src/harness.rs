@@ -105,7 +105,8 @@ pub fn verify_system_prompt(prompt: &str, name: &str, expected_documentation: Op
     if !prompt.contains("\n<rules>\n") {
         anyhow::bail!("Pi system prompt lost its rules in the {name} eval variant.");
     }
-    if prompt.contains("\n<docs>\nPi documentation (read only") != expected {
+    let docs = prompt.split_once("\n<docs>\n");
+    if docs.is_some() != expected || docs.is_some_and(|(_, contents)| !contents.contains("\n</docs>")) {
         anyhow::bail!("Pi system prompt does not match the {name} eval variant.");
     }
     Ok(prompt.to_string())
