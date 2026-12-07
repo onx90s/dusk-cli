@@ -29,7 +29,7 @@ pub use accessors::{
     CompactionConfig, ProviderRetryConfig, QuietStartup, ResourceKind, RetryConfig, parse_timeout_setting,
 };
 pub use defaults::DEFAULT_THINKING_LEVEL;
-#[cfg(feature = "extensions-js")]
+#[cfg(any(test, feature = "extensions-js"))]
 pub(crate) use deferred::{HostStorage, Read, Thrown};
 pub use manager::{SettingsError, SettingsManager, SettingsOptions};
 pub use schema::Settings;

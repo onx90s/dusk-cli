@@ -52,17 +52,31 @@ pub fn header_from_raw(raw: &FileEntry) -> Option<SessionHeader> {
     })
 }
 
-/// All lines of a session file. Empty when the file is missing or its first parsed line is not
-/// a session header. A valid file missing its final newline gets one appended.
-pub fn load_entries_from_file(path: &Path) -> Vec<FileEntry> {
-    let Ok(file) = File::open(path) else { return Vec::new() };
+/// Result of reading a JSONL session file, including the count of skipped malformed lines.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LoadedSessionEntries {
+    pub entries: Vec<FileEntry>,
+    pub malformed_lines: usize,
+}
+
+/// All lines of a session file plus the count of non-blank lines that failed JSON object parsing.
+/// Empty when the file is missing or its first parsed line is not a session header. A valid file
+/// missing its final newline gets one appended after the shared read lock is released.
+pub fn load_entries_from_file_with_report(path: &Path) -> LoadedSessionEntries {
+    let Ok(file) = File::open(path) else { return LoadedSessionEntries::default() };
+    // Shared lock serializes against concurrent `append_line` writers so readers never see partial lines.
+    let _ = file.lock_shared();
     let mut reader = BufReader::with_capacity(64 * 1024, file);
     let mut entries = Vec::new();
+    let mut malformed_lines = 0usize;
     let mut line = Vec::new();
-    let mut bytes_read = 0;
+    let mut bytes_read = 0u64;
+    let mut needs_newline_repair = false;
     loop {
         line.clear();
-        let Ok(count) = reader.read_until(b'\n', &mut line) else { return Vec::new() };
+        let Ok(count) = reader.read_until(b'\n', &mut line) else {
+            return LoadedSessionEntries::default();
+        };
         if count == 0 {
             break;
         }
@@ -71,20 +85,38 @@ pub fn load_entries_from_file(path: &Path) -> Vec<FileEntry> {
         if terminated {
             line.pop();
         }
+        if line.iter().all(|byte| byte.is_ascii_whitespace()) {
+            if !terminated {
+                needs_newline_repair = !entries.is_empty();
+                break;
+            }
+            continue;
+        }
         if let Some(entry) = parse_line(&line) {
             if entries.is_empty() && !is_header(&entry) {
-                return Vec::new();
+                return LoadedSessionEntries::default();
             }
             entries.push(entry);
+        } else {
+            malformed_lines += 1;
         }
         if !terminated {
-            if !entries.is_empty() {
-                repair_missing_newline(path, reader.get_ref(), bytes_read);
-            }
+            needs_newline_repair = !entries.is_empty();
             break;
         }
     }
-    entries
+    let source = reader.into_inner();
+    let _ = source.unlock();
+    if needs_newline_repair {
+        repair_missing_newline(path, &source, bytes_read);
+    }
+    LoadedSessionEntries { entries, malformed_lines }
+}
+
+/// All lines of a session file. Empty when the file is missing or its first parsed line is not
+/// a session header. A valid file missing its final newline gets one appended.
+pub fn load_entries_from_file(path: &Path) -> Vec<FileEntry> {
+    load_entries_from_file_with_report(path).entries
 }
 
 fn repair_missing_newline(path: &Path, source: &File, bytes_read: u64) {
@@ -331,5 +363,61 @@ mod tests {
         let content = std::fs::read_to_string(&path).unwrap();
         let entries = parse_session_entries(&content);
         assert_eq!(entries.len(), threads * per_thread);
+    }
+
+    #[test]
+    fn load_entries_from_file_with_report_counts_malformed_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("corrupt.jsonl");
+        let content = concat!(
+            r#"{"type":"session","version":3,"id":"s1","timestamp":"2026-01-01T00:00:00Z","cwd":"/tmp"}"#,
+            "\n",
+            "\n",
+            "{truncated json\n",
+            "not-an-object\n",
+            r#"{"type":"message","id":"m1","parentId":null,"timestamp":"2026-01-01T00:00:01Z","message":{"role":"user","content":"hi"}}"#,
+            "\n"
+        );
+        std::fs::write(&path, content).unwrap();
+        let loaded = load_entries_from_file_with_report(&path);
+        assert_eq!(loaded.entries.len(), 2);
+        assert_eq!(loaded.malformed_lines, 2);
+    }
+
+    #[test]
+    fn concurrent_append_and_shared_load_observe_zero_malformed_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rw.jsonl");
+        append_line(
+            &path,
+            r#"{"type":"session","version":3,"id":"s1","timestamp":"2026-01-01T00:00:00Z","cwd":"/tmp"}"#,
+        )
+        .unwrap();
+        let payload = "y".repeat(6000);
+        std::thread::scope(|scope| {
+            let writer_path = path.clone();
+            let writer_payload = payload.clone();
+            scope.spawn(move || {
+                for i in 0..40 {
+                    let line = format!(
+                        r#"{{"type":"message","id":"m{i}","parentId":null,"timestamp":"2026-01-01T00:00:01Z","pad":"{writer_payload}"}}"#
+                    );
+                    append_line(&writer_path, &line).unwrap();
+                }
+            });
+            for _ in 0..3 {
+                let reader_path = path.clone();
+                scope.spawn(move || {
+                    for _ in 0..25 {
+                        let loaded = load_entries_from_file_with_report(&reader_path);
+                        assert_eq!(loaded.malformed_lines, 0);
+                        assert!(!loaded.entries.is_empty());
+                    }
+                });
+            }
+        });
+        let final_load = load_entries_from_file_with_report(&path);
+        assert_eq!(final_load.malformed_lines, 0);
+        assert_eq!(final_load.entries.len(), 41);
     }
 }

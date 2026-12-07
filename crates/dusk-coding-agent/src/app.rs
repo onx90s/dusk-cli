@@ -260,6 +260,17 @@ async fn create_runtime_parts(
     }
     let mut diagnostics: Vec<RuntimeDiagnostic> = trust_diagnostics;
     diagnostics.extend(services.diagnostics.iter().cloned());
+    let skipped = target.session_manager.malformed_lines_skipped();
+    if skipped > 0 {
+        let path = target
+            .session_manager
+            .session_file()
+            .map(|path| path.display().to_string())
+            .unwrap_or_else(|| "session".to_string());
+        let noun = if skipped == 1 { "line" } else { "lines" };
+        diagnostics
+            .push(RuntimeDiagnostic::warning(format!("Skipped {skipped} malformed JSONL {noun} while loading {path}")));
+    }
     // Extensions load before the model is chosen, so `--model` can name a provider they register.
     let loaded = extensions::load(options, &services).await;
     diagnostics.extend(loaded.diagnostics);

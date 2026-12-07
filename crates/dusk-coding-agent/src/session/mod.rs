@@ -31,11 +31,11 @@ pub use self::entry::{
 use self::ids::resolve_path;
 pub use self::ids::{assert_valid_session_id, format_iso, iso_timestamp, parse_iso, uuid_v7};
 pub use self::listing::{ResolvedSession, SessionInfo, list_sessions};
-use self::storage::{append_line, header_from_raw, write_lines_iter};
 pub use self::storage::{
-    find_most_recent_session, load_entries_from_file, migrate_session_entries, parse_session_entries,
-    read_session_header,
+    LoadedSessionEntries, find_most_recent_session, load_entries_from_file, load_entries_from_file_with_report,
+    migrate_session_entries, parse_session_entries, read_session_header,
 };
+use self::storage::{append_line, header_from_raw, write_lines_iter};
 pub use self::tree::{SessionTree, SessionTreeNode};
 pub use crate::messages::{COMPACTION_SUMMARY_PREFIX, COMPACTION_SUMMARY_SUFFIX};
 
@@ -66,6 +66,8 @@ pub struct SessionManager {
     leaf: Option<String>,
     /// See [`Self::generation`].
     generation: u64,
+    /// Number of non-blank malformed JSONL lines skipped while loading the current session file.
+    malformed_lines: usize,
 }
 
 /// A [`SessionManager`] whose entries appended since [`SessionManager::trial`] are not written
@@ -122,7 +124,7 @@ impl SessionManager {
         session_file: Option<&Path>,
         persist: bool,
         options: NewSessionOptions,
-        preloaded: Option<Vec<FileEntry>>,
+        preloaded: Option<LoadedSessionEntries>,
     ) -> anyhow::Result<Self> {
         let mut manager = Self {
             session_id: String::new(),
@@ -137,6 +139,7 @@ impl SessionManager {
             labels: HashMap::new(),
             leaf: None,
             generation: next_generation(),
+            malformed_lines: 0,
         };
         if persist && !manager.session_dir.as_os_str().is_empty() {
             // Best effort: writes create missing directories again.
@@ -144,7 +147,10 @@ impl SessionManager {
         }
         match (session_file, preloaded) {
             (Some(file), preloaded) => manager.load_session_file(file, preloaded)?,
-            (None, Some(entries)) if !entries.is_empty() => manager.load_entries(entries, options)?,
+            (None, Some(loaded)) if !loaded.entries.is_empty() => {
+                manager.malformed_lines = loaded.malformed_lines;
+                manager.load_entries(loaded.entries, options)?;
+            }
             (None, _) => {
                 manager.new_session(options)?;
             }
@@ -172,7 +178,14 @@ impl SessionManager {
 
     /// An in-memory session holding `entries` (with or without a header line).
     pub fn in_memory_with(cwd: &Path, options: NewSessionOptions, entries: Vec<FileEntry>) -> anyhow::Result<Self> {
-        Self::construct(cwd, PathBuf::new(), None, false, options, Some(entries))
+        Self::construct(
+            cwd,
+            PathBuf::new(),
+            None,
+            false,
+            options,
+            Some(LoadedSessionEntries { entries, malformed_lines: 0 }),
+        )
     }
 
     /// Open a session file; a missing file starts a new session at that path. The session
@@ -190,9 +203,9 @@ impl SessionManager {
             match read_session_header(&resolved) {
                 Ok(found) => header = found,
                 Err(error) if error.is::<storage::HeaderScanLimit>() => {
-                    let entries = load_entries_from_file(&resolved);
-                    header = entries.first().and_then(header_from_raw);
-                    preloaded = Some(entries);
+                    let loaded = load_entries_from_file_with_report(&resolved);
+                    header = loaded.entries.first().and_then(header_from_raw);
+                    preloaded = Some(loaded);
                 }
                 Err(error) => return Err(error),
             }
@@ -230,15 +243,20 @@ impl SessionManager {
         self.load_session_file(&resolve_path(path), None)
     }
 
-    fn load_session_file(&mut self, path: &Path, preloaded: Option<Vec<FileEntry>>) -> anyhow::Result<()> {
+    /// Number of non-blank malformed JSONL lines skipped when loading the current session file.
+    pub fn malformed_lines_skipped(&self) -> usize {
+        self.malformed_lines
+    }
+
+    fn load_session_file(&mut self, path: &Path, preloaded: Option<LoadedSessionEntries>) -> anyhow::Result<()> {
         let path = resolve_path(path);
         if !path.exists() {
             self.new_session(NewSessionOptions::default())?;
             self.session_file = Some(path);
             return Ok(());
         }
-        let entries = preloaded.unwrap_or_else(|| load_entries_from_file(&path));
-        if entries.is_empty() {
+        let loaded = preloaded.unwrap_or_else(|| load_entries_from_file_with_report(&path));
+        if loaded.entries.is_empty() {
             if std::fs::metadata(&path).map(|metadata| metadata.len()).unwrap_or(0) > 0 {
                 anyhow::bail!(
                     "Session file is not a valid {} session: {}",
@@ -252,8 +270,9 @@ impl SessionManager {
             self.flushed = true;
             return Ok(());
         }
+        self.malformed_lines = loaded.malformed_lines;
         self.session_file = Some(path);
-        self.load_entries(entries, NewSessionOptions::default())?;
+        self.load_entries(loaded.entries, NewSessionOptions::default())?;
         self.flushed = true;
         Ok(())
     }
@@ -263,6 +282,7 @@ impl SessionManager {
         if let Some(id) = &options.id {
             assert_valid_session_id(id)?;
         }
+        self.malformed_lines = 0;
         self.session_id = options.id.unwrap_or_else(uuid_v7);
         let timestamp = iso_timestamp();
         let header = SessionHeader {
