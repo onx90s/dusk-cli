@@ -7,6 +7,7 @@ use pi_tui::autocomplete::CommandEntry;
 use pi_tui::fuzzy::fuzzy_filter;
 use pi_tui::{AutocompleteItem, CombinedAutocompleteProvider, SlashCommand};
 
+use super::command_registry::COMMAND_SPECS;
 use super::mode::InteractiveMode;
 use crate::interactive_components::model_selector::model_search_text;
 use crate::resources::source_info::{SourceInfo, SourceScope};
@@ -14,68 +15,6 @@ use crate::resources::source_info::{SourceInfo, SourceScope};
 #[cfg(feature = "onx-native")]
 const PRIMARY_COMMANDS: &[&str] =
     &["model", "thinking", "goal", "agents", "login", "usage", "resume", "new", "settings", "context", "diff", "undo"];
-
-/// Built-in commands: name, description, and argument hint. `{app}` stands for the CLI name.
-pub const BUILTIN_SLASH_COMMANDS: &[(&str, &str, Option<&str>)] = &[
-    ("settings", "Preferences", None),
-    #[cfg(not(feature = "onx-native"))]
-    ("extensions", "Manage extensions", None),
-    ("acp", "Manage ACP agents", None),
-    ("model", "Select model", None),
-    #[cfg(not(feature = "onx-native"))]
-    ("models", "Browse models", None),
-    ("tree", "Session branches", None),
-    ("thinking", "Thinking level", None),
-    ("fast", "Toggle fast mode", None),
-    ("goal", "Session objective", None),
-    #[cfg(not(feature = "onx-native"))]
-    ("multi-session", "Background sessions", None),
-    #[cfg(feature = "onx-native")]
-    ("agents", "Manage subagents", None),
-    #[cfg(feature = "onx-native")]
-    ("swarm", "Agent team board", None),
-    #[cfg(not(feature = "onx-native"))]
-    ("scoped-models", "Scoped models", None),
-    #[cfg(not(feature = "onx-native"))]
-    ("export", "Export session", None),
-    #[cfg(not(feature = "onx-native"))]
-    ("import", "Import session", None),
-    #[cfg(not(feature = "onx-native"))]
-    ("share", "Share session", None),
-    #[cfg(not(feature = "onx-native"))]
-    ("bug", "Report a bug", None),
-    ("copy", "Copy last response", None),
-    #[cfg(not(feature = "onx-native"))]
-    ("name", "Rename session", None),
-    #[cfg(not(feature = "onx-native"))]
-    ("session", "Session details", None),
-    #[cfg(not(feature = "onx-native"))]
-    ("changelog", "Release notes", None),
-    #[cfg(not(feature = "onx-native"))]
-    ("hotkeys", "Keyboard shortcuts", None),
-    #[cfg(not(feature = "onx-native"))]
-    ("widgets", "Toggle widgets", None),
-    ("diff", "Git changes", None),
-    ("review", "Review git changes", None),
-    ("context", "Context usage", None),
-    ("usage", "Subscription limits", None),
-    ("fork", "Fork session", None),
-    #[cfg(not(feature = "onx-native"))]
-    ("trust", "Project trust", None),
-    ("login", "Sign in to a provider", None),
-    ("logout", "Sign out of a provider", None),
-    ("new", "New session", None),
-    ("compact", "Compact context", None),
-    ("init", "Generate AGENTS.md", None),
-    ("resume", "Resume session", None),
-    ("undo", "Revert last edits", None),
-    ("retry", "Retry last prompt", None),
-    ("continue", "Continue interrupted task", None),
-    ("mcp", "Manage MCP servers", None),
-    ("llama", "Local router models", None),
-    ("reload", "Reload workspace configuration", None),
-    ("quit", "Exit {app}", None),
-];
 
 /// `[u]`, `[p:npm:pkg]`, or `[t:git:host/path@ref]` before a description; nothing for built-ins.
 fn source_tag(source: &SourceInfo) -> Option<String> {
@@ -167,14 +106,14 @@ impl InteractiveMode {
             "llama" => self.session().builtin_extension_enabled(crate::llama::LLAMA_PROVIDER_ID),
             _ => true,
         };
-        for (name, description, hint) in BUILTIN_SLASH_COMMANDS.iter().filter(|(name, _, _)| enabled(name)) {
-            let description = description.replace("{app}", crate::resources::brand::APP_NAME);
-            let mut command = SlashCommand::new(*name, Some(description.as_str()));
-            if let Some(hint) = hint {
-                command = command.with_argument_hint(*hint);
+        for spec in COMMAND_SPECS.iter().filter(|spec| spec.enabled && enabled(spec.name)) {
+            let description = spec.description.replace("{app}", crate::resources::brand::APP_NAME);
+            let mut command = SlashCommand::new(spec.name, Some(description.as_str()));
+            if let Some(hint) = spec.hint {
+                command = command.with_argument_hint(hint);
             }
             let weak = self.weak.clone();
-            command = match *name {
+            command = match spec.name {
                 "model" => command.with_argument_completions(move |prefix| model_completions(&weak, prefix)),
                 "thinking" => command.with_argument_completions(move |prefix| thinking_completions(&weak, prefix)),
                 "fast" => command.with_argument_completions(fast_completions),

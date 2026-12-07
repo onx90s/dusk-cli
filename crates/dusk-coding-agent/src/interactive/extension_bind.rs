@@ -9,7 +9,8 @@ use pi_tui::autocomplete::CommandEntry;
 use pi_tui::{AutocompleteItem, ComponentRef, SlashCommand, component};
 use serde_json::{Value, json};
 
-use super::autocomplete::{BUILTIN_SLASH_COMMANDS, prefixed_description};
+use super::autocomplete::prefixed_description;
+use super::command_registry::is_enabled_builtin;
 use super::components::{CustomEntryComponent, CustomEntryRenderer, CustomMessageRenderer, ThemedText};
 use super::extension_ui::TuiExtensionUi;
 use super::mode::InteractiveMode;
@@ -247,9 +248,7 @@ impl InteractiveMode {
         let Some(runner) = self.session().extension_runner() else { return Vec::new() };
         let commands = runner.registry().commands.clone();
         let mcp = self.session().builtin_extension_enabled("mcp");
-        let builtin = |name: &str| {
-            BUILTIN_SLASH_COMMANDS.iter().any(|(builtin, _, _)| *builtin == name && (name != "mcp" || mcp))
-        };
+        let builtin = |name: &str| is_enabled_builtin(name) && (name != "mcp" || mcp);
         commands
             .into_iter()
             .filter(|command| !builtin(&command.name))

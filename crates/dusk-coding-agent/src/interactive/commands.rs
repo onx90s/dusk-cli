@@ -12,6 +12,7 @@ use pi_tui::{ComponentRef, Container, Markdown, Spacer, component};
 
 #[cfg(feature = "onx-native")]
 use super::agents::AgentsPanel;
+use super::command_registry::{CommandId, match_command};
 use super::mode::InteractiveMode;
 use super::selector::SelectorSpec;
 #[cfg(feature = "onx-native")]
@@ -22,15 +23,6 @@ use crate::interactive_components::DynamicBorder;
 use crate::platform::changelog::{changelog_command_markdown, embedded_changelog_entries};
 use crate::session::branching::MissingSessionCwd;
 use crate::theme::{ThemeColor, theme};
-
-/// The argument of `/<command> <argument>`, or `None` for another command.
-fn argument<'a>(text: &'a str, command: &str) -> Option<Option<&'a str>> {
-    let rest = text.strip_prefix('/')?.strip_prefix(command)?;
-    if rest.is_empty() {
-        return Some(None);
-    }
-    rest.starts_with(char::is_whitespace).then(|| Some(rest.trim()).filter(|arg| !arg.is_empty()))
-}
 
 /// The path of `/export <path>` or `/import <path>`: quoted, or up to the first whitespace.
 pub(super) fn path_argument(text: &str, command: &str) -> Option<String> {
@@ -74,154 +66,200 @@ impl InteractiveMode {
             return false;
         }
         let clear = || self.editor.set_text("");
-        #[cfg(not(feature = "onx-native"))]
-        if let Some(hint) = argument(text, "bug") {
-            clear();
-            self.handle_bug_command(hint.map(str::to_string));
-            return true;
-        }
-        #[cfg(feature = "onx-native")]
-        if let Some(args) = argument(text, "agents") {
-            clear();
-            self.handle_agents_command(args);
-            return true;
-        }
-        #[cfg(feature = "onx-native")]
-        if let Some(args) = argument(text, "swarm") {
-            clear();
-            self.handle_swarm_command(args);
-            return true;
-        }
-        if text == "/settings" {
-            clear();
-            self.show_settings_selector();
-        } else if crate::build_profile::ALLOW_EXTENSIONS_BROWSER && text == "/extensions" {
-            clear();
-            self.handle_extensions_command();
-        } else if crate::build_profile::ALLOW_SCOPED_MODELS_COMMAND && text == "/scoped-models" {
-            clear();
-            self.show_models_selector();
-        } else if let Some(args) = argument(text, "acp") {
-            clear();
-            self.handle_acp_command(args.map(str::to_string));
-        } else if crate::build_profile::ALLOW_MODELS_COMMAND
-            && let Some(search) = argument(text, "models")
-        {
-            clear();
-            self.show_model_selector(search.map(str::to_string), false);
-        } else if let Some(search) = argument(text, "model") {
-            clear();
-            self.handle_model_command(search.map(str::to_string));
-        } else if let Some(search) = argument(text, "thinking") {
-            clear();
-            self.handle_thinking_command(search.map(str::to_string));
-        } else if let Some(choice) = argument(text, "fast") {
-            clear();
-            self.handle_fast_command(choice);
-        } else if let Some(args) = argument(text, "goal") {
-            clear();
-            self.handle_goal_command(args);
-        } else if crate::build_profile::ALLOW_MULTI_SESSION_COMMAND
-            && let Some(args) = argument(text, "multi-session")
-        {
-            clear();
-            self.handle_multi_session_command(args);
-        } else if crate::build_profile::ALLOW_EXPORT_IMPORT_COMMANDS && argument(text, "export").is_some() {
-            self.handle_export_command(text);
-            clear();
-        } else if crate::build_profile::ALLOW_EXPORT_IMPORT_COMMANDS && argument(text, "import").is_some() {
-            self.handle_import_command(text);
-            clear();
-        } else if crate::build_profile::ALLOW_SHARE_COMMAND && text == "/share" {
-            clear();
-            self.handle_share_command();
-        } else if text == "/copy" {
-            clear();
-            self.handle_copy_command(false, false);
-        } else if crate::build_profile::ALLOW_SESSION_META_COMMANDS && argument(text, "name").is_some() {
-            self.handle_name_command(text);
-            clear();
-        } else if crate::build_profile::ALLOW_SESSION_META_COMMANDS && text == "/session" {
-            self.handle_session_command();
-            clear();
-        } else if crate::build_profile::ALLOW_CHANGELOG_COMMAND && text == "/changelog" {
-            self.handle_changelog_command();
-            clear();
-        } else if crate::build_profile::ALLOW_WIDGETS_COMMAND
-            && let Some(argument) = argument(text, "widgets")
-        {
-            clear();
-            self.handle_widgets_command(argument);
-        } else if crate::build_profile::ALLOW_HOTKEYS_COMMAND && text == "/hotkeys" {
-            self.add_bordered_markdown("Keyboard Shortcuts", &super::hotkeys::hotkeys_markdown());
-            clear();
-        } else if let Some(args) = argument(text, "diff") {
-            self.handle_diff_command(args);
-            clear();
-        } else if text == "/context" {
-            self.handle_context_command();
-            clear();
-        } else if let Some(provider) = argument(text, "usage") {
-            clear();
-            self.handle_usage_command(provider.map(str::to_string));
-        } else if let Some(hint) = self.moved_feature_hint(text) {
-            clear();
-            self.show_warning(&hint);
-        } else if text == "/fork" {
-            clear();
-            self.show_user_message_selector();
-        } else if text == "/tree" {
-            clear();
-            self.show_tree_selector(None);
-        } else if crate::build_profile::ALLOW_TRUST_COMMAND && text == "/trust" {
-            clear();
-            self.show_trust_selector();
-        } else if let Some(provider) = argument(text, "login") {
-            clear();
-            self.handle_login_command(provider.map(str::to_string));
-        } else if text == "/logout" {
-            clear();
-            self.show_logout_selector();
-        } else if text == "/new" {
-            clear();
-            self.handle_new_session();
-        } else if let Some(instructions) = argument(text, "compact") {
-            clear();
-            self.handle_compact_command(instructions.map(str::to_string));
-        } else if let Some(instructions) = argument(text, "init") {
-            clear();
-            self.handle_init_command(instructions);
-        } else if let Some(instructions) = argument(text, "review") {
-            clear();
-            self.handle_review_command(instructions);
-        } else if text == "/reload" {
-            clear();
-            self.handle_reload_command();
-        } else if text == "/resume" {
-            clear();
-            self.show_session_selector();
-        } else if text == "/undo" {
-            clear();
-            self.handle_undo_command();
-        } else if text == "/continue" {
-            clear();
-            self.continue_after_quota();
-        } else if text == "/retry" {
-            clear();
-            self.handle_retry_command();
-        } else if let Some(args) = argument(text, "mcp")
-            && self.session().builtin_extension_enabled("mcp")
-        {
-            clear();
-            self.handle_mcp_command(args.map(str::to_string));
-        } else if text == "/llama" && self.session().builtin_extension_enabled(crate::llama::LLAMA_PROVIDER_ID) {
-            clear();
-            self.handle_llama_command();
-        } else if text == "/quit" {
-            clear();
-            self.request_shutdown();
-        } else {
+        let Some((id, args)) = match_command(text) else {
+            if let Some(hint) = self.moved_feature_hint(text) {
+                clear();
+                self.show_warning(&hint);
+                self.request_render();
+                return true;
+            }
             return false;
+        };
+        match id {
+            #[cfg(not(feature = "onx-native"))]
+            CommandId::Bug => {
+                clear();
+                self.handle_bug_command(args.map(str::to_string));
+                return true;
+            }
+            #[cfg(feature = "onx-native")]
+            CommandId::Agents => {
+                clear();
+                self.handle_agents_command(args);
+                return true;
+            }
+            #[cfg(feature = "onx-native")]
+            CommandId::Swarm => {
+                clear();
+                self.handle_swarm_command(args);
+                return true;
+            }
+            #[cfg(feature = "onx-native")]
+            CommandId::Bug => return false,
+            #[cfg(not(feature = "onx-native"))]
+            CommandId::Agents | CommandId::Swarm => return false,
+            CommandId::Settings => {
+                clear();
+                self.show_settings_selector();
+            }
+            CommandId::Extensions => {
+                clear();
+                self.handle_extensions_command();
+            }
+            CommandId::ScopedModels => {
+                clear();
+                self.show_models_selector();
+            }
+            CommandId::Acp => {
+                clear();
+                self.handle_acp_command(args.map(str::to_string));
+            }
+            CommandId::Models => {
+                clear();
+                self.show_model_selector(args.map(str::to_string), false);
+            }
+            CommandId::Model => {
+                clear();
+                self.handle_model_command(args.map(str::to_string));
+            }
+            CommandId::Thinking => {
+                clear();
+                self.handle_thinking_command(args.map(str::to_string));
+            }
+            CommandId::Fast => {
+                clear();
+                self.handle_fast_command(args);
+            }
+            CommandId::Goal => {
+                clear();
+                self.handle_goal_command(args);
+            }
+            CommandId::MultiSession => {
+                clear();
+                self.handle_multi_session_command(args);
+            }
+            CommandId::Export => {
+                self.handle_export_command(text);
+                clear();
+            }
+            CommandId::Import => {
+                self.handle_import_command(text);
+                clear();
+            }
+            CommandId::Share => {
+                clear();
+                self.handle_share_command();
+            }
+            CommandId::Copy => {
+                clear();
+                self.handle_copy_command(false, false);
+            }
+            CommandId::Name => {
+                self.handle_name_command(text);
+                clear();
+            }
+            CommandId::Session => {
+                self.handle_session_command();
+                clear();
+            }
+            CommandId::Changelog => {
+                self.handle_changelog_command();
+                clear();
+            }
+            CommandId::Widgets => {
+                clear();
+                self.handle_widgets_command(args);
+            }
+            CommandId::Hotkeys => {
+                self.add_bordered_markdown("Keyboard Shortcuts", &super::hotkeys::hotkeys_markdown());
+                clear();
+            }
+            CommandId::Diff => {
+                self.handle_diff_command(args);
+                clear();
+            }
+            CommandId::Context => {
+                self.handle_context_command();
+                clear();
+            }
+            CommandId::Usage => {
+                clear();
+                self.handle_usage_command(args.map(str::to_string));
+            }
+            CommandId::Fork => {
+                clear();
+                self.show_user_message_selector();
+            }
+            CommandId::Tree => {
+                clear();
+                self.show_tree_selector(None);
+            }
+            CommandId::Trust => {
+                clear();
+                self.show_trust_selector();
+            }
+            CommandId::Login => {
+                clear();
+                self.handle_login_command(args.map(str::to_string));
+            }
+            CommandId::Logout => {
+                clear();
+                self.show_logout_selector();
+            }
+            CommandId::New => {
+                clear();
+                self.handle_new_session();
+            }
+            CommandId::Compact => {
+                clear();
+                self.handle_compact_command(args.map(str::to_string));
+            }
+            CommandId::Init => {
+                clear();
+                self.handle_init_command(args);
+            }
+            CommandId::Review => {
+                clear();
+                self.handle_review_command(args);
+            }
+            CommandId::Reload => {
+                clear();
+                self.handle_reload_command();
+            }
+            CommandId::Resume => {
+                clear();
+                self.show_session_selector();
+            }
+            CommandId::Undo => {
+                clear();
+                self.handle_undo_command();
+            }
+            CommandId::Continue => {
+                clear();
+                self.continue_after_quota();
+            }
+            CommandId::Retry => {
+                clear();
+                self.handle_retry_command();
+            }
+            CommandId::Mcp => {
+                if !self.session().builtin_extension_enabled("mcp") {
+                    return false;
+                }
+                clear();
+                self.handle_mcp_command(args.map(str::to_string));
+            }
+            CommandId::Llama => {
+                if !self.session().builtin_extension_enabled(crate::llama::LLAMA_PROVIDER_ID) {
+                    return false;
+                }
+                clear();
+                self.handle_llama_command();
+            }
+            CommandId::Quit => {
+                clear();
+                self.request_shutdown();
+            }
         }
         self.request_render();
         true
@@ -600,14 +638,6 @@ impl InteractiveMode {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn parses_command_arguments() {
-        assert_eq!(argument("/model", "model"), Some(None));
-        assert_eq!(argument("/model  sonnet ", "model"), Some(Some("sonnet")));
-        assert_eq!(argument("/models", "model"), None);
-        assert_eq!(argument("model", "model"), None);
-    }
 
     #[test]
     fn parses_path_arguments() {

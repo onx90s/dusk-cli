@@ -15,6 +15,7 @@ pub mod bridge;
 #[cfg(not(feature = "onx-native"))]
 mod bug;
 mod chat;
+mod command_registry;
 mod commands;
 mod compact_header;
 pub mod components;
@@ -77,7 +78,7 @@ use std::sync::Arc;
 use pi_ai::ContentBlock;
 use pi_tui::TerminalRef;
 
-pub use autocomplete::BUILTIN_SLASH_COMMANDS;
+pub use command_registry::BUILTIN_SLASH_COMMANDS;
 pub use hotkeys::hotkeys_markdown;
 pub use mode::InteractiveMode;
 pub use shutdown::FatalErrorReported;
