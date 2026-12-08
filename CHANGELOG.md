@@ -2,6 +2,17 @@
 
 All notable changes to pi-rust are documented here. Versions follow [Semantic Versioning](https://semver.org/); before 1.0, breaking changes bump the minor version.
 
+## [0.12.28] - 2026-12-08
+
+### Added
+
+- **install:** pre-install Antigravity ACP server and profile dir in install.ps1 ([db4bc5a](https://github.com/yannelli/dusk-cli/commit/db4bc5a83fff09c68d6f3660816edd80c47e32df))
+
+### Fixed
+
+- **session:** open append handles with read access for Windows file locking ([57cd281](https://github.com/yannelli/dusk-cli/commit/57cd281d95a7f550dc8e0d243faf78633cc6cf97))
+- **antigravity-acp:** fall back to USERPROFILE when locating server on Windows ([98605b0](https://github.com/yannelli/dusk-cli/commit/98605b0574abaacb14bdc4b1a714fa7b3a4e8ae1))
+
 ## [0.12.27] - 2026-12-08
 
 ### Added
