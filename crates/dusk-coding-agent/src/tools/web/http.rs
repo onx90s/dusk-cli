@@ -185,7 +185,7 @@ pub(super) fn client(timeout: Duration) -> reqwest::Client {
         .http1_only()
         .redirect(reqwest::redirect::Policy::limited(10))
         .build()
-        .unwrap_or_else(|_| reqwest::Client::new())
+        .unwrap_or_else(|_| pi_ai::http::shared_client())
 }
 
 pub(super) async fn send(

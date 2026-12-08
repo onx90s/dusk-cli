@@ -15,7 +15,7 @@ use crate::platform::version_check::LatestPiRelease;
 use crate::resources::brand::APP_NAME;
 use crate::theme::{ThemeColor, theme};
 
-const RELEASES_URL: &str = "https://github.com/yannelli/dusk-cli/releases";
+const RELEASES_URL: &str = "https://github.com/onx90s/dusk-cli/releases";
 
 fn warning_border() -> DynamicBorder {
     DynamicBorder::with_color(|text: &str| theme().fg(ThemeColor::Warning, text))
@@ -40,6 +40,9 @@ impl InteractiveMode {
 
     /// The new release and package update checks; each shows a notice when it finds something.
     pub(super) fn start_version_check(&self) {
+        if !self.options.borrow().skip_update_checks {
+            crate::update::auto_update::spawn_silent_auto_update(&self.agent_dir);
+        }
         if cfg!(feature = "onx-native") || self.options.borrow().skip_update_checks {
             return;
         }

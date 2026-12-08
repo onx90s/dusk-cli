@@ -66,7 +66,6 @@ pub fn app_keybindings_for(platform: &str, windows: bool) -> KeybindingDefinitio
         ("app.message.dequeue", def(&[pick("alt+q", "alt+up")], "Restore queued messages")),
         ("app.message.sendNow", def(&[pick("alt+s", "alt+down")], "Send queued follow-ups now")),
         ("app.message.interrupt", def(&["ctrl+enter"], "Interrupt and send now")),
-        ("app.swarm.board", def(&[pick("ctrl+alt+s", "alt+s")], "Open the swarm board")),
         (
             "app.clipboard.pasteImage",
             def(&[pick("alt+v", "ctrl+v")], "Paste files on macOS, images, or text from clipboard"),

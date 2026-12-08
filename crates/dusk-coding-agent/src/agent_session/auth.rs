@@ -369,7 +369,7 @@ pub fn configure_http_from_settings(settings: &SettingsManager) {
 
 /// Apply `codemodeMaxWorkers` (or a concurrency-aware default in `onx-native` when unset and no
 /// `PI_CODEMODE_MAX_WORKERS` env override is present). Workers spawn lazily on demand and exit
-/// when done, so a higher cap uses zero idle RAM while avoiding queue stalls under `/swarm`.
+/// when done, so a higher cap uses zero idle RAM while avoiding queue stalls under concurrent tasks.
 pub fn configure_codemode_from_settings(settings: &SettingsManager) {
     if let Some(limit) = settings.codemode_max_workers() {
         pi_codemode::set_codemode_worker_limit(limit);

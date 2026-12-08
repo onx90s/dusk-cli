@@ -362,7 +362,7 @@ fn extension_namespaces_refuse_pi_keys_and_keep_other_keys() {
 }
 
 #[test]
-fn compaction_max_context_percent_and_global_swarm_settings() {
+fn compaction_max_context_percent_and_legacy_swarm_settings_deserialize() {
     let dirs = Dirs::new();
     write(
         &dirs.global(),
@@ -388,6 +388,6 @@ fn compaction_max_context_percent_and_global_swarm_settings() {
     assert_eq!(settings.compaction_settings(Some(&invalid)).max_context_percent, None);
     let capped = Model { provider: "openai".into(), id: "capped".into(), ..Model::default() };
     assert_eq!(settings.compaction_settings(Some(&capped)).max_context_percent, Some(100));
-    assert_eq!(settings.swarm_model().as_deref(), Some("anthropic/claude-sonnet-4-6"));
-    assert_eq!(settings.swarm_thinking_level(), Some(ThinkingLevel::High));
+    // Legacy swarmModel / swarmThinkingLevel keys in settings.json are ignored without error.
+    assert!(settings.drain_errors().is_empty());
 }

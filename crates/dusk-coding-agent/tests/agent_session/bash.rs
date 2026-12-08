@@ -50,10 +50,18 @@ async fn background_commands_report_real_statuses_after_the_initial_reply() {
     let h =
         harness(Options { responses: vec![FauxResponse::text("The independent work is done.")], ..Options::default() })
             .await;
+    let notices = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let notices_sink = notices.clone();
+    h.session.set_notify_handler(Some(Arc::new(move |msg, _| {
+        notices_sink.lock().unwrap().push(msg.to_string());
+    })));
     let bash = h.session.tool("bash").unwrap();
     // Hold both processes until after the AI's initial reply, without a timing-dependent sleep in the test.
     for (expected, code) in [(1, 0), (2, 7)] {
         let result = bash.execute("launch", json!({"command":format!("while [ ! -f release-{expected} ]; do sleep 0.05; done; printf outcome; exit {code}"), "background":true, "timeout":10}), CancellationToken::new(), Arc::new(|_| {})).await.unwrap();
+        let launch_text = result.content.iter().filter_map(pi_ai::ContentBlock::as_text).collect::<String>();
+        assert!(!launch_text.contains("Background command #"), "{launch_text}");
+        assert!(!launch_text.contains("job #"), "{launch_text}");
         let pending = result.structured_content.unwrap();
         assert_eq!(pending["job_id"], expected);
         assert_eq!(pending["status"], "running");
@@ -79,10 +87,21 @@ async fn background_commands_report_real_statuses_after_the_initial_reply() {
     let requests = h.requests();
     assert_eq!(requests.len(), 3);
     for (request, status) in requests[1..].iter().zip(["succeeded (exit 0)", "failed (exit 7)"]) {
-        assert!(
-            request.messages.iter().map(text).any(|message| message.contains(status) && message.contains("outcome"))
-        );
+        let sent: Vec<String> = request.messages.iter().map(text).collect();
+        assert!(sent.iter().any(|message| message.contains(status) && message.contains("outcome")));
+        assert!(!sent.iter().any(|message| message.contains("Background command #") || message.contains("job #")));
     }
+    // Completion messages remain hidden (display == Some(false)) and produce no visible chat notifications.
+    let completions: Vec<_> = h
+        .session
+        .messages()
+        .iter()
+        .filter_map(CustomMessage::from_message)
+        .filter(|message| message.custom_type == "background-command-completion")
+        .collect();
+    assert_eq!(completions.len(), 2);
+    assert!(completions.iter().all(|message| message.display == Some(false)));
+    assert!(notices.lock().unwrap().is_empty(), "unexpected notices: {:?}", notices.lock().unwrap());
 }
 
 #[tokio::test]

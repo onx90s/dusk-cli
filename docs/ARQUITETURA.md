@@ -14,7 +14,7 @@ Este é o mapa de "como tudo funciona": por onde o processo entra, quem monta o 
 - **Binário**: `pi-coding-agent` produz o executável `dusk` (`crates/dusk-coding-agent/src/main.rs`).
 - **Regra de nomes**: diretório `crates/dusk-*`, biblioteca `pi-*` (e crates novos `dusk-diff`, `dusk-memory` já com nome `dusk-*`).
 
-O que o Dusk acrescenta ao upstream está catalogado no [README](../README.md#additions) e no [allowlist de paridade](parity/allowlist.json). Em resumo: `web_search`/`open_page` nativos, [memória nativa de workspace](MEMORIA-NATIVA.md) (`dusk-memory`, CLI `dusk memory` e tool `memory`), subagentes, `/goal` e `/swarm` no perfil nativo, sandbox opcional via `bwrap` no Linux (`bashSandbox`), ACP mode + cliente ACP (`acp_client/`), `/diff`, `/review`, `/undo`, `/retry`, `/context`, entrada de voz opcional (`voice`), suporte a servidor local (`llama/`), marketplace de extensões, `dusk doctor|sessions|stats|usage|completion`, run limits, output schema, fast mode e provedores Cursor/Antigravity.
+O que o Dusk acrescenta ao upstream está catalogado no [README](../README.md#additions) e no [allowlist de paridade](parity/allowlist.json). Em resumo: `web_search`/`open_page` nativos, [memória nativa de workspace](MEMORIA-NATIVA.md) (`dusk-memory`, CLI `dusk memory` e tool `memory`), subagentes e `/goal` no perfil nativo, sandbox opcional via `bwrap` no Linux (`bashSandbox`), ACP mode + cliente ACP (`acp_client/`), `/diff`, `/review`, `/undo`, `/retry`, `/context`, entrada de voz opcional (`voice`), suporte a servidor local (`llama/`), marketplace de extensões, `dusk doctor|sessions|stats|usage|completion`, run limits, output schema, fast mode e provedores Cursor/Antigravity.
 
 ---
 
@@ -299,7 +299,7 @@ tool_call ─► prepare (resolver, prepare_arguments, validate_tool_arguments)
 - **Truncamento**: `format_output` corta para 2000 linhas/50 KiB e escreve o texto completo em `/tmp/pi-bash-*.log` quando estoura; `details.fullOutputPath` permite ao `read` reler.
 - **Só `content` vai ao modelo**; `details` e `structured_content` ficam para UI/sessão.
 - **Mutações por arquivo** são serializadas por um lock global por caminho canônico, mesmo em lote paralelo.
-- **Sandbox opcional de FS no Linux (`bwrap`)**: configurável via `settings.bashSandbox` (`off` padrão | `autonomous` | `always`, em `tools/sandbox.rs`). Quando ativo (ou automaticamente durante execuções autônomas `/goal`, `/swarm` e gates de workflow no modo `autonomous`), `bash` roda sob `bwrap` com `--ro-bind / /`, `--dev /dev`, `--proc /proc`, `--tmpfs /tmp`, `--bind <workspace> <workspace>` e `--die-with-parent`, mantendo toolchains legíveis e restringindo escrita ao workspace e `/tmp`. `before_tool_call` continua sendo o ponto de aprovação de alto nível.
+- **Sandbox opcional de FS no Linux (`bwrap`)**: configurável via `settings.bashSandbox` (`off` padrão | `autonomous` | `always`, em `tools/sandbox.rs`). Quando ativo (ou automaticamente durante execuções autônomas `/goal` e gates de workflow no modo `autonomous`), `bash` roda sob `bwrap` com `--ro-bind / /`, `--dev /dev`, `--proc /proc`, `--tmpfs /tmp`, `--bind <workspace> <workspace>` e `--die-with-parent`, mantendo toolchains legíveis e restringindo escrita ao workspace e `/tmp`. `before_tool_call` continua sendo o ponto de aprovação de alto nível.
 
 ---
 
@@ -365,7 +365,6 @@ Resolução (`config.rs`): `DUSK_CODING_AGENT_DIR` (só `onx-native`) → `PI_CO
 | `trust.json` (+ `.lock`) | decisões de confiança por projeto |
 | `sessions/--<cwd>--/<ts>_<id>.jsonl` | transcripts |
 | `sessions/.../subagents/<parent>/result.json` | resultados de subagentes |
-| `sessions/.../swarm/<id>/board.jsonl` | board do `/swarm` |
 | `memory/memory.db` | memória nativa SQLite (FTS5 + vetores + retenção automática de auto-notas com preservação de notas curadas `note-%`) |
 | `prompt-history.jsonl` | histórico de prompts entre sessões |
 | `crashes.json`, `keybindings.json`, `models-store.json`, `login-accounts.json` | crashes, atalhos, cache de catálogo, ordem de contas |
@@ -551,7 +550,7 @@ client TUI ── pi_client::Client ── framed CBOR (pi-protocol v8) ── U
 | Memória nativa | `crates/dusk-memory/`, `agent_session/memory/`, `memory_cli.rs` |
 | Sandbox de `bash` (`bwrap`) | `tools/sandbox.rs`, `tools/{bash,shell_process}.rs`, `settings/schema.rs` |
 | Busca/leitura web | `tools/web.rs` + `tools/web/{http,parse,plan,rank,tokens,research,evidence,page,obscura,providers}.rs` |
-| `/swarm` e subagentes | `agent_session/swarm/`, `agent_session/builtins/subagents/` |
+| Subagentes | `agent_session/builtins/subagents/` |
 | Aparência/entrada do terminal | `crates/dusk-tui/`, `interactive/components/`, `theme/` |
 | Formato de sessão | `session/entry.rs`, `storage.rs`, `mod.rs` (+ bump de versão e migração) |
 | Uma chave de settings | `settings/schema.rs`, `accessors*.rs`, `docs/settings.md` |
@@ -582,7 +581,7 @@ client TUI ── pi_client::Client ── framed CBOR (pi-protocol v8) ── U
 16. MCP SSE legado é rejeitado; nome exposto pode diferir do nome real da tool.
 17. A camada remota é opcional (feature `experimental`), Unix-only para sockets e não recebe correções do upstream.
 18. `onx-native` com `--no-default-features` remove tanto `experimental` quanto `extensions-js` do binário, além de desligar extensões externas, backend Node, marketplace e instalação automática de pacotes.
-19. `bashSandbox` (Linux `bwrap`) é opt-in (`off` por padrão; `autonomous` isola `/goal`, `/swarm` e gates de workflow; `always` isola todo `bash`).
+19. `bashSandbox` (Linux `bwrap`) é opt-in (`off` por padrão; `autonomous` isola `/goal` e gates de workflow; `always` isola todo `bash`).
 
 ---
 

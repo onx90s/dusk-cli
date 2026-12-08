@@ -89,15 +89,9 @@ impl InteractiveMode {
                 return true;
             }
             #[cfg(feature = "onx-native")]
-            CommandId::Swarm => {
-                clear();
-                self.handle_swarm_command(args);
-                return true;
-            }
-            #[cfg(feature = "onx-native")]
             CommandId::Bug => return false,
             #[cfg(not(feature = "onx-native"))]
-            CommandId::Agents | CommandId::Swarm => return false,
+            CommandId::Agents => return false,
             CommandId::Settings => {
                 clear();
                 self.show_settings_selector();

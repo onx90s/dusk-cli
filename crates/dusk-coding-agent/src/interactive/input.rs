@@ -62,8 +62,6 @@ impl InteractiveMode {
         bind("app.message.followUp", |mode| mode.handle_follow_up());
         bind("app.message.dequeue", |mode| mode.handle_dequeue());
         bind("app.message.sendNow", |mode| mode.handle_send_now());
-        #[cfg(feature = "onx-native")]
-        bind("app.swarm.board", |mode| mode.open_swarm_board());
         bind("app.session.new", |mode| mode.handle_new_session());
         bind("app.session.tree", |mode| mode.show_tree_selector(None));
         bind("app.session.fork", |mode| mode.show_user_message_selector());
@@ -476,13 +474,6 @@ impl InteractiveMode {
 
     /// Send an already-recorded input, expanding commands before reaching this point.
     pub(super) fn send_prompt(&self, text: String) {
-        // While a swarm runs, the conversation *is* the coordinator: a plain prompt goes to it and
-        // `@member …` goes to that member only.
-        #[cfg(feature = "onx-native")]
-        if !text.trim_start().starts_with('/') && self.deliver_to_swarm(&text) {
-            self.editor.set_text("");
-            return;
-        }
         let session = self.session();
         if session.is_compacting() {
             self.queue_compaction_message(text, false);

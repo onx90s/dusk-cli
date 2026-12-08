@@ -101,12 +101,6 @@ pub(super) struct ModeState {
     pub main_screen_state: Option<pi_tui::TuiMainScreenRenderState>,
     pub extensions: super::extension_view::ExtensionUiState,
     pub message_display: super::message_display::MessageDisplayCache,
-    /// The ticker that refreshes the `/swarm` status row while a run is active.
-    #[cfg(feature = "onx-native")]
-    pub swarm_watch: Option<tokio::task::AbortHandle>,
-    /// The swarm run whose final report was already printed.
-    #[cfg(feature = "onx-native")]
-    pub swarm_report_shown: Option<String>,
 }
 
 impl ModeState {
@@ -154,10 +148,6 @@ impl ModeState {
             main_screen_state: None,
             extensions: Default::default(),
             message_display: Default::default(),
-            #[cfg(feature = "onx-native")]
-            swarm_watch: None,
-            #[cfg(feature = "onx-native")]
-            swarm_report_shown: None,
         }
     }
 }

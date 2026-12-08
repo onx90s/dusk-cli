@@ -43,8 +43,6 @@ mod runtime_virtual;
 mod scoped_instructions;
 pub mod sdk;
 pub mod services;
-#[cfg(feature = "onx-native")]
-pub(crate) mod swarm;
 mod tool_api;
 mod tools;
 mod tree;
@@ -175,9 +173,6 @@ pub struct AgentSession {
     pub(crate) builtins: Mutex<builtins::BuiltinState>,
     #[cfg(feature = "onx-native")]
     subagents: Arc<builtins::subagents::Manager>,
-    /// The `/swarm` run active in this conversation, if any.
-    #[cfg(feature = "onx-native")]
-    pub(crate) swarm: Arc<swarm::SwarmSlot>,
     /// The auth-wrapped stream function, shared by session and summarization requests.
     stream_fn: StreamFn,
     model_selected: AtomicBool,
@@ -472,8 +467,6 @@ impl AgentSession {
         self.request_abort();
         #[cfg(feature = "onx-native")]
         self.subagents.cancel_all();
-        #[cfg(feature = "onx-native")]
-        self.cancel_swarm();
         self.abort_bash();
         self.cache_warmer.cancel();
         if let Some(manager) = self.stop_mcp()

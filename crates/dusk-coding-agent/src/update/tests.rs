@@ -41,7 +41,7 @@ async fn release_server(tag: &'static str, binary: &'static [u8], corrupt: bool)
     let server = TestServer::start(move |request| {
         let base = base.lock().unwrap().clone();
         match request.path() {
-            "/repos/yannelli/dusk-cli/releases/latest" => {
+            "/repos/onx90s/dusk-cli/releases/latest" => {
                 assert!(request.header("user-agent").unwrap().starts_with("pi/"));
                 assert_eq!(request.header("accept"), Some("application/vnd.github+json"));
                 TestReply::json(&json!({"tag_name": tag, "prerelease": false, "body": "## Notes", "assets": [

@@ -2,39 +2,35 @@
 
 Agente de código interativo em Rust para o terminal — com **Orquestrador Multi-Modelo**, **memória nativa híbrida**, **MCP**, **subagentes** e suporte a múltiplos provedores de LLM em um único binário nativo.
 
-## Instalação (sem compilar, sem precisar de Rust)
+## Instalação (binário pré-compilado, sem Rust e sem compilar)
 
-### Via `npm` (Linux, macOS e Windows — sem `git`, sem Rust)
+**Linux / macOS:**
 
-```bash
+```sh
+curl -fsSL https://raw.githubusercontent.com/onx90s/dusk-cli/main/install.sh | sh
+```
+
+**Windows (PowerShell):**
+
+```powershell
+irm https://raw.githubusercontent.com/onx90s/dusk-cli/main/install.ps1 | iex
+```
+
+**npm (Linux, macOS e Windows):**
+
+```sh
 npm install -g duskcli
 ```
 
-O instalador baixa apenas o binário pré-compilado correspondente ao seu sistema direto das [GitHub Releases](https://github.com/onx90s/dusk-cli/releases), valida o checksum `SHA-256` e disponibiliza o comando `dusk` globalmente — **sem precisar de `git`, sem baixar código-fonte e sem compilar nada**.
-
-*(Também é possível instalar diretamente do tarball da Release, sem passar pelo registry npm:)*
-```bash
-npm install -g https://github.com/onx90s/dusk-cli/releases/latest/download/dusk-cli.tgz
-```
-
-### Sem Node.js (script nativo)
-
-- **Linux / macOS:**
-  ```sh
-  curl -fsSL https://raw.githubusercontent.com/onx90s/dusk-cli/main/install.sh | sh
-  ```
-- **Windows (PowerShell):**
-  ```powershell
-  irm https://raw.githubusercontent.com/onx90s/dusk-cli/main/install.ps1 | iex
-  ```
-
-### Plataformas pré-compiladas
+Os três caminhos baixam o binário pré-compilado do seu sistema das [GitHub Releases](https://github.com/onx90s/dusk-cli/releases) de `onx90s/dusk-cli`, validam o `SHA-256` contra o `SHA256SUMS` e deixam o comando `dusk` disponível — **sem `git`, sem Rust, sem baixar código-fonte**.
 
 | Sistema | Arquiteturas |
 | --- | --- |
-| **Linux** (binário estático `musl`) | `x86_64`, `aarch64` (ARM64), `armv7` |
+| **Linux** | `x86_64` (musl estático e glibc), `aarch64` (ARM64), `armv7` |
 | **macOS** | `aarch64` (Apple Silicon), `x86_64` (Intel) |
 | **Windows** | `x86_64`, `aarch64` |
+
+Atualize depois com `dusk update --self`. Instalações via `cargo` e Homebrew são atualizadas pelo próprio gerenciador.
 
 ## Uso rápido
 
@@ -220,7 +216,6 @@ Dusk CLI ports the upstream `pi` CLI and its libraries. This section lists the d
 | `marketplace:` package sources, `dusk extensions search`, and `dusk extensions info`, which use signed indexes and checksummed native binaries | Has no Rust extension marketplace | [Marketplace](crates/dusk-coding-agent/docs/marketplace.md) |
 | The `/extensions` browser searches, installs, updates, removes, enables, and disables extensions, then offers a reload | Has no `/extensions` command | [/extensions](crates/dusk-coding-agent/docs/commands.md#extensions) |
 | Run limits (`--max-turns`, `--max-cost`) and structured output (`--output-schema`, `--output-retries`) | | [Run limits](crates/dusk-coding-agent/docs/cli.md#run-limits) |
-| `/swarm` in the native profile: a coordinator, named workers with scoped edits, a verifier, and a stall monitor on one shared board | Has no swarm command | [/swarm](crates/dusk-coding-agent/docs/commands.md#swarm) |
 | `dusk --mode acp`, with several sessions per connection and the client's stdio and HTTP MCP servers | Needs the separate pi-acp adapter. pi-acp accepts no HTTP MCP servers, keeps one session per connection, rejects a prompt while pi runs on its own, and ends failed turns with `end_turn`. | [ACP mode](crates/dusk-coding-agent/docs/acp.md) |
 | RPC and ACP modes run `/usage`, `/context`, `/extensions`, `/fast`, and `/reload` without a model call. RPC mode also runs `/session`, `/changelog`, `/export`, and `/name`. | Sends these prompts to the model in RPC mode | [RPC mode](crates/dusk-coding-agent/docs/rpc.md) |
 | Account model lists for OpenAI Codex, Anthropic, GitHub Copilot, OpenAI, xAI, Google, and Cursor | Limits only OpenRouter | [Account model lists](crates/dusk-coding-agent/docs/providers.md#account-model-lists) |
@@ -321,8 +316,12 @@ After continuous integration (CI) passes on `main`, the Release workflow runs `c
 1. It increases the workspace version.
 2. It adds the new section at the top of `CHANGELOG.md`.
 3. It commits `chore(release): vX.Y.Z` and adds the tag `vX.Y.Z`.
-4. It builds all targets.
-5. It publishes the GitHub release with checksums.
+4. It builds the prebuilt binaries on a Windows + Linux matrix (`x86_64-pc-windows-msvc`,
+   `x86_64-unknown-linux-musl`, `x86_64-unknown-linux-gnu`, `aarch64`, `armv7`, and macOS), plus the
+   pi-env daemons. Every archive is named `dusk-<tag>-<target>` (`.zip` on Windows, `.tar.gz`
+   elsewhere), which is what `install.sh`, `install.ps1` and `dusk update --self` expect.
+5. It publishes the GitHub release with those archives, `SHA256SUMS`, the npm tarball, and build
+   provenance attestations.
 
 Other ways to start the workflow:
 

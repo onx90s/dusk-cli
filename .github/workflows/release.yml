@@ -144,10 +144,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # Archive names are part of the release contract: the installers download them and
+        # `crates/dusk-coding-agent/src/update/release.rs` (`archive_name`) looks for
+        #   dusk-<tag>-<target>.tar.gz   on Linux and macOS
+        #   dusk-<tag>-<target>.zip      on Windows (holds dusk.exe)
+        # so the installer and `dusk update --self` keep working. `daemon: false` targets ship
+        # only the dusk binary; the pi-env daemon stays a single static musl build per platform.
         include:
           - { target: x86_64-unknown-linux-musl, os: ubuntu-latest, zig: true }
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-latest, daemon: false }
           - { target: aarch64-unknown-linux-musl, os: ubuntu-latest, zig: true }
-          - { target: armv7-unknown-linux-musleabihf, os: ubuntu-latest, zig: true }
+          - { target: armv7-unknown-linux-musleabihf, os: ubuntu-latest, zig: true, daemon: false }
           - { target: x86_64-apple-darwin, os: macos-latest }
           - { target: aarch64-apple-darwin, os: macos-latest }
           - { target: x86_64-pc-windows-msvc, os: windows-latest }
@@ -180,14 +187,20 @@ jobs:
         run: |
           if [ "${{ matrix.zig }}" = true ]; then
             cargo zigbuild --release --locked -p pi-coding-agent --bin dusk --features onx-native --target ${{ matrix.target }}
+          else
+            cargo build --release --locked -p pi-coding-agent --bin dusk --features onx-native --target ${{ matrix.target }}
+          fi
+      - name: Build the pi-env daemon
+        if: matrix.daemon != false
+        shell: bash
+        run: |
+          if [ "${{ matrix.zig }}" = true ]; then
             cargo zigbuild --release --locked -p pi-env-daemon --target ${{ matrix.target }}
           elif [ "${{ runner.os }}" = Windows ]; then
-            cargo build --release --locked -p pi-coding-agent --bin dusk --features onx-native --target ${{ matrix.target }}
             # Static C runtime, so the daemon needs no Visual C++ redistributable on the remote machine (as upstream).
             RUSTFLAGS="-C target-feature=+crt-static" cargo build --release --locked -p pi-env-daemon \
               --target ${{ matrix.target }} --target-dir target-daemon
           else
-            cargo build --release --locked -p pi-coding-agent --bin dusk --features onx-native --target ${{ matrix.target }}
             cargo build --release --locked -p pi-env-daemon --target ${{ matrix.target }}
           fi
       - name: Package
@@ -216,6 +229,7 @@ jobs:
           rm -rf "dist/$name"
           ls -l dist
       - name: Package the pi-env daemon
+        if: matrix.daemon != false
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
@@ -242,7 +256,7 @@ jobs:
           path: dist/*
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
-        if: matrix.target != 'armv7-unknown-linux-musleabihf'
+        if: matrix.daemon != false
         with:
           name: daemon-${{ matrix.target }}
           path: daemon/*
@@ -346,6 +360,26 @@ jobs:
           fi
       - name: Checksums
         run: cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS
+      # The installers and `dusk update --self` fail with a clear message when an asset is missing,
+      # so a release without the Windows and Linux archives must not be published.
+      - name: Verify the assets the installer and self-update need
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          status=0
+          for name in \
+            "dusk-$TAG-x86_64-unknown-linux-musl.tar.gz" \
+            "dusk-$TAG-x86_64-unknown-linux-gnu.tar.gz" \
+            "dusk-$TAG-x86_64-pc-windows-msvc.zip"; do
+            if [ ! -f "dist/$name" ]; then
+              echo "::error::missing $name (see the build matrix in this workflow)"
+              status=1
+            elif ! grep -q "  $name\$" dist/SHA256SUMS; then
+              echo "::error::$name has no SHA256SUMS entry"
+              status=1
+            fi
+          done
+          exit $status
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ github.token }}

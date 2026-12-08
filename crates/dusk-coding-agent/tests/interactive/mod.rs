@@ -630,23 +630,18 @@ async fn startup_does_not_announce_high_thinking_effort() {
     .await;
 }
 
-#[cfg(feature = "onx-native")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn swarm_command_stays_quiet_and_the_board_needs_a_running_swarm() {
+async fn swarm_command_is_removed_and_not_accepted() {
+    assert!(!pi_coding_agent::interactive::BUILTIN_SLASH_COMMANDS.iter().any(|(name, _, _)| *name == "swarm"));
     local(async {
-        let ui = start(Options::default()).await;
+        let ui = start(Options { responses: vec![FauxResponse::text("plain reply")], ..Options::default() }).await;
 
-        // `/swarm` alone is a one-line hint, not a card and not a model turn.
         ui.submit("/swarm").await;
-        ui.wait_until("usage hint", |ui| ui.screen().contains("/swarm <task>")).await;
-        assert!(!ui.screen().contains("Error:"), "{}", ui.screen());
-
-        ui.submit("/swarm board").await;
-        ui.wait_for("No swarm is running").await;
-
-        ui.submit("/swarm status").await;
-        ui.wait_until("status message", |ui| ui.screen().contains("No swarm is running")).await;
-        assert!(!ui.mode.is_exited(), "{}", ui.screen());
+        // A removed command is rejected locally: the model is never asked and the UI offers no swarm hint.
+        ui.wait_for("Unknown command /swarm").await;
+        assert!(!ui.history().contains("plain reply"), "{}", ui.history());
+        assert!(!ui.history().contains("/swarm <task>"), "{}", ui.history());
+        assert!(!ui.history().contains("No swarm is running"), "{}", ui.history());
     })
     .await;
 }

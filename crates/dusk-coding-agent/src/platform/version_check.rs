@@ -11,7 +11,7 @@ use tokio_util::sync::CancellationToken;
 use super::http::{FetchError, FetchRetryOptions, fetch_with_retry, pi_user_agent};
 use crate::update::GitHubRelease;
 
-pub const LATEST_VERSION_URL: &str = "https://api.github.com/repos/yannelli/dusk-cli/releases/latest";
+pub const LATEST_VERSION_URL: &str = "https://api.github.com/repos/onx90s/dusk-cli/releases/latest";
 const DEFAULT_TIMEOUT: Duration = Duration::from_millis(10_000);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -150,7 +150,7 @@ mod tests {
     use super::*;
     use crate::platform::test_http::{TestReply, TestServer, client};
 
-    const PATH: &str = "/repos/yannelli/dusk-cli/releases/latest";
+    const PATH: &str = "/repos/onx90s/dusk-cli/releases/latest";
 
     fn options(server: &TestServer) -> VersionCheckOptions {
         VersionCheckOptions {

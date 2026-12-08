@@ -491,10 +491,6 @@
       "reason": "pi-rust extension: /retry"
     },
     {
-      "item": "swarm",
-      "reason": "pi-rust extension: /swarm runs a team of named agents on one shared board, with a coordinator, verifier and stall monitor (a port of the Antigravity /swarm preview). Upstream pi has no swarm command."
-    },
-    {
       "item": "extensions",
       "reason": "pi-rust extension: /extensions browser for installed extensions and the marketplace"
     },

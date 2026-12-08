@@ -18,9 +18,6 @@ pub const ALLOW_EXTENSION_RUNTIME_FLAG: bool = cfg!(feature = "extensions-js") &
 /// Whether native subagents (`/agents` and built-in subagent tools) are compiled in.
 pub const ALLOW_NATIVE_SUBAGENTS: bool = IS_ONX_NATIVE;
 
-/// Whether native `/swarm` orchestration is compiled in.
-pub const ALLOW_SWARM: bool = IS_ONX_NATIVE;
-
 /// Interactive slash commands enabled only in the standard (non-`onx-native`) build.
 pub const ALLOW_BUG_COMMAND: bool = !IS_ONX_NATIVE;
 pub const ALLOW_EXTENSIONS_BROWSER: bool = !IS_ONX_NATIVE;

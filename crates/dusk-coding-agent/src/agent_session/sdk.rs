@@ -257,8 +257,6 @@ pub async fn create_agent_session(options: CreateAgentSessionOptions) -> anyhow:
             builtins: Mutex::new(builtins),
             #[cfg(feature = "onx-native")]
             subagents: Arc::default(),
-            #[cfg(feature = "onx-native")]
-            swarm: Arc::default(),
             stream_fn,
             model_selected: AtomicBool::new(model.is_some()),
             scoped_models: Mutex::new(options.scoped_models),

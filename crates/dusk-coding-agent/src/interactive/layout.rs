@@ -37,9 +37,6 @@ pub(super) struct Layout {
     pub editor: Rc<RefCell<Container>>,
     #[cfg(all(feature = "voice", any(target_os = "linux", windows)))]
     pub voice: Rc<RefCell<Container>>,
-    /// The live `/swarm` row, below the prompt (Antigravity's swarm status line).
-    #[cfg(feature = "onx-native")]
-    pub swarm: Rc<RefCell<Container>>,
     pub widgets_below: Rc<RefCell<Container>>,
     pub footer: Rc<RefCell<Container>>,
     /// Fullscreen layout: the transcript scroll view above the fixed input dock.
@@ -67,8 +64,6 @@ impl Layout {
         let (widgets_above, widgets_below) = (shared_container(), shared_container());
         #[cfg(feature = "onx-native")]
         let subagents = shared_container();
-        #[cfg(feature = "onx-native")]
-        let swarm = shared_container();
         #[cfg(all(feature = "voice", any(target_os = "linux", windows)))]
         let voice = shared_container();
         let transcript = ScrollView::new(
@@ -96,8 +91,6 @@ impl Layout {
                 entry(editor.clone(), dock_options(3)),
                 #[cfg(all(feature = "voice", any(target_os = "linux", windows)))]
                 entry(voice.clone(), dock_options(0)),
-                #[cfg(feature = "onx-native")]
-                entry(swarm.clone(), dock_options(0)),
                 entry(widgets_below.clone(), dock_options(0)),
                 entry(footer.clone(), dock_options(0)),
             ],
@@ -134,8 +127,6 @@ impl Layout {
             editor,
             #[cfg(all(feature = "voice", any(target_os = "linux", windows)))]
             voice,
-            #[cfg(feature = "onx-native")]
-            swarm,
             widgets_below,
             footer,
             root: component(root),
@@ -155,8 +146,6 @@ impl Layout {
             self.editor.clone(),
             #[cfg(all(feature = "voice", any(target_os = "linux", windows)))]
             self.voice.clone(),
-            #[cfg(feature = "onx-native")]
-            self.swarm.clone(),
             self.widgets_below.clone(),
             self.footer.clone(),
         ]

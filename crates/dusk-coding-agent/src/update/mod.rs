@@ -2,6 +2,7 @@
 //! Dusk CLI, download the archive for this target, check it against `SHA256SUMS`, and replace
 //! the running binary. Cargo and Homebrew installs are pointed at their own update command.
 
+pub mod auto_update;
 pub mod install;
 pub mod release;
 

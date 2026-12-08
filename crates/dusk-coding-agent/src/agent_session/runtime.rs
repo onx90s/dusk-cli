@@ -463,13 +463,9 @@ impl AgentSessionRuntime {
     async fn teardown_session(&self, session: &Arc<AgentSession>, reason: &str, target: Option<&str>, reset_ui: bool) {
         #[cfg(feature = "onx-native")]
         session.subagents.cancel_all();
-        #[cfg(feature = "onx-native")]
-        session.cancel_swarm();
         session.abort().await;
         #[cfg(feature = "onx-native")]
         session.subagents.shutdown().await;
-        #[cfg(feature = "onx-native")]
-        session.shutdown_swarm().await;
         session.emit_session_shutdown(reason, target).await;
         if reset_ui {
             let before_invalidate = lock(&self.before_invalidate).clone();

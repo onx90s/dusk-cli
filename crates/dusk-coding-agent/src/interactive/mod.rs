@@ -59,10 +59,6 @@ mod speed;
 mod startup;
 pub mod startup_ui;
 mod status;
-#[cfg(feature = "onx-native")]
-mod swarm;
-#[cfg(feature = "onx-native")]
-mod swarm_board;
 mod tmux;
 mod undo;
 mod usage;

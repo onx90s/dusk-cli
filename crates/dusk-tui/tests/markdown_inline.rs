@@ -50,7 +50,7 @@ fn aligns_matrices_and_renders_lower_limits_in_display_math() {
 fn renders_math_inside_lists_and_tables() {
     let _caps = Capabilities::plain();
     let output = rendered_plain("- Formula: $F_1 = u^2$\n\n| Value |\n| --- |\n| $\\mathbb{C}^3$ |").join("\n");
-    assert!(output.contains("- Formula: F₁ = u²"), "{output}");
+    assert!(output.contains("• Formula: F₁ = u²"), "{output}");
     assert!(output.contains("│ ℂ³"), "{output}");
 }
 
@@ -72,7 +72,12 @@ fn preserves_unsupported_incomplete_and_escaped_latex() {
     assert_eq!(rendered_plain(r"Map \(\mathbb{C}^3"), [r"Map \(\mathbb{C}^3"]);
     assert_eq!(rendered_plain("\\[\nx^2"), ["\\[", "x^2"]);
     let source = "Escaped \\$x-y\\$.\n\n```text\n$\\mathbb{C}^3$\n```";
-    assert_eq!(rendered_plain(source), ["Escaped $x-y$.", "", "```text", "  $\\mathbb{C}^3$", "```"]);
+    let lines = rendered_plain(source);
+    assert_eq!(lines[0], "Escaped $x-y$.");
+    assert_eq!(lines[1], "");
+    assert!(lines[2].starts_with("╭─ text "), "{lines:?}");
+    assert!(lines[3].contains("$\\mathbb{C}^3$"), "{lines:?}");
+    assert!(lines[4].starts_with("╰"), "{lines:?}");
 }
 
 #[test]
@@ -273,15 +278,15 @@ fn preserves_heading_styling_after_inline_code_and_bold() {
     let output = markdown("### Why `sourceInfo` should not be optional").render(80).join("\n");
     assert!(output.contains("\x1b[33m"));
     let chunk = preceding(&output, "should not be optional");
-    assert!(chunk.contains("\x1b[1m") && chunk.contains("\x1b[36m"), "{chunk:?}");
+    assert!(chunk.contains("\x1b[1m") && chunk.contains("\x1b[38;5;159m"), "{chunk:?}");
 
     let output = markdown("# Title with `code` inside").render(80).join("\n");
     let chunk = preceding(&output, "inside");
-    assert!(chunk.contains("\x1b[1m") && chunk.contains("\x1b[36m") && chunk.contains("\x1b[4m"), "{chunk:?}");
+    assert!(chunk.contains("\x1b[1m") && chunk.contains("\x1b[38;5;51m") && chunk.contains("\x1b[4m"), "{chunk:?}");
 
     let output = markdown("## Heading with **bold** and more").render(80).join("\n");
     let chunk = preceding(&output, "and more");
-    assert!(chunk.contains("\x1b[1m") && chunk.contains("\x1b[36m"), "{chunk:?}");
+    assert!(chunk.contains("\x1b[1m") && chunk.contains("\x1b[38;5;117m"), "{chunk:?}");
 }
 
 #[test]

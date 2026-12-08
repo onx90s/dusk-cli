@@ -51,12 +51,12 @@ fn caches_transformed_markdown_by_source_and_available_width() {
 fn renders_simple_and_deeply_nested_lists() {
     let _caps = Capabilities::plain();
     let lines = rendered_plain("- Item 1\n  - Nested 1.1\n  - Nested 1.2\n- Item 2", 80);
-    for needle in ["- Item 1", "    - Nested 1.1", "    - Nested 1.2", "- Item 2"] {
+    for needle in ["• Item 1", "    • Nested 1.1", "    • Nested 1.2", "• Item 2"] {
         assert!(contains_line(&lines, needle), "{needle} in {lines:?}");
     }
 
     let lines = rendered_plain("- Level 1\n  - Level 2\n    - Level 3\n      - Level 4", 80);
-    for needle in ["- Level 1", "    - Level 2", "        - Level 3", "            - Level 4"] {
+    for needle in ["• Level 1", "    • Level 2", "        • Level 3", "            • Level 4"] {
         assert!(contains_line(&lines, needle), "{needle} in {lines:?}");
     }
 }
@@ -73,7 +73,7 @@ fn renders_ordered_and_mixed_nested_lists() {
         "1. Ordered item\n   - Unordered nested\n   - Another nested\n2. Second ordered\n   - More nested",
         80,
     );
-    for needle in ["1. Ordered item", "    - Unordered nested", "2. Second ordered"] {
+    for needle in ["1. Ordered item", "    • Unordered nested", "2. Second ordered"] {
         assert!(contains_line(&lines, needle), "{needle} in {lines:?}");
     }
 }
@@ -119,7 +119,7 @@ fn renders_blank_lines_between_loose_list_items() {
 #[test]
 fn renders_task_list_markers() {
     let _caps = Capabilities::plain();
-    assert_eq!(rendered_plain("- [ ] beep\n- [x] boop", 80), ["- [ ] beep", "- [x] boop"]);
+    assert_eq!(rendered_plain("- [ ] beep\n- [x] boop", 80), ["• [ ] beep", "• [x] boop"]);
 }
 
 #[test]
@@ -142,16 +142,16 @@ fn maintains_numbering_when_code_blocks_are_not_indented() {
 #[test]
 fn indents_wrapped_list_lines() {
     let _caps = Capabilities::plain();
-    assert_eq!(rendered_plain("- alpha beta gamma delta epsilon", 20), ["- alpha beta gamma", "  delta epsilon"]);
+    assert_eq!(rendered_plain("- alpha beta gamma delta epsilon", 20), ["• alpha beta gamma", "  delta epsilon"]);
     assert_eq!(rendered_plain("1. alpha beta gamma delta epsilon", 20), ["1. alpha beta gamma", "   delta epsilon"]);
     assert_eq!(rendered_plain("10. alpha beta gamma delta epsilon", 21), ["10. alpha beta gamma", "    delta epsilon"]);
     assert_eq!(
         rendered_plain("- parent\n  - alpha beta gamma delta epsilon", 24),
-        ["- parent", "    - alpha beta gamma", "      delta epsilon"]
+        ["• parent", "    • alpha beta gamma", "      delta epsilon"]
     );
     assert_eq!(
         rendered_plain("1. parent\n   - alpha beta gamma delta epsilon", 24),
-        ["1. parent", "    - alpha beta gamma", "      delta epsilon"]
+        ["1. parent", "    • alpha beta gamma", "      delta epsilon"]
     );
 }
 
@@ -160,12 +160,15 @@ fn renders_and_wraps_blockquotes_and_code_blocks_inside_list_items() {
     let _caps = Capabilities::plain();
     assert_eq!(
         rendered_plain("- > alpha beta gamma delta epsilon zeta", 24),
-        ["- │ alpha beta gamma", "  │ delta epsilon zeta"]
+        ["• │ alpha beta gamma", "  │ delta epsilon zeta"]
     );
-    assert_eq!(
-        rendered_plain("- ```ts\n  alpha beta gamma delta epsilon zeta\n  ```", 24),
-        ["- ```ts", "    alpha beta gamma", "  delta epsilon zeta", "  ```"]
-    );
+    let raw = markdown("- ```ts\n  alpha beta gamma delta epsilon zeta\n  ```").render(24);
+    assert!(raw.iter().all(|line| pi_tui::visible_width(line) <= 24), "{raw:?}");
+    let lines = plain(&raw);
+    assert!(lines[0].starts_with("• ╭─ ts "), "{lines:?}");
+    assert!(lines.iter().any(|l| l.contains("alpha beta gamma")), "{lines:?}");
+    assert!(lines.iter().any(|l| l.contains("delta epsilon zeta")), "{lines:?}");
+    assert!(lines.last().unwrap().starts_with("  ╰"), "{lines:?}");
 }
 
 #[test]
@@ -173,7 +176,7 @@ fn renders_lists_and_tables_together() {
     let _caps = Capabilities::plain();
     let source = "# Test Document\n\n- Item 1\n  - Nested item\n- Item 2\n\n| Col1 | Col2 |\n| --- | --- |\n| A | B |";
     let lines: Vec<String> = markdown(source).render(80).iter().map(|line| strip_ansi(line)).collect();
-    for needle in ["Test Document", "- Item 1", "    - Nested item", "Col1", "│"] {
+    for needle in ["Test Document", "• Item 1", "    • Nested item", "Col1", "│"] {
         assert!(contains_line(&lines, needle), "{needle} in {lines:?}");
     }
 }

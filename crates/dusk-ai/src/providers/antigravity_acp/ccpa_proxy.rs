@@ -741,7 +741,7 @@ mod tests {
         });
 
         let proxy = CcpaProxy::start(Some(upstream_url)).await.unwrap();
-        let client = reqwest::Client::new();
+        let client = crate::http::shared_client();
         let url = format!("{}/v1internal:streamGenerateContent?alt=sse", proxy.url);
         let payload = json!({"project": "p1", "model": "gemini-3", "request": {"contents": []}});
 
@@ -882,7 +882,7 @@ mod tests {
         });
 
         let proxy = CcpaProxy::start(Some(upstream_url)).await.unwrap();
-        let client = reqwest::Client::new();
+        let client = crate::http::shared_client();
         let fetch_url = format!("{}/v1internal:fetchAvailableModels?alt=json", proxy.url);
         let _ = client.post(&fetch_url).json(&json!({"project": "p1"})).send().await.unwrap().text().await.unwrap();
         let observed = proxy.observed_models();

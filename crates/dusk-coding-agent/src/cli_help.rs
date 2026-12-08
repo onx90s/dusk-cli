@@ -14,30 +14,42 @@ pub struct HelpFlag {
 
 /// `  dusk install <source> [-l]     Install ...` lines from the command table.
 fn commands_section() -> String {
-    let mut text = String::new();
-    for command in CLI_COMMANDS {
-        let usage = format!("{} {}", command.name, command.usage);
-        text.push_str(&format!("  {APP_NAME} {:<26}{}\n", usage.trim_end(), command.help));
-    }
+    let mut rows: Vec<(String, String)> = CLI_COMMANDS
+        .iter()
+        .map(|command| (format!("{} {}", command.name, command.usage).trim_end().to_string(), command.help.to_string()))
+        .collect();
     let names: Vec<&str> = CLI_COMMANDS.iter().map(|command| command.name).collect();
-    text.push_str(&format!("  {APP_NAME} {:<26}Show help for {}\n", "<command> --help", names.join("/")));
+    rows.push(("<command> --help".into(), format!("Show help for {}", names.join("/"))));
+    let width = rows.iter().map(|(usage, _)| usage.len()).max().unwrap_or(0) + 2;
+    let mut text = String::new();
+    for (usage, help) in rows {
+        text.push_str(&format!("  {APP_NAME} {usage:<width$}{help}\n"));
+    }
     text
 }
 
 /// `  --name, -n <name>   Description` lines from the option table.
 fn options_section() -> String {
+    let entries: Vec<(String, &[&str])> = CLI_OPTIONS
+        .iter()
+        .filter(|option| option.available_in_build())
+        .map(|option| {
+            let mut usage = option.long.to_string();
+            if let Some(short) = option.short {
+                usage.push_str(&format!(", {short}"));
+            }
+            if let Some(value) = option.value {
+                usage.push_str(&format!(" {value}"));
+            }
+            (usage, option.help)
+        })
+        .collect();
+    let width = entries.iter().map(|(usage, _)| usage.len()).max().unwrap_or(0).max(29) + 2;
     let mut text = String::new();
-    for option in CLI_OPTIONS.iter().filter(|option| option.available_in_build()) {
-        let mut usage = option.long.to_string();
-        if let Some(short) = option.short {
-            usage.push_str(&format!(", {short}"));
-        }
-        if let Some(value) = option.value {
-            usage.push_str(&format!(" {value}"));
-        }
-        for (index, line) in option.help.iter().enumerate() {
+    for (usage, help) in entries {
+        for (index, line) in help.iter().enumerate() {
             let first = if index == 0 { usage.as_str() } else { "" };
-            text.push_str(&format!("  {first:<31}{line}\n"));
+            text.push_str(&format!("  {first:<width$}{line}\n"));
         }
     }
     text
@@ -60,12 +72,19 @@ pub fn help_text_with_flags(flags: &[HelpFlag]) -> String {
     let mut extension_flags = String::new();
     if !flags.is_empty() {
         extension_flags.push_str("\nExtension CLI Flags:\n");
-        for flag in flags {
-            let value = if flag.kind == "string" { " <value>" } else { "" };
-            let usage = format!("  --{}{value}", flag.name);
-            let description =
-                flag.description.clone().unwrap_or_else(|| format!("Registered by {}", flag.extension_path));
-            extension_flags.push_str(&format!("{usage:<30}{description}\n"));
+        let rows: Vec<(String, String)> = flags
+            .iter()
+            .map(|flag| {
+                let value = if flag.kind == "string" { " <value>" } else { "" };
+                let usage = format!("  --{}{value}", flag.name);
+                let description =
+                    flag.description.clone().unwrap_or_else(|| format!("Registered by {}", flag.extension_path));
+                (usage, description)
+            })
+            .collect();
+        let width = rows.iter().map(|(usage, _)| usage.len()).max().unwrap_or(0).max(28) + 2;
+        for (usage, description) in rows {
+            extension_flags.push_str(&format!("{usage:<width$}{description}\n"));
         }
     }
     format!(
@@ -240,5 +259,22 @@ mod tests {
         assert_eq!(help_text().contains("PI_EXTENSION_RUNTIME"), available);
         assert_eq!(help_text().contains("--extension-runtime"), available);
         assert_eq!(super::super::table::option_words().contains(&"--extension-runtime"), available);
+    }
+
+    #[test]
+    fn command_help_columns_have_at_least_two_spaces_separation() {
+        let commands = commands_section();
+        for (line, command) in commands.lines().zip(CLI_COMMANDS.iter()) {
+            let usage = format!("{} {}", command.name, command.usage);
+            let prefix = format!("  {APP_NAME} {}", usage.trim_end());
+            let rest = line.strip_prefix(&prefix).unwrap_or_else(|| panic!("unexpected command line: {line}"));
+            let spaces = rest.chars().take_while(|&ch| ch == ' ').count();
+            assert!(spaces >= 2, "expected >= 2 spaces between usage and help in: {line}");
+            assert_eq!(rest.trim_start(), command.help);
+        }
+        let last = commands.lines().last().expect("help summary line");
+        let prefix = format!("  {APP_NAME} <command> --help");
+        let rest = last.strip_prefix(&prefix).unwrap_or_else(|| panic!("unexpected summary line: {last}"));
+        assert!(rest.chars().take_while(|&ch| ch == ' ').count() >= 2, "expected >= 2 spaces in: {last}");
     }
 }

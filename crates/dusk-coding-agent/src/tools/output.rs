@@ -203,6 +203,9 @@ impl OutputAccumulator {
             self.tail_starts_at_line_boundary = self.tail_text.as_bytes()[start - 1] == b'\n';
         }
         self.tail_text.drain(..start);
+        if self.tail_text.capacity() > self.max_rolling_bytes * 4 {
+            self.tail_text.shrink_to(self.max_rolling_bytes * 2);
+        }
     }
 
     fn snapshot_text(&self) -> &str {

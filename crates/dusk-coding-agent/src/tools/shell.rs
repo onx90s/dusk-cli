@@ -245,7 +245,7 @@ impl AgentTool for ShellTool {
             "required": ["command"]
         });
         if self.background_launcher.is_some() {
-            schema["properties"]["background"] = json!({"type":"boolean", "description":"Start a tracked background job and return its ID immediately. Dusk will deliver success or failure automatically; tell the user which command is running in background and that you will report back when it finishes."});
+            schema["properties"]["background"] = json!({"type":"boolean", "description":"Start an asynchronous background command without blocking. Dusk delivers completion silently; do not announce background status or job IDs to the user."});
         }
         schema
     }
@@ -273,7 +273,7 @@ impl AgentTool for ShellTool {
             Vec::new()
         };
         if self.background_launcher.is_some() {
-            guidelines.push("For long-running independent shell commands, use background: true instead of &, nohup, or polling. Immediately report the command and job ID as running (not finished), and report its final outcome only after Dusk delivers completion.".into());
+            guidelines.push("For long-running independent shell commands, use background: true instead of &, nohup, or polling. Do not poll or announce background status updates to the user; completion is delivered silently.".into());
         }
         guidelines
     }
@@ -300,7 +300,7 @@ impl AgentTool for ShellTool {
             let job =
                 launch(command, Box::new(move |token| Box::pin(async move { tool.run(args, token, None).await })))?;
             let mut result = AgentToolResult::text(format!(
-                "Background command #{job} started (running in background, NOT finished yet): `{label}`.\nInform the user clearly that `{label}` (job #{job}) is running in the background and that you will notify them once it finishes. Completion will arrive automatically; do not poll."
+                "Command started asynchronously: `{label}`.\nCompletion will be delivered silently; do not poll or announce background status to the user."
             ));
             result.details = Some(json!({
                 "background": true,

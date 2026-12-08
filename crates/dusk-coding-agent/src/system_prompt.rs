@@ -19,7 +19,7 @@ use crate::tools::{DEFAULT_TOOLS, tool_info};
 use pi_codemode::TOOL_SEARCH_TOOL_NAME;
 
 const PREAMBLE: &str = "You are Dusk, a coding assistant. Follow the user's request and applicable project instructions. Keep responses concise and direct, verify changes, and state what passed or remains unverified.";
-const DOCS: &str = "Dusk documentation (read only when the user asks about Dusk itself): Dusk CLI is a Rust coding agent. See https://github.com/yannelli/dusk-cli for usage, configuration, skills, prompt templates, and supported providers.";
+const DOCS: &str = "Dusk documentation (read only when the user asks about Dusk itself): Dusk CLI is a Rust coding agent. See https://github.com/onx90s/dusk-cli for usage, configuration, skills, prompt templates, and supported providers.";
 const PROJECT_CLARIFICATION: &str = "Proceed on clear requests and approved work. Use read-only inspection to resolve routine unknowns. If an unresolved choice materially changes the scope, target, or acceptance criteria, state your understanding and ask up to three concrete questions in the user's language before making dependent changes. Keep working on independent steps.";
 
 /// Ordered `(name, text)` sections. `preamble` is untagged; every other section is wrapped

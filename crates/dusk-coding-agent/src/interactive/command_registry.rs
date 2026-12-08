@@ -17,7 +17,6 @@ pub(super) enum CommandId {
     Goal,
     MultiSession,
     Agents,
-    Swarm,
     ScopedModels,
     Export,
     Import,
@@ -105,7 +104,6 @@ pub(super) const COMMAND_SPECS: &[BuiltinCommandSpec] = &[
         ArgMode::Optional,
     ),
     spec(CommandId::Agents, "agents", "Manage subagents", build_profile::ALLOW_NATIVE_SUBAGENTS, ArgMode::Optional),
-    spec(CommandId::Swarm, "swarm", "Agent team board", build_profile::ALLOW_SWARM, ArgMode::Optional),
     spec(
         CommandId::ScopedModels,
         "scoped-models",
@@ -162,8 +160,6 @@ pub const BUILTIN_SLASH_COMMANDS: &[(&str, &str, Option<&str>)] = &[
     ("multi-session", "Background sessions", None),
     #[cfg(feature = "onx-native")]
     ("agents", "Manage subagents", None),
-    #[cfg(feature = "onx-native")]
-    ("swarm", "Agent team board", None),
     #[cfg(not(feature = "onx-native"))]
     ("scoped-models", "Scoped models", None),
     #[cfg(not(feature = "onx-native"))]

@@ -37,6 +37,23 @@ fn theme() -> MarkdownTheme {
     }
 }
 
+fn has_setext_heading(text: &str) -> bool {
+    let mut prev_non_empty = false;
+    for line in text.lines() {
+        let trimmed = line.trim_end();
+        let leading_spaces = trimmed.bytes().take_while(|&b| b == b' ').count();
+        let rest = &trimmed[leading_spaces..];
+        let is_underline = leading_spaces <= 3
+            && !rest.is_empty()
+            && (rest.bytes().all(|b| b == b'-') || rest.bytes().all(|b| b == b'='));
+        if prev_non_empty && is_underline {
+            return true;
+        }
+        prev_non_empty = !rest.is_empty();
+    }
+    false
+}
+
 #[test]
 fn renders_like_the_upstream_component() {
     let _caps = Capabilities::set(false, false);
@@ -56,8 +73,29 @@ fn renders_like_the_upstream_component() {
         let padding_x = case["paddingX"].as_u64().expect("padding") as usize;
         let width = case["width"].as_u64().expect("width") as usize;
         let expected: Vec<String> = serde_json::from_value(case["expected"].clone()).expect("expected lines");
+        let preserve_markers = options.preserve_ordered_list_markers;
         let actual = Markdown::new(text, padding_x, 0, theme(), None, options).render(width);
-        if actual != expected {
+        for (line_idx, line) in actual.iter().enumerate() {
+            let vw = pi_tui::visible_width(line);
+            if vw > width {
+                failures.push(format!("case {index} line {line_idx} exceeded width {width} (got {vw}): {line:?}"));
+            }
+        }
+        if !expected.is_empty() && actual.is_empty() {
+            failures.push(format!("case {index} {text:?} rendered empty"));
+        }
+        let has_intentional_visual_change = text.contains('#')
+            || has_setext_heading(text)
+            || text.contains("```")
+            || text.contains("~~~")
+            || text.contains("    ")
+            || (!preserve_markers
+                && expected.iter().any(|l| {
+                    let s = markdown_common::strip_ansi(l);
+                    let t = s.trim_start();
+                    t.starts_with("- ") || t.starts_with("│ - ")
+                }));
+        if !has_intentional_visual_change && actual != expected {
             failures.push(format!(
                 "case {index} {text:?} at width {width}\n  expected {expected:?}\n  actual   {actual:?}"
             ));

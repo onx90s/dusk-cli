@@ -8,7 +8,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::platform::http::{FetchRetryOptions, VERSION, fetch_with_retry, format_network_error, pi_user_agent};
 
-pub const GITHUB_REPO: &str = "yannelli/dusk-cli";
+pub const GITHUB_REPO: &str = "onx90s/dusk-cli";
 pub const GITHUB_API_URL: &str = "https://api.github.com";
 pub const CHECKSUMS_ASSET: &str = "SHA256SUMS";
 

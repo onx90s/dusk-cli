@@ -208,7 +208,7 @@ pub struct ThinkingBudgetsSettings {
 pub enum BashSandboxMode {
     #[default]
     Off,
-    /// Sandbox `bash` during autonomous runs (`/goal`, `/swarm`, and workflow subagent gates).
+    /// Sandbox `bash` during autonomous runs (`/goal` and workflow subagent gates).
     Autonomous,
     /// Sandbox every `bash` tool execution.
     Always,
@@ -457,12 +457,6 @@ pub struct Settings {
     /// Default reasoning effort for native subagents.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subagent_thinking_level: Option<ThinkingLevel>,
-    /// Native `/swarm` model in `provider/model` format. Global only.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub swarm_model: Option<String>,
-    /// Reasoning effort for native `/swarm` members. Global only.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub swarm_thinking_level: Option<ThinkingLevel>,
     /// Multi-model orchestrator roster (`dusk/orchestrator`): planner, builder, and fast worker.
     /// Global only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -619,8 +613,6 @@ pub const PI_SETTINGS_KEYS: &[&str] = &[
     "subagentModel",
     "subagentUseCheapestModel",
     "subagentThinkingLevel",
-    "swarmModel",
-    "swarmThinkingLevel",
     "orchestrator",
     "codemodeMaxWorkers",
     "bashSandbox",

@@ -214,14 +214,6 @@ impl SettingsManager {
         self.state().global_typed.subagent_thinking_level
     }
 
-    pub fn swarm_model(&self) -> Option<String> {
-        self.state().global_typed.swarm_model.clone()
-    }
-
-    pub fn swarm_thinking_level(&self) -> Option<ThinkingLevel> {
-        self.state().global_typed.swarm_thinking_level
-    }
-
     pub fn orchestrator_settings(&self) -> crate::settings::schema::OrchestratorSettings {
         self.state().global_typed.orchestrator.clone().unwrap_or_default()
     }

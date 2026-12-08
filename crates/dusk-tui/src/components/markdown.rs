@@ -8,6 +8,7 @@ mod lexer;
 mod list;
 mod render;
 mod rules;
+mod skin;
 mod table;
 mod token;
 
@@ -222,7 +223,8 @@ impl Markdown {
             return lines.clone();
         }
 
-        let content_width = width.saturating_sub(self.padding_x * 2).max(1);
+        let padding_x = self.padding_x.min(width.saturating_sub(1) / 2);
+        let content_width = width.saturating_sub(padding_x * 2).max(1);
         let text: Cow<'_, str> = match &self.options.transform {
             Some(transform) => Cow::Owned(transform(&self.text, content_width)),
             None => Cow::Borrowed(&self.text),
@@ -234,10 +236,14 @@ impl Markdown {
         }
 
         let normalized: Cow<'_, str> = if text.contains('\t') { Cow::Owned(text.replace('\t', "   ")) } else { text };
+        let normalized = skin::normalize_compact_headings(&normalized);
         let tokens = Self::tokens_for(&mut self.cached_tokens, &normalized);
-        let mut rendered_lines = Vec::new();
+        let mut rendered_lines: Vec<String> = Vec::new();
         for (index, token) in tokens.iter().enumerate() {
             let next = tokens.get(index + 1).map(Token::kind);
+            if matches!(token, Token::Heading { .. }) && rendered_lines.last().is_some_and(|line| !line.is_empty()) {
+                rendered_lines.push(String::new());
+            }
             rendered_lines.extend(self.render_token(token, content_width, next, None));
         }
 
@@ -250,7 +256,7 @@ impl Markdown {
             }
         }
 
-        let margin = " ".repeat(self.padding_x);
+        let margin = " ".repeat(padding_x);
         let content_lines: Vec<String> = wrapped_lines
             .into_iter()
             .map(
@@ -309,5 +315,49 @@ mod tests {
         let second = md.render_shared(40);
         assert!(Rc::ptr_eq(&first, &second), "rendered line cache should stay hot after trim_memory");
         assert!(md.cached_tokens.is_none(), "cache hit should not re-lex tokens");
+    }
+
+    #[test]
+    fn narrow_widths_never_exceed_target_width() {
+        let sample = "\
+# Heading One
+## Heading Two
+
+- item with a verylongwordandmoretext
+- [https://example.com/a/very/long/path/that/must/wrap](https://example.com/a/very/long/path/that/must/wrap)
+
+> blockquote with nested content and a link https://example.com/blockquote/link
+
+```rust
+fn main() {
+    println!(\"hello world\");
+}
+```
+";
+        for width in 1..=10 {
+            for padding_x in [0, 1, 3] {
+                let mut md = Markdown::new(sample, padding_x, 0, plain_theme(), None, Default::default());
+                let lines = md.render(width);
+                assert!(!lines.is_empty(), "width={width} padding_x={padding_x} rendered empty");
+                for (idx, line) in lines.iter().enumerate() {
+                    let vw = visible_width(line);
+                    assert!(
+                        vw <= width,
+                        "width={width} padding_x={padding_x} line {idx} exceeded width (got {vw}): {line:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn headings_and_code_blocks_avoid_full_sgr_reset() {
+        let sample = "# Title\n\n## Subtitle\n\n### Section\n\n#### Deep\n\n#compact\n\n```rust\nlet x = 1;\n```\n";
+        let mut md = Markdown::new(sample, 0, 0, plain_theme(), None, Default::default());
+        let lines = md.render(40);
+        for line in &lines {
+            assert!(!line.contains("\x1b[0m"), "unexpected full SGR reset in line: {line:?}");
+        }
+        assert!(lines.iter().any(|l| l.contains("compact") && !l.contains("#compact")));
     }
 }

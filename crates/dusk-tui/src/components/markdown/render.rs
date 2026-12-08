@@ -5,6 +5,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+use super::skin;
 use super::token::{ListToken, Token};
 use super::{DefaultTextStyle, Markdown, MarkdownTheme};
 use crate::components::scroll_view::StyleFn;
@@ -159,16 +160,16 @@ impl Markdown {
         match token {
             Token::Heading { depth, tokens, .. } => {
                 let theme = self.theme.clone();
-                let style: Rc<dyn Fn(&str) -> String> = if *depth == 1 {
-                    Rc::new(move |text| (theme.heading)(&(theme.bold)(&(theme.underline)(text))))
-                } else {
-                    Rc::new(move |text| (theme.heading)(&(theme.bold)(text)))
-                };
+                let depth = *depth;
+                let style: Rc<dyn Fn(&str) -> String> = Rc::new(move |text| {
+                    let styled = skin::style_heading(depth, text);
+                    if depth >= 4 { (theme.heading)(&styled) } else { styled }
+                });
                 let heading_context =
                     StyleContext { style_prefix: style_prefix(style.as_ref()), apply_text: style.clone() };
                 let text = self.render_inline_tokens(&tokens.borrow(), Some(&heading_context));
-                if *depth >= 3 {
-                    lines.push(format!("{}{text}", style(&format!("{} ", "#".repeat(*depth)))));
+                if depth >= 3 {
+                    lines.push(format!("{}{text}", style(&format!("{} ", "#".repeat(depth)))));
                 } else {
                     lines.push(text);
                 }
@@ -194,18 +195,14 @@ impl Markdown {
                 Self::spacing(&mut lines, next);
             }
             Token::Code { lang, text, .. } => {
-                let indent = self.theme.code_block_indent.clone().unwrap_or_else(|| "  ".into());
-                lines.push((self.theme.code_block_border)(&format!("```{lang}")));
-                match &self.theme.highlight_code {
+                let raw_lines: Vec<String> = match &self.theme.highlight_code {
                     Some(highlight) => {
                         let lang = (!lang.is_empty()).then_some(lang.as_str());
-                        lines.extend(highlight(text, lang).iter().map(|line| format!("{indent}{line}")));
+                        highlight(text, lang)
                     }
-                    None => {
-                        lines.extend(text.split('\n').map(|line| format!("{indent}{}", (self.theme.code_block)(line))));
-                    }
-                }
-                lines.push((self.theme.code_block_border)("```"));
+                    None => text.split('\n').map(|line| (self.theme.code_block)(line)).collect(),
+                };
+                lines.extend(skin::render_code_block_box(lang, &raw_lines, width));
                 Self::spacing(&mut lines, next);
             }
             Token::List(list) => lines.extend(self.render_list(list, 0, width, context)),
@@ -364,7 +361,7 @@ impl Markdown {
                 (true, true) => ORDERED_MARKER.captures(&item.raw).map_or(number, |c| format!("{} ", &c[1])),
                 (true, false) => number,
                 (false, true) => unordered_marker(&item.raw).unwrap_or_else(|| "- ".into()),
-                (false, false) => "- ".into(),
+                (false, false) => format!("{} ", skin::unordered_bullet_char()),
             };
             let task = if item.task {
                 format!("[{}] ", if item.checked == Some(true) { "x" } else { " " })

@@ -32,8 +32,11 @@ pub struct ChangelogRepo {
     pub legacy_repo_urls: &'static [&'static str],
 }
 
-pub const DUSK_CLI_CHANGELOG_REPO: ChangelogRepo =
-    ChangelogRepo { github_repo: "yannelli/dusk-cli", link_base_path: "", legacy_repo_urls: &[] };
+pub const DUSK_CLI_CHANGELOG_REPO: ChangelogRepo = ChangelogRepo {
+    github_repo: "onx90s/dusk-cli",
+    link_base_path: "",
+    legacy_repo_urls: &["https://github.com/yannelli/dusk-cli"],
+};
 
 static VERSION_HEADER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"##\s+\[?(\d+)\.(\d+)\.(\d+)\]?").expect("valid pattern"));

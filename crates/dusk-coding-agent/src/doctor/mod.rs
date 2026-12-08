@@ -206,7 +206,7 @@ async fn config_and_auth(inputs: &DoctorInputs, problems: &mut Vec<String>) -> (
 /// Legacy `statusLine` and `terminal.iterm2` settings whose marketplace extension is missing.
 fn moved_feature_warnings(inputs: &DoctorInputs) -> Vec<String> {
     let settings = SettingsManager::create(&inputs.cwd, &inputs.agent_dir, SettingsOptions { project_trusted: true });
-    let marketplace = Marketplace::new(inputs.agent_dir.clone(), reqwest::Client::new(), true);
+    let marketplace = Marketplace::new(inputs.agent_dir.clone(), pi_ai::http::shared_client(), true);
     doctor_warnings(&settings, &marketplace)
 }
 

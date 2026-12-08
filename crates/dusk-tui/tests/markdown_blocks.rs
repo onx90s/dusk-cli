@@ -22,14 +22,20 @@ fn blank_lines_after(lines: &[String], found: impl Fn(&str) -> bool) -> Option<u
 fn keeps_one_blank_line_after_code_blocks() {
     let _caps = Capabilities::plain();
     let lines = rendered_plain("hello world\n\n```js\nconst hello = \"world\";\n```\n\nagain, hello world", 80);
-    assert_eq!(blank_lines_after(&lines, |line| line == "```"), Some(1), "{lines:?}");
+    assert_eq!(blank_lines_after(&lines, |line| line.starts_with('╰')), Some(1), "{lines:?}");
 
-    let expected = ["hello this is text", "", "```", "  code block", "```", "", "more text"];
     for text in [
         "hello this is text\n```\ncode block\n```\nmore text",
         "hello this is text\n\n```\ncode block\n```\n\nmore text",
     ] {
-        assert_eq!(rendered_plain(text, 80), expected, "{text:?}");
+        let lines = rendered_plain(text, 80);
+        assert_eq!(lines[0], "hello this is text", "{lines:?}");
+        assert_eq!(lines[1], "", "{lines:?}");
+        assert!(lines[2].starts_with('╭'), "{lines:?}");
+        assert!(lines[3].contains("│ code block"), "{lines:?}");
+        assert!(lines[4].starts_with('╰'), "{lines:?}");
+        assert_eq!(lines[5], "", "{lines:?}");
+        assert_eq!(lines[6], "more text", "{lines:?}");
     }
 }
 
@@ -84,7 +90,7 @@ fn renders_list_content_inside_blockquotes() {
     let _caps = Capabilities::plain();
     let quoted = quoted_lines(&markdown("> 1. bla bla\n> - nested bullet").render(80));
     assert!(quoted.iter().any(|line| line.contains("1. bla bla")), "{quoted:?}");
-    assert!(quoted.iter().any(|line| line.contains("- nested bullet")), "{quoted:?}");
+    assert!(quoted.iter().any(|line| line.contains("• nested bullet")), "{quoted:?}");
 }
 
 #[test]
@@ -135,21 +141,73 @@ fn renders_inline_formatting_inside_blockquotes_and_reapplies_quote_styling() {
 #[test]
 fn stabilizes_partial_closing_fence_rendering() {
     let _caps = Capabilities::plain();
-    let cases: [(&str, &[&str]); 6] = [
-        ("```ts\nconst x = 1;\n``", &["```ts", "  const x = 1;", "```"]),
-        ("```md\nnot a closing fence:\n``\n```", &["```md", "  not a closing fence:", "  ``", "```"]),
-        ("```ts\n``", &["```ts", "", "```"]),
-        ("````\n```", &["```", "", "```"]),
-        ("~~~~~\n~~~~", &["```", "", "```"]),
-        (
-            "```md\nnot a closing fence:\n``\n```\n\nafter",
-            &["```md", "  not a closing fence:", "  ``", "```", "", "after"],
-        ),
-    ];
-    for (input, expected) in cases {
-        assert_eq!(rendered_plain(input, 80), expected, "{input:?}");
-    }
     let partial = markdown("```ts\nconst x = 1;\n``").render(80);
     let complete = markdown("```ts\nconst x = 1;\n```").render(80);
-    assert_eq!(partial.len(), complete.len());
+    assert_eq!(partial, complete);
+
+    let md_block = rendered_plain("```md\nnot a closing fence:\n``\n```\n\nafter", 80);
+    assert!(md_block[0].starts_with("╭─ md "), "{md_block:?}");
+    assert!(md_block[1].contains("not a closing fence:"), "{md_block:?}");
+    assert!(md_block[2].contains("``"), "{md_block:?}");
+    assert!(md_block[3].starts_with('╰'), "{md_block:?}");
+    assert_eq!(md_block[4], "", "{md_block:?}");
+    assert_eq!(md_block[5], "after", "{md_block:?}");
+
+    for empty_partial in ["```ts\n``", "````\n```", "~~~~~\n~~~~"] {
+        let lines = rendered_plain(empty_partial, 80);
+        assert_eq!(lines.len(), 3, "{empty_partial:?}: {lines:?}");
+        assert!(lines[0].starts_with('╭') && lines[2].starts_with('╰'), "{lines:?}");
+    }
+}
+
+#[test]
+fn renders_compact_headings_without_space_in_bold_and_hierarchy() {
+    let _caps = Capabilities::plain();
+    let raw = markdown("#assim\n\n##subtitulo\n\n###secao\n\nTexto normal").render(80);
+    let visible = plain(&raw);
+    assert!(visible.iter().any(|l| l == "assim"), "H1 compact heading failed: {visible:?}");
+    assert!(visible.iter().any(|l| l == "subtitulo"), "H2 compact heading failed: {visible:?}");
+    assert!(visible.iter().any(|l| l.contains("secao")), "H3 compact heading failed: {visible:?}");
+
+    let h1 = raw.iter().find(|l| strip_ansi(l).trim() == "assim").unwrap();
+    let h2 = raw.iter().find(|l| strip_ansi(l).trim() == "subtitulo").unwrap();
+    let h3 = raw.iter().find(|l| strip_ansi(l).contains("secao")).unwrap();
+    assert!(h1.contains("\x1b[1m") && h1.contains("\x1b[4m"), "H1 must be bold + underlined: {h1:?}");
+    assert!(h2.contains("\x1b[1m"), "H2 must be bold: {h2:?}");
+    assert!(h3.contains("\x1b[1m"), "H3 must be bold: {h3:?}");
+    assert_ne!(h1, h2);
+}
+
+#[test]
+fn renders_dash_items_with_bullet_and_code_box_with_bg_bold() {
+    let _caps = Capabilities::plain();
+    let list_lines = rendered_plain("- item um\n  - subitem", 40);
+    assert_eq!(list_lines, ["• item um", "    • subitem"]);
+
+    let code_raw = markdown("```rust\nlet x = 42;\n```").render(40);
+    assert!(code_raw.len() == 3, "{code_raw:?}");
+    let body = &code_raw[1];
+    assert!(body.contains("\x1b[48;5;"), "code box must have ANSI background: {body:?}");
+    assert!(body.contains("\x1b[1m"), "code box text must be bold: {body:?}");
+    assert_eq!(pi_tui::visible_width(body), 40, "code box line must fill width: {body:?}");
+    let plain_body = strip_ansi(body);
+    assert!(plain_body.starts_with("│ let x = 42;") && plain_body.ends_with(" │"), "{plain_body:?}");
+}
+
+#[test]
+fn preserves_hash_lines_inside_fenced_code_blocks_and_never_exceeds_width() {
+    let _caps = Capabilities::plain();
+    let doc = "#titulo\n\n- item longo que precisa quebrar linha corretamente\n  - subitem\n\n```python\n#comentario\n##outro\nvery_long_identifier_without_spaces_1234567890_abcdef\n```\n\n~~~sh\n#kept_tilde\n~~~";
+    let plain_80 = rendered_plain(doc, 80).join("\n");
+    assert!(plain_80.contains("#comentario"), "hash inside ``` must not be transformed: {plain_80}");
+    assert!(plain_80.contains("##outro"), "double hash inside ``` must not be transformed: {plain_80}");
+    assert!(plain_80.contains("#kept_tilde"), "hash inside ~~~ must not be transformed: {plain_80}");
+
+    for width in [4, 10, 20, 40, 80] {
+        let rendered = markdown(doc).render(width);
+        for (idx, line) in rendered.iter().enumerate() {
+            let vw = pi_tui::visible_width(line);
+            assert!(vw <= width, "line {idx} exceeded width {width} (got {vw}): {line:?}");
+        }
+    }
 }

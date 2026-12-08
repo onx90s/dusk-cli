@@ -29,7 +29,7 @@ async fn run(options: &SelfUpdateOptions) -> (i32, String, String) {
 #[tokio::test]
 async fn self_update_reports_up_to_date_installs_and_refuses_cargo_installs() {
     let server = TestServer::start(|request| match request.path() {
-        "/repos/yannelli/dusk-cli/releases/latest" => {
+        "/repos/onx90s/dusk-cli/releases/latest" => {
             TestReply::json(&json!({"tag_name": "v1.0.0", "prerelease": false, "assets": []}))
         }
         _ => TestReply::status(404, "{}"),

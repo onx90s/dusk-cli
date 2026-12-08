@@ -122,7 +122,7 @@ async fn release_server(tag: &'static str, target: &str, binary: &[u8]) -> Serve
     Server::start(move |request| {
         let base = format!("http://{}", request.header("host").unwrap_or_default());
         match request.path() {
-            "/repos/yannelli/dusk-cli/releases/latest" => Reply::json(&json!({
+            "/repos/onx90s/dusk-cli/releases/latest" => Reply::json(&json!({
             "tag_name": tag, "prerelease": false, "body": "## Changes", "assets": [
                 {"name": name, "browser_download_url": format!("{base}/download/{name}"), "size": archive.len()},
                 {"name": "SHA256SUMS", "browser_download_url": format!("{base}/download/SHA256SUMS"), "size": 1},

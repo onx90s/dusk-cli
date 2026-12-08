@@ -18,6 +18,7 @@ ignore = "0.4.23"
 regex = "1"
 serde.workspace = true
 serde_json.workspace = true
+termimad = "0.35"
 tokio = { workspace = true }
 tokio-util.workspace = true
 unicode-segmentation = "1.12"

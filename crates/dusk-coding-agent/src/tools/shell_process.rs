@@ -156,11 +156,15 @@ pub fn shell_env() -> BTreeMap<String, String> {
     env
 }
 
-fn spawn_reader(mut stream: impl AsyncRead + Unpin + Send + 'static, tx: mpsc::UnboundedSender<Vec<u8>>) {
+/// Bounds queued stdout/stderr chunks (~2 MiB at 8 KiB/chunk) so noisy child processes cannot
+/// grow RAM unboundedly when producing faster than the consumer drains.
+const OUTPUT_CHANNEL_CAPACITY: usize = 256;
+
+fn spawn_reader(mut stream: impl AsyncRead + Unpin + Send + 'static, tx: mpsc::Sender<Vec<u8>>) {
     tokio::spawn(async move {
         let mut buf = vec![0u8; 8192];
         while let Ok(n) = stream.read(&mut buf).await {
-            if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
+            if n == 0 || tx.send(buf[..n].to_vec()).await.is_err() {
                 break;
             }
         }
@@ -274,7 +278,7 @@ impl ShellOperations for LocalShellOperations {
             });
         }
 
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = mpsc::channel(OUTPUT_CHANNEL_CAPACITY);
         if let Some(stdout) = child.stdout.take() {
             spawn_reader(stdout, tx.clone());
         }

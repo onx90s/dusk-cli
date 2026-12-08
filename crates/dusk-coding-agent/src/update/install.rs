@@ -158,7 +158,7 @@ pub fn detect_install_method(executable: &Path, cargo_home: Option<&Path>, home:
     }
 }
 
-pub const HOMEBREW_UPDATE_COMMAND: &str = "brew upgrade yannelli/tap/dusk";
+pub const HOMEBREW_UPDATE_COMMAND: &str = "brew upgrade onx90s/tap/dusk";
 
 pub const CARGO_UPDATE_COMMAND: &str =
-    "cargo install --locked --git https://github.com/yannelli/dusk-cli pi-coding-agent";
+    "cargo install --locked --git https://github.com/onx90s/dusk-cli pi-coding-agent";
