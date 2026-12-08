@@ -120,7 +120,8 @@ pub fn load_entries_from_file(path: &Path) -> Vec<FileEntry> {
 }
 
 fn repair_missing_newline(path: &Path, source: &File, bytes_read: u64) {
-    let Ok(mut writer) = OpenOptions::new().append(true).open(path) else { return };
+    // Windows `LockFileEx` requires GENERIC_READ or GENERIC_WRITE; `.append(true)` alone fails with ERROR_ACCESS_DENIED.
+    let Ok(mut writer) = OpenOptions::new().read(true).append(true).open(path) else { return };
     if writer.lock().is_err() {
         return;
     }
@@ -315,7 +316,8 @@ fn write_lines_to(file: File, lines: impl Iterator<Item = String>) -> anyhow::Re
 }
 
 pub(crate) fn append_line(path: &Path, line: &str) -> anyhow::Result<()> {
-    let mut file = OpenOptions::new().create(true).append(true).open(path)?;
+    // Windows `LockFileEx` requires GENERIC_READ or GENERIC_WRITE; `.append(true)` alone fails with ERROR_ACCESS_DENIED.
+    let mut file = OpenOptions::new().read(true).create(true).append(true).open(path)?;
     // Serialize concurrent process/thread appends so JSONL records never interleave.
     file.lock()?;
     let bytes = line.as_bytes();
