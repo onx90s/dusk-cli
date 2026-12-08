@@ -13,7 +13,7 @@ if (!fs.existsSync(binPath)) {
   console.error(
     `[dusk] Native binary not found at ${binPath}.\n` +
       `Run: node "${installer}"\n` +
-      `Or reinstall without --ignore-scripts: npm install -g github:onx90s/dusk-cli`
+      `Or reinstall without --ignore-scripts: npm install -g https://github.com/onx90s/dusk-cli/releases/latest/download/dusk-cli.tgz`
   );
   process.exit(1);
 }

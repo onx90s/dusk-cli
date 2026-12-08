@@ -4,13 +4,13 @@ Agente de código interativo em Rust para o terminal — com **Orquestrador Mult
 
 ## Instalação (sem compilar, sem precisar de Rust)
 
-### Via `npm` (Linux, macOS e Windows)
+### Via `npm` (Linux, macOS e Windows — sem `git`, sem Rust)
 
 ```bash
-npm install -g github:onx90s/dusk-cli
+npm install -g https://github.com/onx90s/dusk-cli/releases/latest/download/dusk-cli.tgz
 ```
 
-O instalador baixa automaticamente o binário pré-compilado correspondente ao seu sistema direto das [GitHub Releases](https://github.com/onx90s/dusk-cli/releases), valida o checksum `SHA-256` e disponibiliza o comando `dusk` globalmente — **sem baixar código-fonte para compilar**.
+O instalador baixa apenas o pacote mínimo (~18 kB) + o binário pré-compilado correspondente ao seu sistema direto das [GitHub Releases](https://github.com/onx90s/dusk-cli/releases), valida o checksum `SHA-256` e disponibiliza o comando `dusk` globalmente — **sem precisar de `git`, sem baixar código-fonte e sem compilar nada**.
 
 ### Sem Node.js (script nativo)
 

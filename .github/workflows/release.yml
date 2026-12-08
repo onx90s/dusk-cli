@@ -330,6 +330,12 @@ jobs:
           cp LICENSE daemons/pi-env-daemons/
           tar -C daemons -czf "dist/pi-env-daemons-$TAG.tar.gz" pi-env-daemons
           tar -tzf "dist/pi-env-daemons-$TAG.tar.gz"
+      - name: Package npm tarball
+        run: |
+          if [ -f package.json ]; then
+            tgz="$(npm pack --silent | tail -n 1)"
+            mv "$tgz" dist/dusk-cli.tgz
+          fi
       - name: Checksums
         run: cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS
       - name: Create GitHub release
