@@ -2,3 +2,5 @@
 THIRD-PARTY-LICENSES.md
 .codegraph/
 scripts/__pycache__/
+npm/vendor/
+/node_modules/

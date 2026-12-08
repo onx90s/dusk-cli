@@ -1,10 +1,10 @@
 #!/bin/sh
-# Install Dusk CLI on Linux or macOS: curl -fsSL https://raw.githubusercontent.com/yannelli/dusk-cli/main/install.sh | sh
+# Install Dusk CLI on Linux or macOS: curl -fsSL https://raw.githubusercontent.com/onx90s/dusk-cli/main/install.sh | sh
 # Settings: PI_VERSION (default: latest), PI_INSTALL_DIR (default: ~/.local/bin), PI_RELEASES_URL.
 
 set -eu
 
-REPO_URL=https://github.com/yannelli/dusk-cli
+REPO_URL=https://github.com/onx90s/dusk-cli
 
 say() { printf '%s\n' "$*"; }
 warn() { printf 'warning: %s\n' "$*" >&2; }
@@ -47,7 +47,7 @@ detect_target() {
 		fi
 		;;
 	MINGW* | MSYS* | CYGWIN* | Windows_NT)
-		die "on Windows, run this in PowerShell: irm https://raw.githubusercontent.com/yannelli/dusk-cli/main/install.ps1 | iex"
+		die "on Windows, run this in PowerShell: irm https://raw.githubusercontent.com/onx90s/dusk-cli/main/install.ps1 | iex"
 		;;
 	*) die "no dusk release for $os. Build from source: cargo install --locked --git $REPO_URL pi-coding-agent" ;;
 	esac

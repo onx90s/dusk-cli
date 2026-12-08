@@ -179,14 +179,16 @@ jobs:
         shell: bash
         run: |
           if [ "${{ matrix.zig }}" = true ]; then
-            cargo zigbuild --release --locked -p pi-coding-agent -p pi-env-daemon --target ${{ matrix.target }}
+            cargo zigbuild --release --locked -p pi-coding-agent --bin dusk --features onx-native --target ${{ matrix.target }}
+            cargo zigbuild --release --locked -p pi-env-daemon --target ${{ matrix.target }}
           elif [ "${{ runner.os }}" = Windows ]; then
-            cargo build --release --locked -p pi-coding-agent --target ${{ matrix.target }}
+            cargo build --release --locked -p pi-coding-agent --bin dusk --features onx-native --target ${{ matrix.target }}
             # Static C runtime, so the daemon needs no Visual C++ redistributable on the remote machine (as upstream).
             RUSTFLAGS="-C target-feature=+crt-static" cargo build --release --locked -p pi-env-daemon \
               --target ${{ matrix.target }} --target-dir target-daemon
           else
-            cargo build --release --locked -p pi-coding-agent -p pi-env-daemon --target ${{ matrix.target }}
+            cargo build --release --locked -p pi-coding-agent --bin dusk --features onx-native --target ${{ matrix.target }}
+            cargo build --release --locked -p pi-env-daemon --target ${{ matrix.target }}
           fi
       - name: Package
         shell: bash

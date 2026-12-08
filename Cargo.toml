@@ -29,7 +29,7 @@ default-members = ["crates/dusk-coding-agent"]
 version = "0.12.26"
 edition = "2024"
 license = "MIT"
-repository = "https://github.com/yannelli/dusk-cli"
+repository = "https://github.com/onx90s/dusk-cli"
 rust-version = "1.97"
 publish = false
 

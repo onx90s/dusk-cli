@@ -1,11 +1,11 @@
-# Install Dusk CLI on Windows: irm https://raw.githubusercontent.com/yannelli/dusk-cli/main/install.ps1 | iex
+# Install Dusk CLI on Windows: irm https://raw.githubusercontent.com/onx90s/dusk-cli/main/install.ps1 | iex
 # Settings: PI_VERSION (default: latest), PI_INSTALL_DIR (default: %LOCALAPPDATA%\Programs\dusk), PI_RELEASES_URL.
 # Runs in a script block so `irm | iex` leaves no variables or preferences behind in the session.
 
 & {
     $ErrorActionPreference = 'Stop'
     $ProgressPreference = 'SilentlyContinue'
-    $repoUrl = 'https://github.com/yannelli/dusk-cli'
+    $repoUrl = 'https://github.com/onx90s/dusk-cli'
 
     function Get-DuskFile([string]$Url, [string]$OutFile, [string]$Hint) {
         try {
@@ -16,7 +16,7 @@
     }
 
     if ($PSVersionTable.PSEdition -eq 'Core' -and -not $IsWindows) {
-        throw 'install.ps1 is for Windows. On Linux and macOS, run: curl -fsSL https://raw.githubusercontent.com/yannelli/dusk-cli/main/install.sh | sh'
+        throw 'install.ps1 is for Windows. On Linux and macOS, run: curl -fsSL https://raw.githubusercontent.com/onx90s/dusk-cli/main/install.sh | sh'
     }
     if ($PSVersionTable.PSVersion.Major -lt 6) {
         [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12

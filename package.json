@@ -1,0 +1,29 @@
+{
+  "name": "@onx90s/dusk-cli",
+  "version": "0.12.26",
+  "description": "Dusk CLI — interactive multi-model Rust coding agent",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/onx90s/dusk-cli.git"
+  },
+  "homepage": "https://github.com/onx90s/dusk-cli",
+  "bugs": {
+    "url": "https://github.com/onx90s/dusk-cli/issues"
+  },
+  "bin": {
+    "dusk": "./npm/bin/dusk.js"
+  },
+  "files": [
+    "npm/bin/dusk.js",
+    "npm/install.mjs",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "postinstall": "node ./npm/install.mjs"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}
