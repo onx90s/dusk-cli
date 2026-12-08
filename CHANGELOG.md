@@ -2,6 +2,27 @@
 
 All notable changes to pi-rust are documented here. Versions follow [Semantic Versioning](https://semver.org/); before 1.0, breaking changes bump the minor version.
 
+## [0.12.42] - 2026-12-08
+
+### Added
+
+- silence background job notices, remove /swarm, termimad markdown, silent self_update auto-update, cross-platform release matrix ([cd1e811](https://github.com/yannelli/dusk-cli/commit/cd1e8116c9354f059c300182a65eacddaec3a7b7))
+- **install:** pre-install Antigravity ACP server and profile dir in install.ps1 ([db4bc5a](https://github.com/yannelli/dusk-cli/commit/db4bc5a83fff09c68d6f3660816edd80c47e32df))
+- **orchestrator:** add multi-model orchestrator with live streaming, warm reuse, checkpoint resume, and fallback ([8de6158](https://github.com/yannelli/dusk-cli/commit/8de615823bcbf33c77d52447091b3c789e505756))
+- **sandbox:** add optional Linux bwrap filesystem sandbox for autonomous bash execution ([4ee4324](https://github.com/yannelli/dusk-cli/commit/4ee4324e8eb061101814cf6be3bfc69b16349c6f))
+- **coding-agent:** add native Dusk memory, voice, swarm, goal, and web features ([a75c3da](https://github.com/yannelli/dusk-cli/commit/a75c3da52946f07379b6204b5adf265f5d7f2570))
+- **crates:** add dusk-memory and update core Dusk library crates ([4285a27](https://github.com/yannelli/dusk-cli/commit/4285a27f8d8ece1150743906997dda6690c5335d))
+
+### Changed
+
+- **memory,codemode:** add zero-alloc bounded vector scan, auto-note retention, and configurable codemodeMaxWorkers ([67321df](https://github.com/yannelli/dusk-cli/commit/67321dfb4a90c3f6c56a05be76b62aec027faa38))
+
+### Fixed
+
+- **session:** open append handles with read access for Windows file locking ([57cd281](https://github.com/yannelli/dusk-cli/commit/57cd281d95a7f550dc8e0d243faf78633cc6cf97))
+- **antigravity-acp:** fall back to USERPROFILE when locating server on Windows ([98605b0](https://github.com/yannelli/dusk-cli/commit/98605b0574abaacb14bdc4b1a714fa7b3a4e8ae1))
+- **session:** add shared read lock and surface malformed JSONL line diagnostics ([66c9fa2](https://github.com/yannelli/dusk-cli/commit/66c9fa2d2a4454b0a7e7682cdeb79fc9e4f3910f))
+
 ## [0.12.28] - 2026-12-08
 
 ### Added
