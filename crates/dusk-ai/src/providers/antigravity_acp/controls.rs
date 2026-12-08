@@ -8,7 +8,7 @@ use serde_json::json;
 
 use super::runtime::{Runtime, SESSION_TIMEOUT, THOUGHT_LEVEL, rpc, selector, values};
 use super::{Shape, effort_for, session_shape, with_levels};
-use crate::providers::acp::{Selector, SessionInfo, session_selectors};
+use crate::providers::acp::{Choice, Selector, SessionInfo, session_selectors};
 use crate::types::{Context, Model, ThinkingLevel};
 
 const PROVIDER: &str = "google-antigravity";
@@ -56,11 +56,39 @@ impl Runtime {
     /// The modes and `configOptions` selectors, as generic ACP agents report them.
     pub(super) fn selectors(&self) -> Vec<Selector> {
         let reply = self.modes.as_ref().map_or(serde_json::Value::Null, |modes| json!({"modes": modes}));
-        session_selectors(&reply, Some(self.config.as_slice()))
+        let mut selectors = session_selectors(&reply, Some(self.config.as_slice()));
+        if let Some(active) = &self.ccpa_override {
+            if let Some(thought) = selectors.iter_mut().find(|s| s.category == "thought_level") {
+                thought.current = active.effort.clone();
+                thought.choices = active
+                    .levels
+                    .iter()
+                    .map(|lvl| Choice { id: lvl.clone(), name: lvl.clone(), description: None })
+                    .collect();
+            } else if !active.levels.is_empty() {
+                selectors.push(Selector {
+                    id: "thought_level".into(),
+                    name: "Thought Level".into(),
+                    category: "thought_level".into(),
+                    current: active.effort.clone(),
+                    choices: active
+                        .levels
+                        .iter()
+                        .map(|lvl| Choice { id: lvl.clone(), name: lvl.clone(), description: None })
+                        .collect(),
+                    ..Selector::default()
+                });
+            }
+        }
+        selectors
     }
 
     fn info(&self, pi_session: &str) -> SessionInfo {
-        let model = selector(&self.config, &["model"]).and_then(|option| option["currentValue"].as_str());
+        let model = self
+            .ccpa_override
+            .as_ref()
+            .map(|active| active.id.as_str())
+            .or_else(|| selector(&self.config, &["model"]).and_then(|option| option["currentValue"].as_str()));
         SessionInfo {
             provider: PROVIDER.into(),
             pi_session: pi_session.into(),
@@ -110,6 +138,13 @@ impl Runtime {
     /// Selects `model`, then `level` clamped to the thinking levels the agent offers for it now, and fails
     /// unless the agent reports both. A server without a model selector keeps its `<model>-<effort>` routing.
     pub(super) async fn select_confirmed(&mut self, model: &Model, level: ThinkingLevel) -> Result<(), String> {
+        if !self.native_offers_model(&model.id)
+            && let Some(ccpa) = self.ccpa_model(&model.id)
+        {
+            let effort = effort_for(&with_levels(model.clone(), &ccpa.levels), level);
+            self.select(&model.id, effort.as_deref()).await?;
+            return self.confirm_selection(&model.id, effort.as_deref());
+        }
         if selector(&self.config, &["model"]).is_none() {
             let effort = effort_for(model, level);
             self.select(&model.id, effort.as_deref()).await?;
@@ -126,6 +161,17 @@ impl Runtime {
 
     /// Fails unless the agent reports `model` and, when given, the `effort` thinking value.
     fn confirm_selection(&self, model: &str, effort: Option<&str>) -> Result<(), String> {
+        if let Some(active) = &self.ccpa_override {
+            if active.id != model {
+                return Err(format!("Antigravity kept model {}", active.id));
+            }
+            if let (Some(expected), Some(current)) = (effort, active.effort.as_deref())
+                && current != expected
+            {
+                return Err(format!("Antigravity kept thinking level {current}"));
+            }
+            return Ok(());
+        }
         let current = |kinds: &[&str]| {
             selector(&self.config, kinds).map(|option| option["currentValue"].as_str().unwrap_or_default().to_string())
         };

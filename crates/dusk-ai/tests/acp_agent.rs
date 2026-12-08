@@ -285,7 +285,7 @@ async fn edits_by_the_agents_own_tools_reach_the_host() {
 #[tokio::test]
 async fn mcp_servers_reach_the_agent_by_its_capabilities() {
     let (_dir, id) = session("mcp");
-    let server = |acp: serde_json::Value| PassthroughMcpServer { acp, tool_prefix: String::new() };
+    let server = |acp: serde_json::Value| PassthroughMcpServer { acp, tool_prefix: String::new(), eager: false };
     set_passthrough_mcp_servers(vec![
         server(serde_json::json!({"name": "local", "command": "/bin/echo", "args": [], "env": []})),
         server(serde_json::json!({"type": "http", "name": "web", "url": "http://127.0.0.1:9/mcp", "headers": []})),

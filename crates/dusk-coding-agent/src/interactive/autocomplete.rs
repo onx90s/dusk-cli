@@ -84,13 +84,12 @@ fn fast_completions(prefix: &str) -> Option<Vec<AutocompleteItem>> {
 }
 
 fn thinking_completions(weak: &Weak<InteractiveMode>, prefix: &str) -> Option<Vec<AutocompleteItem>> {
-    let levels: Vec<String> = weak
-        .upgrade()?
-        .session()
-        .available_thinking_levels()
-        .into_iter()
-        .map(|level| level.as_str().to_string())
-        .collect();
+    let session = weak.upgrade()?.session();
+    if session.model().is_some_and(|model| crate::agent_session::orchestrator::is_orchestrator_model(&model)) {
+        return None;
+    }
+    let levels: Vec<String> =
+        session.available_thinking_levels().into_iter().map(|level| level.as_str().to_string()).collect();
     let filtered = fuzzy_filter(levels, prefix, |level: &String| level.as_str());
     (!filtered.is_empty())
         .then(|| filtered.into_iter().map(|level| AutocompleteItem::new(level.clone(), level)).collect())

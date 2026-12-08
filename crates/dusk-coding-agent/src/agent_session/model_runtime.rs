@@ -169,6 +169,9 @@ impl ModelRuntime {
     }
 
     pub(super) fn provider_allowed(&self, provider: &str) -> bool {
+        if provider == super::orchestrator::PROVIDER {
+            return true;
+        }
         !crate::onx_defaults::is_excluded_provider(provider)
             && read(&self.provider_filter).as_ref().is_none_or(|allowed| allowed.contains(provider))
     }
@@ -176,8 +179,9 @@ impl ModelRuntime {
     pub(super) fn filter_allowed_provider(&self, registry: &mut ModelRegistry) {
         let allowed = read(&self.provider_filter);
         registry.retain_providers(|candidate| {
-            !crate::onx_defaults::is_excluded_provider(candidate)
-                && allowed.as_ref().is_none_or(|allowed| allowed.contains(candidate))
+            candidate == super::orchestrator::PROVIDER
+                || (!crate::onx_defaults::is_excluded_provider(candidate)
+                    && allowed.as_ref().is_none_or(|allowed| allowed.contains(candidate)))
         });
     }
 

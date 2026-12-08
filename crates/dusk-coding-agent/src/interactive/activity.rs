@@ -12,7 +12,6 @@ use crate::theme::{ThemeColor, theme};
 
 /// Fixed-width terminal frames drawn by the existing UI timer.
 pub(super) enum ActivityMotion {
-    Respond,
     Search,
     Read,
     Compact,
@@ -21,7 +20,6 @@ pub(super) enum ActivityMotion {
 impl ActivityMotion {
     fn frames(self) -> (&'static [&'static str], u64) {
         match self {
-            Self::Respond => (&["·", "∙", "•", "●", "•", "∙"], 120),
             Self::Search => (&["▖▏", "▌▏", "▌▖", "▖▌", "▏▌", "▏▖"], 135),
             Self::Read => (&["▁▃", "▂▅", "▄▇", "▇▄", "▅▂", "▃▁"], 150),
             Self::Compact => (&["◇", "◈", "◆", "◈"], 170),
@@ -66,9 +64,9 @@ impl RunActivity {
     }
 
     pub(super) fn indicator(self) -> Option<LoaderIndicatorOptions> {
+        // Keep Dusk's standard spinner animation across Working, Thinking, and Responding.
         match self {
-            Self::Responding => Some(ActivityMotion::Respond.indicator(ThemeColor::Success)),
-            Self::Idle | Self::Working | Self::Thinking => None,
+            Self::Idle | Self::Working | Self::Thinking | Self::Responding => None,
         }
     }
 }

@@ -284,6 +284,7 @@ async fn create_runtime_parts(
             diagnostics.push(RuntimeDiagnostic::error(format!("{error:#}")));
         }
     }
+    crate::agent_session::orchestrator::register_if_available(&services.model_runtime, services.settings.clone());
     // Virtual models start offline refreshes too; `--model` resolves after they finish.
     services.model_runtime.wait_for_offline_refreshes().await;
     // On `/new`, follow the user's latest persisted model rather than re-applying startup `--provider`/`--model`.

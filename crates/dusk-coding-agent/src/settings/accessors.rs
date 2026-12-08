@@ -222,6 +222,14 @@ impl SettingsManager {
         self.state().global_typed.swarm_thinking_level
     }
 
+    pub fn orchestrator_settings(&self) -> crate::settings::schema::OrchestratorSettings {
+        self.state().global_typed.orchestrator.clone().unwrap_or_default()
+    }
+
+    pub fn set_orchestrator_settings(&self, settings: &crate::settings::schema::OrchestratorSettings) {
+        self.set_global_value("orchestrator", Some(json!(settings)));
+    }
+
     pub fn set_default_provider(&self, provider: &str) {
         self.set_global_value("defaultProvider", Some(json!(provider)));
     }

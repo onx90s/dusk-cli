@@ -8,7 +8,7 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::mpsc;
 
-use super::ccpa_proxy::CcpaProxy;
+use super::ccpa_proxy::{CcpaProxy, ObservedCcpaModel};
 use crate::providers::acp::connection::Connection;
 
 const BINARY_NAMES: [&str; 2] = ["agy_acp_server.par", "agy_acp_server.exe"];
@@ -97,6 +97,16 @@ impl Server {
 
     pub(crate) fn observed_tier(&self) -> Option<String> {
         self.ccpa_proxy.as_ref().and_then(CcpaProxy::observed_tier)
+    }
+
+    pub(crate) fn observed_models(&self) -> Vec<ObservedCcpaModel> {
+        self.ccpa_proxy.as_ref().map(CcpaProxy::observed_models).unwrap_or_default()
+    }
+
+    pub(crate) fn set_model_override(&self, model: Option<String>) {
+        if let Some(proxy) = &self.ccpa_proxy {
+            proxy.set_model_override(model);
+        }
     }
 }
 

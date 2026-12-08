@@ -380,3 +380,20 @@ fn snapshots_with_system_and_append_system_files() {
     assert_eq!(prompt_from_loader(&cwd, &agent, &home, true), expected("Project system.", "Project addendum."));
     assert_eq!(prompt_from_loader(&cwd, &agent, &home, false), expected("Global system.", "Global addendum."));
 }
+
+#[test]
+fn adds_mcp_preference_rule_only_when_shell_and_mcp_are_both_present() {
+    let rule = "Prefer configured MCP server tools over invoking their CLI binaries through the shell when an MCP server covers the task.";
+    assert!(!render(&options(&["bash"])).contains(rule));
+
+    let mut with_section = options(&["bash"]);
+    with_section.sections = vec![("mcp_servers".into(), "- mcp__docs (tool_search)".into())];
+    assert!(render(&with_section).contains(rule));
+
+    let with_direct = options(&["bash", "mcp__docs__search"]);
+    assert!(render(&with_direct).contains(rule));
+
+    let mut without_shell = options(&["read"]);
+    without_shell.sections = vec![("mcp_servers".into(), "- mcp__docs (tool_search)".into())];
+    assert!(!render(&without_shell).contains(rule));
+}

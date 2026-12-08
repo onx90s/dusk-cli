@@ -21,6 +21,49 @@ const LOAD_CODE_ASSIST_TIMEOUT: Duration = Duration::from_secs(10);
 
 static AI_CREDITS_ENABLED: AtomicBool = AtomicBool::new(false);
 static AI_CREDITS_BALANCE: RwLock<Option<i64>> = RwLock::new(None);
+static LAST_OBSERVED_MODELS: RwLock<Vec<ObservedCcpaModel>> = RwLock::new(Vec::new());
+
+/// A model discovered from CCPA's `/v1internal:fetchAvailableModels` response, with its concrete
+/// effort variants (e.g. `claude-opus-5-5-low`, `-medium`, `-high`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ObservedCcpaModel {
+    pub id: String,
+    pub name: String,
+    pub levels: Vec<String>,
+    /// Pairs of `(normalized_effort, concrete_ccpa_model_id)`.
+    pub variants: Vec<(Option<String>, String)>,
+    pub context_window: Option<u64>,
+    pub max_tokens: Option<u64>,
+}
+
+impl ObservedCcpaModel {
+    /// Concrete CCPA model id for `effort` (e.g. `"high"` -> `"claude-opus-5-5-high"`).
+    pub(crate) fn resolve_variant(&self, effort: Option<&str>) -> String {
+        if let Some(effort) = effort {
+            if let Some((_, id)) = self.variants.iter().find(|(lvl, _)| lvl.as_deref() == Some(effort)) {
+                return id.clone();
+            }
+        }
+        for preferred in ["medium", "low", "high"] {
+            if let Some((_, id)) = self.variants.iter().find(|(lvl, _)| lvl.as_deref() == Some(preferred)) {
+                return id.clone();
+            }
+        }
+        self.variants.first().map(|(_, id)| id.clone()).unwrap_or_else(|| self.id.clone())
+    }
+}
+
+/// Last observed CCPA models across proxy instances, used as a fallback if a session reuses cached
+/// server metadata without re-fetching `/v1internal:fetchAvailableModels`.
+pub(crate) fn last_observed_models() -> Vec<ObservedCcpaModel> {
+    LAST_OBSERVED_MODELS.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+}
+
+fn record_global_observed_models(models: &[ObservedCcpaModel]) {
+    if !models.is_empty() {
+        *LAST_OBSERVED_MODELS.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = models.to_vec();
+    }
+}
 
 /// Enable or disable Google One AI credits (`GOOGLE_ONE_AI`) on Antigravity CCPA requests.
 pub fn set_ai_credits_enabled(enabled: bool) {
@@ -62,6 +105,8 @@ struct ProxyState {
     bootstrap_endpoint: String,
     credits_balance: RwLock<Option<i64>>,
     tier_name: RwLock<Option<String>>,
+    observed_models: RwLock<Vec<ObservedCcpaModel>>,
+    model_override: RwLock<Option<String>>,
 }
 
 impl CcpaProxy {
@@ -78,6 +123,8 @@ impl CcpaProxy {
             bootstrap_endpoint: PROD_ENDPOINT.to_string(),
             credits_balance: RwLock::new(None),
             tier_name: RwLock::new(None),
+            observed_models: RwLock::new(Vec::new()),
+            model_override: RwLock::new(None),
         });
         let loop_state = state.clone();
         let task = tokio::spawn(async move {
@@ -97,6 +144,17 @@ impl CcpaProxy {
     pub(crate) fn observed_tier(&self) -> Option<String> {
         self.state.tier_name.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
     }
+
+    /// Models observed on this proxy's `fetchAvailableModels` responses.
+    pub(crate) fn observed_models(&self) -> Vec<ObservedCcpaModel> {
+        self.state.observed_models.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+    }
+
+    /// Override the `model` field sent to CCPA `generateContent`/`streamGenerateContent` on this
+    /// proxy instance (e.g. `Some("claude-opus-5-5-high")`).
+    pub(crate) fn set_model_override(&self, model: Option<String>) {
+        *self.state.model_override.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = model;
+    }
 }
 
 impl ProxyState {
@@ -109,6 +167,17 @@ impl ProxyState {
             *self.tier_name.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(name);
         }
     }
+
+    fn record_observed_models(&self, models: Vec<ObservedCcpaModel>) {
+        if !models.is_empty() {
+            record_global_observed_models(&models);
+            *self.observed_models.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = models;
+        }
+    }
+
+    fn model_override(&self) -> Option<String> {
+        self.model_override.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+    }
 }
 
 fn is_generate_content_path(path: &str) -> bool {
@@ -119,6 +188,151 @@ fn is_generate_content_path(path: &str) -> bool {
 fn is_load_code_assist_path(path: &str) -> bool {
     let bare = path.split('?').next().unwrap_or(path);
     bare == "/v1internal:loadCodeAssist"
+}
+
+fn is_fetch_available_models_path(path: &str) -> bool {
+    let bare = path.split('?').next().unwrap_or(path);
+    bare == "/v1internal:fetchAvailableModels"
+}
+
+/// Rewrite the `model` field of a CCPA `GenerateContentRequest` JSON payload.
+pub(crate) fn rewrite_generate_content_model(body: &[u8], target_model: &str) -> Option<Vec<u8>> {
+    let mut payload: Value = serde_json::from_slice(body).ok()?;
+    let object = payload.as_object_mut()?;
+    object.insert("model".into(), Value::String(target_model.to_string()));
+    serde_json::to_vec(&payload).ok()
+}
+
+fn split_effort_suffix(id: &str) -> (&str, Option<&'static str>) {
+    for (suffix, level) in [
+        ("-extra_high", "xhigh"),
+        ("-extra-high", "xhigh"),
+        ("-xhigh", "xhigh"),
+        ("-high", "high"),
+        ("-medium", "medium"),
+        ("-low", "low"),
+    ] {
+        if let Some(base) = id.strip_suffix(suffix) {
+            return (base, Some(level));
+        }
+    }
+    (id, None)
+}
+
+fn strip_display_effort_suffix(name: &str) -> String {
+    let trimmed = name.trim();
+    for suffix in [" (Low)", " (Medium)", " (High)", " (XHigh)", " (Extra High)"] {
+        if let Some(base) = trimmed.strip_suffix(suffix) {
+            return base.trim().to_string();
+        }
+    }
+    trimmed.to_string()
+}
+
+fn effort_rank(level: &str) -> usize {
+    match level {
+        "low" => 0,
+        "medium" => 1,
+        "high" => 2,
+        "xhigh" => 3,
+        _ => 4,
+    }
+}
+
+/// Extract recommended/Anthropic models from `/v1internal:fetchAvailableModels`, grouping effort
+/// variants (e.g. `claude-opus-5-5-low`/`-medium`/`-high`) into base models with `levels`.
+pub(crate) fn parse_available_models(response: &Value) -> Vec<ObservedCcpaModel> {
+    let Some(models_map) = response.get("models").and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    let mut ordered_ids: Vec<String> = Vec::new();
+    if let Some(sorts) = response.get("agentModelSorts").and_then(Value::as_array) {
+        for sort in sorts {
+            if let Some(groups) = sort.get("groups").and_then(Value::as_array) {
+                for group in groups {
+                    if let Some(ids) = group.get("modelIds").and_then(Value::as_array) {
+                        for id in ids.iter().filter_map(Value::as_str) {
+                            if !ordered_ids.iter().any(|existing| existing == id) {
+                                ordered_ids.push(id.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Include any additional recommended Anthropic/Claude variants not listed in agentModelSorts.
+    let mut extra_ids: Vec<&String> = models_map
+        .iter()
+        .filter(|(id, meta)| {
+            !ordered_ids.iter().any(|existing| existing == *id)
+                && meta.get("isInternal").and_then(Value::as_bool) != Some(true)
+                && (meta.get("apiProvider").and_then(Value::as_str) == Some("API_PROVIDER_ANTHROPIC_VERTEX")
+                    || meta.get("modelProvider").and_then(Value::as_str) == Some("MODEL_PROVIDER_ANTHROPIC"))
+        })
+        .map(|(id, _)| id)
+        .collect();
+    extra_ids.sort();
+    ordered_ids.extend(extra_ids.into_iter().cloned());
+
+    let mut grouped: Vec<ObservedCcpaModel> = Vec::new();
+    for variant_id in ordered_ids {
+        let Some(meta) = models_map.get(&variant_id).and_then(Value::as_object) else { continue };
+        if meta.get("isInternal").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        let is_anthropic = meta.get("apiProvider").and_then(Value::as_str) == Some("API_PROVIDER_ANTHROPIC_VERTEX")
+            || meta.get("modelProvider").and_then(Value::as_str) == Some("MODEL_PROVIDER_ANTHROPIC");
+        let recommended = meta.get("recommended").and_then(Value::as_bool).unwrap_or(false);
+        if !recommended && !is_anthropic {
+            continue;
+        }
+        let (base_id, level) = split_effort_suffix(&variant_id);
+        let display_name = meta
+            .get("displayName")
+            .and_then(Value::as_str)
+            .filter(|name| !name.trim().is_empty())
+            .map(strip_display_effort_suffix)
+            .unwrap_or_else(|| base_id.to_string());
+        let context_window = meta.get("maxTokens").and_then(Value::as_u64);
+        let max_tokens = meta.get("maxOutputTokens").and_then(Value::as_u64);
+        let supports_thinking = meta.get("supportsThinking").and_then(Value::as_bool).unwrap_or(level.is_some());
+
+        if let Some(entry) = grouped.iter_mut().find(|entry| entry.id == base_id) {
+            if let Some(lvl) = level
+                && supports_thinking
+                && !entry.levels.iter().any(|existing| existing == lvl)
+            {
+                entry.levels.push(lvl.to_string());
+            }
+            if !entry.variants.iter().any(|(_, id)| id == &variant_id) {
+                entry.variants.push((level.map(str::to_string), variant_id));
+            }
+            if entry.context_window.is_none() {
+                entry.context_window = context_window;
+            }
+            if entry.max_tokens.is_none() {
+                entry.max_tokens = max_tokens;
+            }
+        } else {
+            let levels = match level {
+                Some(lvl) if supports_thinking => vec![lvl.to_string()],
+                _ => Vec::new(),
+            };
+            grouped.push(ObservedCcpaModel {
+                id: base_id.to_string(),
+                name: display_name,
+                levels,
+                variants: vec![(level.map(str::to_string), variant_id)],
+                context_window,
+                max_tokens,
+            });
+        }
+    }
+    for entry in &mut grouped {
+        entry.levels.sort_by_key(|lvl| effort_rank(lvl));
+    }
+    grouped
 }
 
 /// Inject `"enabledCreditTypes": ["GOOGLE_ONE_AI"]` into a CCPA `GenerateContentRequest` JSON payload.
@@ -260,12 +474,17 @@ async fn handle_connection(mut socket: TcpStream, state: Arc<ProxyState>) {
     let user_agent = header_value("user-agent");
 
     let upstream = resolve_upstream(&state, auth, user_agent).await;
-    if method == "POST"
-        && is_generate_content_path(&path)
-        && ai_credits_enabled()
-        && let Some(rewritten) = inject_enabled_credits(&body)
-    {
-        body = rewritten;
+    if method == "POST" && is_generate_content_path(&path) {
+        if let Some(target_model) = state.model_override()
+            && let Some(rewritten) = rewrite_generate_content_model(&body, &target_model)
+        {
+            body = rewritten;
+        }
+        if ai_credits_enabled()
+            && let Some(rewritten) = inject_enabled_credits(&body)
+        {
+            body = rewritten;
+        }
     }
 
     let Ok(parsed_method) = reqwest::Method::from_bytes(method.as_bytes()) else {
@@ -309,6 +528,19 @@ async fn handle_connection(mut socket: TcpStream, state: Arc<ProxyState>) {
         if let Ok(json) = serde_json::from_slice::<Value>(&bytes) {
             let (_, balance, tier) = parse_load_code_assist(&json);
             state.record_load_code_assist(balance, tier);
+        }
+        head.push_str(&format!("content-length: {}\r\nconnection: close\r\n\r\n", bytes.len()));
+        let _ = socket.write_all(head.as_bytes()).await;
+        let _ = socket.write_all(&bytes).await;
+        let _ = socket.flush().await;
+        return;
+    }
+
+    if is_fetch_available_models_path(&path) {
+        let bytes = response.bytes().await.unwrap_or_default();
+        if let Ok(json) = serde_json::from_slice::<Value>(&bytes) {
+            let models = parse_available_models(&json);
+            state.record_observed_models(models);
         }
         head.push_str(&format!("content-length: {}\r\nconnection: close\r\n\r\n", bytes.len()));
         let _ = socket.write_all(head.as_bytes()).await;
@@ -527,5 +759,144 @@ mod tests {
         assert_eq!(seen.len(), 2);
         assert!(seen[0].get("enabledCreditTypes").is_none());
         assert_eq!(seen[1]["enabledCreditTypes"], json!(["GOOGLE_ONE_AI"]));
+    }
+
+    #[test]
+    fn parses_available_models_groups_claude_opus_and_sonnet_variants() {
+        let payload = json!({
+            "models": {
+                "gemini-4-neon-high": {
+                    "displayName": "Gemini 4 Neon (High)",
+                    "supportsThinking": true,
+                    "recommended": true,
+                    "maxTokens": 1048576,
+                    "maxOutputTokens": 262144,
+                    "apiProvider": "API_PROVIDER_GOOGLE_GEMINI"
+                },
+                "claude-opus-5-5-high": {
+                    "displayName": "Claude Opus 5.5 (High)",
+                    "supportsThinking": true,
+                    "recommended": true,
+                    "maxTokens": 1000000,
+                    "maxOutputTokens": 128000,
+                    "apiProvider": "API_PROVIDER_ANTHROPIC_VERTEX",
+                    "modelProvider": "MODEL_PROVIDER_ANTHROPIC"
+                },
+                "claude-opus-5-5-low": {
+                    "displayName": "Claude Opus 5.5 (Low)",
+                    "supportsThinking": true,
+                    "recommended": true,
+                    "maxTokens": 1000000,
+                    "maxOutputTokens": 128000,
+                    "apiProvider": "API_PROVIDER_ANTHROPIC_VERTEX",
+                    "modelProvider": "MODEL_PROVIDER_ANTHROPIC"
+                },
+                "claude-opus-5-5-medium": {
+                    "displayName": "Claude Opus 5.5 (Medium)",
+                    "supportsThinking": true,
+                    "recommended": true,
+                    "maxTokens": 1000000,
+                    "maxOutputTokens": 128000,
+                    "apiProvider": "API_PROVIDER_ANTHROPIC_VERTEX",
+                    "modelProvider": "MODEL_PROVIDER_ANTHROPIC"
+                },
+                "claude-sonnet-5-5-medium": {
+                    "displayName": "Claude Sonnet 5.5 (Medium)",
+                    "supportsThinking": true,
+                    "recommended": true,
+                    "maxTokens": 1000000,
+                    "maxOutputTokens": 128000,
+                    "apiProvider": "API_PROVIDER_ANTHROPIC_VERTEX",
+                    "modelProvider": "MODEL_PROVIDER_ANTHROPIC"
+                }
+            },
+            "agentModelSorts": [{
+                "displayName": "Recommended",
+                "groups": [{
+                    "modelIds": [
+                        "gemini-4-neon-high",
+                        "claude-opus-5-5-low",
+                        "claude-opus-5-5-medium",
+                        "claude-opus-5-5-high",
+                        "claude-sonnet-5-5-medium"
+                    ]
+                }]
+            }]
+        });
+        let parsed = parse_available_models(&payload);
+        assert_eq!(parsed.len(), 3);
+        let opus = parsed.iter().find(|m| m.id == "claude-opus-5-5").unwrap();
+        assert_eq!(opus.name, "Claude Opus 5.5");
+        assert_eq!(opus.levels, vec!["low", "medium", "high"]);
+        assert_eq!(opus.context_window, Some(1_000_000));
+        assert_eq!(opus.max_tokens, Some(128_000));
+        assert_eq!(opus.resolve_variant(Some("high")), "claude-opus-5-5-high");
+        assert_eq!(opus.resolve_variant(None), "claude-opus-5-5-medium");
+
+        let sonnet = parsed.iter().find(|m| m.id == "claude-sonnet-5-5").unwrap();
+        assert_eq!(sonnet.name, "Claude Sonnet 5.5");
+        assert_eq!(sonnet.levels, vec!["medium"]);
+        assert_eq!(sonnet.resolve_variant(Some("high")), "claude-sonnet-5-5-medium");
+    }
+
+    #[tokio::test]
+    async fn proxy_records_available_models_and_rewrites_model_override() {
+        let captured: Arc<Mutex<Vec<Value>>> = Arc::default();
+        let sink = captured.clone();
+        let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_url = format!("http://{}", upstream.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            for i in 0..2 {
+                let (mut socket, _) = upstream.accept().await.unwrap();
+                let (_, _, _, body) = read_http_request(&mut socket).await.unwrap();
+                if i == 0 {
+                    let catalog = json!({
+                        "models": {
+                            "claude-opus-5-5-high": {
+                                "displayName": "Claude Opus 5.5 (High)",
+                                "supportsThinking": true,
+                                "recommended": true,
+                                "maxTokens": 1000000,
+                                "maxOutputTokens": 128000,
+                                "apiProvider": "API_PROVIDER_ANTHROPIC_VERTEX"
+                            }
+                        }
+                    })
+                    .to_string();
+                    let reply = format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{catalog}",
+                        catalog.len()
+                    );
+                    socket.write_all(reply.as_bytes()).await.unwrap();
+                } else {
+                    sink.lock().unwrap().push(serde_json::from_slice(&body).unwrap());
+                    let sse = "data: {\"ok\":true}\n\n";
+                    let reply = format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{sse}",
+                        sse.len()
+                    );
+                    socket.write_all(reply.as_bytes()).await.unwrap();
+                }
+                socket.flush().await.unwrap();
+            }
+        });
+
+        let proxy = CcpaProxy::start(Some(upstream_url)).await.unwrap();
+        let client = reqwest::Client::new();
+        let fetch_url = format!("{}/v1internal:fetchAvailableModels?alt=json", proxy.url);
+        let _ = client.post(&fetch_url).json(&json!({"project": "p1"})).send().await.unwrap().text().await.unwrap();
+        let observed = proxy.observed_models();
+        assert_eq!(observed.len(), 1);
+        assert_eq!(observed[0].id, "claude-opus-5-5");
+
+        proxy.set_model_override(Some("claude-opus-5-5-high".into()));
+        let gen_url = format!("{}/v1internal:streamGenerateContent?alt=sse", proxy.url);
+        let payload = json!({"project": "p1", "model": "gemini-4-neon-high", "request": {"contents": []}});
+        let _ = client.post(&gen_url).json(&payload).send().await.unwrap().text().await.unwrap();
+
+        server.await.unwrap();
+        let seen = captured.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0]["model"], "claude-opus-5-5-high");
     }
 }

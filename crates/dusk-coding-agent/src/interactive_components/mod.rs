@@ -19,6 +19,7 @@ pub mod llama_view;
 pub mod login;
 pub mod mcp_view;
 pub mod model_selector;
+pub mod orchestrator_selector;
 pub mod scoped_models_selector;
 pub mod session_selector;
 pub mod settings_selector;
@@ -46,6 +47,7 @@ pub use keybinding_hints::{
 pub use llama_view::{HuggingFaceSearch, LlamaView, LlamaViewUi};
 pub use mcp_view::{McpManagerView, McpMenu, McpServers, run_mcp_manager, sign_in_with_view};
 pub use model_selector::{ModelSelector, ModelSelectorOptions, ModelSelectorSource};
+pub use orchestrator_selector::OrchestratorSelector;
 pub use scoped_models_selector::{EnabledIds, ModelsCallbacks, ModelsConfig, ScopedModelsSelector};
 pub use session_selector::{SessionSelector, SessionSelectorOptions};
 pub use settings_selector::{SettingsCallbacks, SettingsConfig, SettingsSelector};

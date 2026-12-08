@@ -111,7 +111,12 @@ fn is_valid_section_name(name: &str) -> bool {
         && chars.all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_' || ch == '-')
 }
 
-fn build_rules(selected: &[&String], guidelines: &HashMap<String, Vec<String>>, extra: &[String]) -> String {
+fn build_rules(
+    selected: &[&String],
+    guidelines: &HashMap<String, Vec<String>>,
+    extra: &[String],
+    has_mcp: bool,
+) -> String {
     let mut rules: Vec<String> = Vec::new();
     let mut add = |rule: &str| {
         let rule = rule.trim();
@@ -130,6 +135,11 @@ fn build_rules(selected: &[&String], guidelines: &HashMap<String, Vec<String>>, 
     }
     for name in selected {
         guidelines.get(name.as_str()).into_iter().flatten().for_each(|rule| add(rule));
+    }
+    if (bash || powershell) && has_mcp {
+        add(
+            "Prefer configured MCP server tools over invoking their CLI binaries through the shell when an MCP server covers the task.",
+        );
     }
     extra.iter().for_each(|rule| add(rule));
     add(
@@ -277,8 +287,12 @@ pub fn build_system_prompt_sections(options: &BuildSystemPromptOptions) -> anyho
                 "{tools}\n\nIn addition to the tools above, you may have access to other custom tools depending on the project. When a tool's schema and this list disagree, the schema wins."
             );
             sections.push(("tools".into(), tools));
-            sections
-                .push(("rules".into(), build_rules(&declared, &options.tool_guidelines, &options.prompt_guidelines)));
+            let has_mcp = declared.iter().any(|name| name.starts_with("mcp__"))
+                || extra_sections.iter().any(|(name, _)| name == "mcp_servers");
+            sections.push((
+                "rules".into(),
+                build_rules(&declared, &options.tool_guidelines, &options.prompt_guidelines, has_mcp),
+            ));
             if !custom_preamble {
                 sections.push(("docs".into(), DOCS.into()));
             }

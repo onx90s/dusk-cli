@@ -374,6 +374,39 @@ impl AgentSession {
         let custom = super::lock(&self.tools).tool_options.clone();
         builtin_tools(self.cwd(), self.settings(), custom.as_ref(), self.weak.clone())
     }
+
+    /// Build a foreground-only, timeout-bounded shell tool (`bash`/`powershell`) for
+    /// orchestrated sub-loops so workers cannot leak background jobs onto the parent session
+    /// or hang indefinitely on blocking commands.
+    pub(crate) fn orchestrator_shell_tool(&self, name: &str, default_timeout_secs: f64) -> Option<SharedTool> {
+        let custom = super::lock(&self.tools).tool_options.clone();
+        let mut options = custom.unwrap_or_else(|| ToolsOptions::from_settings(self.settings()));
+        let environment = session_environment_fn(self.weak.clone());
+        options.bash.session_environment.get_or_insert_with(|| environment.clone());
+        options.powershell.session_environment.get_or_insert(environment);
+        if options.bash.operations.is_none() && options.bash.sandbox.is_none() {
+            let weak = self.weak.clone();
+            options.bash.sandbox = Some(tools::SandboxPolicy::guarded(
+                self.cwd().to_path_buf(),
+                Arc::new(move || {
+                    let Some(session) = weak.upgrade() else { return false };
+                    match session.settings().bash_sandbox() {
+                        crate::settings::schema::BashSandboxMode::Off => false,
+                        crate::settings::schema::BashSandboxMode::Autonomous => session.is_autonomous_bash_active(),
+                        crate::settings::schema::BashSandboxMode::Always => true,
+                    }
+                }),
+            ));
+        }
+        let mut shell = match name {
+            "bash" => tools::ShellTool::bash(self.cwd().to_path_buf(), options.bash),
+            "powershell" => tools::ShellTool::powershell(self.cwd().to_path_buf(), options.powershell),
+            _ => return None,
+        };
+        shell.background_launcher = None;
+        shell.default_timeout = Some(default_timeout_secs);
+        Some(Arc::new(shell) as SharedTool)
+    }
 }
 
 /// Base prompt options from the loaded resources; the registry fills in the tool fields.

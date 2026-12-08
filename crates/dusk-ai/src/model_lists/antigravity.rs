@@ -16,7 +16,13 @@ const LIST_TIMEOUT: Duration = Duration::from_secs(90);
 fn model_for(offered: &OfferedModel, catalog: &[Model]) -> Option<Model> {
     let chats: Vec<&Model> = catalog.iter().filter(|model| is_chat_model(model)).collect();
     let template = chats.iter().find(|model| model.id == offered.id).or_else(|| chats.first())?;
-    let model = Model { id: offered.id.clone(), name: offered.name.clone(), ..(*template).clone() };
+    let mut model = Model { id: offered.id.clone(), name: offered.name.clone(), ..(*template).clone() };
+    if let Some(context_window) = offered.context_window {
+        model.context_window = context_window;
+    }
+    if let Some(max_tokens) = offered.max_tokens {
+        model.max_tokens = max_tokens;
+    }
     Some(acp::with_levels(model, &offered.levels))
 }
 
@@ -60,6 +66,8 @@ mod tests {
             id: id.into(),
             name: format!("{id} name"),
             levels: levels.iter().map(|level| level.to_string()).collect(),
+            context_window: None,
+            max_tokens: None,
         };
         let pro =
             model_for(&offered("gemini-3.1-pro", &["low", "extra_high", "unknown"]), std::slice::from_ref(&template))

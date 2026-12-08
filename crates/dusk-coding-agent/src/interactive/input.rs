@@ -141,6 +141,12 @@ impl InteractiveMode {
     }
 
     fn cycle_thinking_level(&self) {
+        if self.session().model().is_some_and(|model| crate::agent_session::orchestrator::is_orchestrator_model(&model))
+        {
+            return self.show_status(
+                "O Orquestrador não tem thinking próprio — configure o thinking de cada modelo em /model",
+            );
+        }
         if self.current_model_is_acp() {
             self.spawn(|mode| async move {
                 if mode.prepare_acp_session().await.is_none() {

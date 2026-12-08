@@ -168,7 +168,8 @@ pub fn acp_passthrough_server(
         }
     };
     let tool_prefix = crate::naming::create_mcp_tool_name(name, "", |_| false);
-    Ok(Some(pi_ai::providers::antigravity_acp::PassthroughMcpServer { acp, tool_prefix }))
+    let eager = config.exposure() == crate::config::McpExposure::Direct;
+    Ok(Some(pi_ai::providers::antigravity_acp::PassthroughMcpServer { acp, tool_prefix, eager }))
 }
 
 #[cfg(test)]

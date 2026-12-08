@@ -3,6 +3,7 @@
 
 mod edit;
 mod extras;
+mod orchestrator;
 mod read;
 mod search;
 mod shell;
@@ -28,6 +29,7 @@ pub use edit::EditRenderer;
 #[cfg(feature = "onx-native")]
 pub(super) use extras::McpCallStatus;
 pub use extras::{AgentRenderer, CodemodeRenderer, McpRenderer};
+pub use orchestrator::OrchestratorRenderer;
 pub use read::ReadRenderer;
 pub use search::{FindRenderer, GrepRenderer, LsRenderer, OpenPageRenderer, WebSearchRenderer};
 pub use shell::ShellRenderer;
@@ -146,6 +148,10 @@ pub fn builtin_renderer(tool_name: &str) -> Option<Rc<dyn ToolRenderer>> {
         "open_page" => Rc::new(OpenPageRenderer),
         "codemode" => Rc::new(CodemodeRenderer::default()),
         "Agent" | "agent" => Rc::new(AgentRenderer),
+        "orchestrator_plan" => Rc::new(OrchestratorRenderer::plan()),
+        "orchestrator_task" => Rc::new(OrchestratorRenderer::task()),
+        "orchestrator_review" => Rc::new(OrchestratorRenderer::review()),
+        "orchestrator_fix" => Rc::new(OrchestratorRenderer::fix()),
         _ => return None,
     };
     Some(renderer)

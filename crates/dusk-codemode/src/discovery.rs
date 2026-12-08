@@ -2,14 +2,41 @@
 //! script's nested tools and their namespaces.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use serde_json::{Map, Value, json};
 
+use crate::declarations::render_tool_sample;
+use crate::description::to_codemode_declaration;
 use crate::host::{CodemodeToolInfo, ToolNamespace};
 use crate::identifier::to_codemode_identifier;
 use crate::sandbox::SandboxFunction;
 use crate::tool_search::{DEFAULT_TOOL_SEARCH_LIMIT, search_tools, tool_search_document};
+
+/// Lazy per-script cache of rendered TypeScript tool declarations, avoiding upfront rendering of
+/// hundreds of unused MCP tool schemas when `ALL_TOOLS` is not referenced.
+pub(crate) struct SampleCache {
+    samples: Mutex<HashMap<String, String>>,
+}
+
+impl SampleCache {
+    pub(crate) fn from_map(samples: HashMap<String, String>) -> Arc<Self> {
+        Arc::new(Self { samples: Mutex::new(samples) })
+    }
+
+    pub(crate) fn empty() -> Arc<Self> {
+        Self::from_map(HashMap::new())
+    }
+
+    fn get_or_render(&self, tool: &CodemodeToolInfo) -> String {
+        if let Some(existing) = self.samples.lock().unwrap_or_else(|p| p.into_inner()).get(&tool.name).cloned() {
+            return existing;
+        }
+        let rendered = render_tool_sample(&to_codemode_declaration(tool, &tool.prompt_guidelines), None);
+        self.samples.lock().unwrap_or_else(|p| p.into_inner()).insert(tool.name.clone(), rendered.clone());
+        rendered
+    }
+}
 
 /// Whether `query` names the namespace: its name or one of its aliases, as written or as the same
 /// script identifier (`dev-radius` and `dev_radius` are both `dev_radius`).
@@ -35,7 +62,7 @@ fn option_field<'a>(options: Option<&'a Value>, key: &str) -> Option<&'a Value> 
 
 fn search(
     tools: &[CodemodeToolInfo],
-    samples: &HashMap<String, String>,
+    samples: &SampleCache,
     args: Vec<Value>,
 ) -> Result<Option<Value>, String> {
     let Some(Value::String(query)) = args.first() else {
@@ -66,7 +93,8 @@ fn search(
     let matches: Vec<Value> = search_tools(query, &documents, limit)
         .into_iter()
         .map(|found| {
-            let description = samples.get(&found.name).cloned().unwrap_or_default();
+            let description =
+                tools.iter().find(|tool| tool.name == found.name).map(|tool| samples.get_or_render(tool)).unwrap_or_default();
             json!({ "name": to_codemode_identifier(&found.name), "description": description })
         })
         .collect();
@@ -75,14 +103,14 @@ fn search(
 
 fn describe_tool(
     tools: &[CodemodeToolInfo],
-    samples: &HashMap<String, String>,
+    samples: &SampleCache,
     args: Vec<Value>,
 ) -> Result<Option<Value>, String> {
     let Some(Value::String(name)) = args.first() else {
         return Err("describeTool() expects a tool name".into());
     };
     let tool = tools.iter().find(|tool| tool.name == *name || to_codemode_identifier(&tool.name) == *name);
-    Ok(tool.and_then(|tool| samples.get(&tool.name)).map(|sample| Value::String(sample.clone())))
+    Ok(tool.map(|tool| Value::String(samples.get_or_render(tool))))
 }
 
 fn describe_namespace(tools: &[CodemodeToolInfo], args: Vec<Value>) -> Result<Option<Value>, String> {
@@ -111,11 +139,8 @@ fn describe_namespace(tools: &[CodemodeToolInfo], args: Vec<Value>) -> Result<Op
     Ok(Some(Value::Object(result)))
 }
 
-/// The discovery globals over `tools`, whose `ALL_TOOLS` descriptions are `samples` by tool name.
-pub(crate) fn discovery_globals(
-    tools: Arc<Vec<CodemodeToolInfo>>,
-    samples: Arc<HashMap<String, String>>,
-) -> Vec<SandboxFunction> {
+/// The discovery globals over `tools`, rendering declarations lazily into `samples`.
+pub(crate) fn discovery_globals(tools: Arc<Vec<CodemodeToolInfo>>, samples: Arc<SampleCache>) -> Vec<SandboxFunction> {
     let (search_tools_list, search_samples) = (tools.clone(), samples.clone());
     let (describe_tools, describe_samples) = (tools.clone(), samples);
     vec![

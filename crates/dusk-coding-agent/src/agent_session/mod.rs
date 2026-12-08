@@ -29,6 +29,7 @@ mod login_flows;
 pub(crate) mod memory;
 mod model;
 pub mod model_runtime;
+pub mod orchestrator;
 pub(crate) mod output_file;
 mod prompt;
 mod routing;
@@ -257,6 +258,10 @@ impl AgentSession {
 
     pub(crate) fn stream_fn(&self) -> &StreamFn {
         &self.stream_fn
+    }
+
+    pub(crate) fn weak_handle(&self) -> Weak<AgentSession> {
+        self.weak.clone()
     }
 
     /// The session tree, locked. Do not hold the guard across session calls.

@@ -455,6 +455,10 @@ impl AgentSession {
 
     async fn ensure_auth(&self) -> anyhow::Result<()> {
         let model = self.model().ok_or_else(|| anyhow::anyhow!(super::compaction::no_model_selected_message()))?;
+        if super::orchestrator::is_orchestrator_model(&model) {
+            super::orchestrator::runner::ensure_roster_auth(self).await?;
+            return Ok(());
+        }
         let runtime = self.model_runtime();
         if runtime.has_configured_auth(&model.provider) || runtime.check_auth(&model.provider).await {
             return Ok(());

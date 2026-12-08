@@ -37,7 +37,11 @@ impl InteractiveMode {
                 }
             }
             UiEvent::TurnStart => {
-                self.set_main_activity(RunActivity::Working);
+                let is_orchestrator = self
+                    .session()
+                    .model()
+                    .is_some_and(|model| crate::agent_session::orchestrator::is_orchestrator_model(&model));
+                self.set_main_activity(if is_orchestrator { RunActivity::Thinking } else { RunActivity::Working });
                 self.set_terminal_progress(true);
                 if self.state.borrow().working_visible {
                     if self.active_status_kind() != Some(StatusKind::Working) {
@@ -58,7 +62,14 @@ impl InteractiveMode {
             UiEvent::MessageUpdate(message) => self.on_message_update(message),
             UiEvent::MessageEnd(message) => self.on_message_end(message),
             UiEvent::ToolStart { id, name, args } => {
-                self.set_main_activity(RunActivity::Working);
+                let is_orchestrator_tool = name.starts_with("orchestrator_");
+                self.set_main_activity(if is_orchestrator_tool { RunActivity::Thinking } else { RunActivity::Working });
+                if is_orchestrator_tool
+                    && self.state.borrow().working_visible
+                    && self.active_status_kind() != Some(StatusKind::Working)
+                {
+                    self.show_working_status_indicator();
+                }
                 if !is_background_tool(&name) {
                     self.state.borrow_mut().activity_feed.start_tool(&id, &name, &args);
                     let tool = self.sync_tool_call(&name, &id, args);
@@ -83,7 +94,11 @@ impl InteractiveMode {
                         ToolResultView { content: result.content, details: result.details, is_error, duration_ms };
                     tool.borrow_mut().update_result(view, false);
                     self.state.borrow_mut().pending_tools.retain(|(pending, _)| *pending != id);
-                    self.set_main_activity(RunActivity::Working);
+                    let is_orchestrator = self
+                        .session()
+                        .model()
+                        .is_some_and(|model| crate::agent_session::orchestrator::is_orchestrator_model(&model));
+                    self.set_main_activity(if is_orchestrator { RunActivity::Thinking } else { RunActivity::Working });
                 }
             }
             UiEvent::AgentEnd => {
@@ -351,12 +366,15 @@ impl InteractiveMode {
 
     fn on_message_end(&self, message: Message) {
         let Message::Assistant(mut assistant) = message else { return };
-        if assistant
-            .content
-            .iter()
-            .any(|block| matches!(block, ContentBlock::ToolCall(call) if !is_background_tool(&call.name)))
-        {
+        if assistant.content.iter().any(|block| {
+            matches!(
+                block,
+                ContentBlock::ToolCall(call)
+                    if !is_background_tool(&call.name) && !call.name.starts_with("orchestrator_")
+            )
+        }) {
             // Tool rows now show their own progress; keep terminal progress until the run ends.
+            // Keep the Thinking spinner visible while delegated orchestrator phases are running.
             self.clear_status_indicator(Some(StatusKind::Working));
         }
         let Some(streaming) = self.state.borrow().streaming_component.clone() else { return };

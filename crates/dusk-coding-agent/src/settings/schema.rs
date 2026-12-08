@@ -12,6 +12,36 @@ use serde_json::{Map, Value};
 
 use crate::resources::ContextExposure;
 
+/// Model + thinking configuration for one role of the multi-model orchestrator.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrchestratorSlotSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<ThinkingLevel>,
+}
+
+/// Persisted configuration of the `dusk/orchestrator` virtual model.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrchestratorSettings {
+    /// Planejador / Revisor: elabora o plano em `.md` detalhados e valida as entregas ao final.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub planner: Option<OrchestratorSlotSettings>,
+    /// Executor Principal: executa tarefas principais / complexas seguindo os `.md`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builder: Option<OrchestratorSlotSettings>,
+    /// Executor Rápido: executa tarefas simples / pontuais seguindo os `.md`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fast_worker: Option<OrchestratorSlotSettings>,
+    /// Maximum review/fix cycles before stopping (defaults to 3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_review_rounds: Option<u8>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CompactionModelOverride {
@@ -433,6 +463,10 @@ pub struct Settings {
     /// Reasoning effort for native `/swarm` members. Global only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub swarm_thinking_level: Option<ThinkingLevel>,
+    /// Multi-model orchestrator roster (`dusk/orchestrator`): planner, builder, and fast worker.
+    /// Global only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orchestrator: Option<OrchestratorSettings>,
     /// Maximum concurrent `codemode` QuickJS workers (clamped to `1..=16`). Global only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codemode_max_workers: Option<usize>,
@@ -587,6 +621,7 @@ pub const PI_SETTINGS_KEYS: &[&str] = &[
     "subagentThinkingLevel",
     "swarmModel",
     "swarmThinkingLevel",
+    "orchestrator",
     "codemodeMaxWorkers",
     "bashSandbox",
     "modelThinkingLevels",

@@ -18,7 +18,7 @@ use crate::calls::{
 };
 use crate::declarations::render_tool_sample;
 use crate::description::{codemode_callable_tools, to_codemode_declaration};
-use crate::discovery::discovery_globals;
+use crate::discovery::{SampleCache, discovery_globals};
 use crate::host::{CodemodeHost, CodemodeToolInfo, NestedToolOutcome};
 use crate::js::js_to_fixed;
 use crate::loadout::CodemodeToolOptions;
@@ -290,6 +290,16 @@ fn call_summary(calls: &[CodemodeNestedCall]) -> String {
     format!("Tool calls made before the failure (they are not undone): {}", names.join(", "))
 }
 
+/// Whether `code` references the `ALL_TOOLS` global identifier, so its entries need rendered
+/// TypeScript declarations upfront.
+fn mentions_all_tools(code: &str) -> bool {
+    let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    code.match_indices("ALL_TOOLS").any(|(start, _)| {
+        !code[..start].chars().next_back().is_some_and(is_word)
+            && !code[start + "ALL_TOOLS".len()..].chars().next().is_some_and(is_word)
+    })
+}
+
 /// Run one script. Invalid source (empty input, bad `@options`) fails before anything runs.
 pub async fn execute_codemode(
     host: Arc<dyn CodemodeHost>,
@@ -307,24 +317,32 @@ pub async fn execute_codemode(
     let totals = Arc::new(ModelTotals::default());
 
     let callable = Arc::new(codemode_callable_tools(&host.tools()));
-    // ALL_TOOLS entries carry the declaration.
-    let samples: Arc<HashMap<String, String>> = Arc::new(
-        callable
+    let parent_id: Arc<str> = Arc::from(tool_call_id);
+    // Render declarations upfront only when the script references `ALL_TOOLS`; otherwise
+    // `searchTools()` and `describeTool()` render just the matching tools on demand.
+    let (tools, samples) = if mentions_all_tools(&parsed.code) {
+        let map: HashMap<String, String> = callable
             .iter()
             .map(|tool| {
                 (tool.name.clone(), render_tool_sample(&to_codemode_declaration(tool, &tool.prompt_guidelines), None))
             })
-            .collect(),
-    );
-    let parent_id: Arc<str> = Arc::from(tool_call_id);
-    let tools = callable
-        .iter()
-        .map(|tool| {
-            let sample = samples.get(&tool.name).cloned().unwrap_or_default();
-            sandbox_tool(host.clone(), tool.clone(), sample, parent_id.clone(), log.clone())
-        })
-        .collect();
-    let mut globals = discovery_globals(callable.clone(), samples.clone());
+            .collect();
+        let tools = callable
+            .iter()
+            .map(|tool| {
+                let sample = map.get(&tool.name).cloned().unwrap_or_default();
+                sandbox_tool(host.clone(), tool.clone(), sample, parent_id.clone(), log.clone())
+            })
+            .collect();
+        (tools, SampleCache::from_map(map))
+    } else {
+        let tools = callable
+            .iter()
+            .map(|tool| sandbox_tool(host.clone(), tool.clone(), String::new(), parent_id.clone(), log.clone()))
+            .collect();
+        (tools, SampleCache::empty())
+    };
+    let mut globals = discovery_globals(callable.clone(), samples);
     if options.models && host.models().is_some() {
         globals.extend(model_globals(host.clone(), tool_call_id, &options.docs_path, log.clone(), totals.clone()));
     }
@@ -397,7 +415,7 @@ pub async fn execute_codemode(
 
 #[cfg(test)]
 mod tests {
-    use super::parse_worker_limit;
+    use super::{mentions_all_tools, parse_worker_limit};
 
     #[test]
     fn worker_limit_comes_from_a_positive_integer() {
@@ -408,5 +426,14 @@ mod tests {
             assert_eq!(parse_worker_limit(Some(invalid)), None, "{invalid:?}");
         }
         assert_eq!(parse_worker_limit(None), None);
+    }
+
+    #[test]
+    fn detects_all_tools_identifier_on_word_boundaries() {
+        assert!(mentions_all_tools("return ALL_TOOLS.length;"));
+        assert!(mentions_all_tools("const x = ALL_TOOLS.map(t => t.name);"));
+        assert!(!mentions_all_tools("return await tools.mcp__obscura__browser_navigate({ url });"));
+        assert!(!mentions_all_tools("const MY_ALL_TOOLS = [];"));
+        assert!(!mentions_all_tools("const ALL_TOOLS_COUNT = 1;"));
     }
 }

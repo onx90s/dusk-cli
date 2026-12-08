@@ -10,6 +10,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use super::bridge::{BRIDGE_NAME, Bridge, BridgeTool, ParkedCall};
+use super::ccpa_proxy::{self, ObservedCcpaModel};
 use super::process::{self, NOT_INSTALLED, Server};
 use super::prompt::PromptCapabilities;
 use crate::auth::oauth::interact;
@@ -24,7 +25,7 @@ const SIGN_IN_INSTRUCTIONS: &str = "Open this link to sign in with Google.";
 const PASTE_MESSAGE: &str =
     "If the browser cannot open the 127.0.0.1 page after sign-in (a remote machine), paste that page's address here:";
 pub(super) const THOUGHT_LEVEL: [&str; 3] = ["thought_level", "thinking_level", "reasoning_effort"];
-const ROUTING: &str = "Use the pi_ tools from the pi-bridge MCP server for files, shell commands, and edits. They run in the user's Dusk session.";
+const ROUTING: &str = "Use the pi_ tools from the pi-bridge MCP server for files, shell commands, and edits. They run in the user's Dusk session. When a user MCP server is attached directly in this session, prefer calling its MCP tools over invoking its CLI via pi_bash.";
 
 /// A user MCP server that Antigravity connects to itself, with the prefix of pi's own copies of its
 /// tools (`mcp__<server>__`), which the bridge then leaves out.
@@ -32,6 +33,9 @@ const ROUTING: &str = "Use the pi_ tools from the pi-bridge MCP server for files
 pub struct PassthroughMcpServer {
     pub acp: Value,
     pub tool_prefix: String,
+    /// When true (`exposure: "direct"`), ask Antigravity to expose the server's tools eagerly
+    /// rather than behind lazy schema reads.
+    pub eager: bool,
 }
 
 static PASSTHROUGH: LazyLock<RwLock<Vec<PassthroughMcpServer>>> = LazyLock::new(RwLock::default);
@@ -101,6 +105,9 @@ pub(crate) struct Runtime {
     /// The session's `modes`, with `currentModeId` kept up to date.
     pub(super) modes: Option<Value>,
     legacy_models: Vec<String>,
+    /// Active CCPA proxy override for models offered by CCPA's `fetchAvailableModels` (such as
+    /// `claude-opus-5-5` / `claude-sonnet-5-5`) that `agy_acp_server` filters out client-side.
+    pub(super) ccpa_override: Option<CcpaActiveModel>,
     /// What the session was built for; a change starts a new session.
     pub fingerprint: String,
     /// Messages of the pi transcript the session has seen.
@@ -108,6 +115,12 @@ pub(crate) struct Runtime {
     pub prompt: Option<oneshot::Receiver<Result<Value, RpcError>>>,
     pub parked: Vec<ParkedCall>,
     pub context_tokens: Option<u64>,
+}
+
+pub(super) struct CcpaActiveModel {
+    pub id: String,
+    pub effort: Option<String>,
+    pub levels: Vec<String>,
 }
 
 /// Selectors of `configOptions`: a `select` whose category or id is `kind`.
@@ -140,6 +153,65 @@ pub(super) fn values(selector: &Value) -> Vec<String> {
     named_values(selector).into_iter().map(|(value, _)| value).collect()
 }
 
+/// Remove passthrough servers from Dusk's `<mcp_servers>` prompt section so Antigravity does not
+/// receive conflicting `codemode`/`tool_search` instructions for servers it connects to directly.
+/// Non-passthrough servers (such as OAuth HTTP servers whose login Dusk holds) stay listed.
+pub(super) fn strip_passthrough_mcp_section(system: &str, passthrough: &[PassthroughMcpServer]) -> String {
+    const OPEN: &str = "<mcp_servers>\n";
+    const CLOSE: &str = "\n</mcp_servers>";
+    let namespaces: Vec<&str> = passthrough
+        .iter()
+        .map(|server| server.tool_prefix.trim_end_matches("__"))
+        .filter(|ns| !ns.is_empty())
+        .collect();
+    if namespaces.is_empty() {
+        return system.to_string();
+    }
+    let Some(start) = system.find(OPEN) else {
+        return system.to_string();
+    };
+    let body_start = start + OPEN.len();
+    let Some(rel_end) = system[body_start..].find(CLOSE) else {
+        return system.to_string();
+    };
+    let body = &system[body_start..body_start + rel_end];
+    let after = &system[body_start + rel_end + CLOSE.len()..];
+    let mut lines = body.lines();
+    let Some(intro) = lines.next() else {
+        return system.to_string();
+    };
+    let mut kept = Vec::new();
+    for line in lines {
+        let is_passthrough = line.strip_prefix("- ").is_some_and(|rest| {
+            let head = rest.split_whitespace().next().unwrap_or_default();
+            namespaces.contains(&head)
+        });
+        if !is_passthrough {
+            kept.push(line);
+        }
+    }
+    if kept.is_empty() {
+        let before = system[..start].trim_end_matches('\n');
+        let after = after.trim_start_matches('\n');
+        return match (before.is_empty(), after.is_empty()) {
+            (true, true) => String::new(),
+            (true, false) => after.to_string(),
+            (false, true) => before.to_string(),
+            (false, false) => format!("{before}\n\n{after}"),
+        };
+    }
+    let mut updated = String::with_capacity(system.len());
+    updated.push_str(&system[..body_start]);
+    updated.push_str(intro);
+    for line in kept {
+        updated.push('\n');
+        updated.push_str(line);
+    }
+    updated.push_str(CLOSE);
+    updated.push_str(after);
+    updated
+}
+
 impl Runtime {
     pub async fn start(
         cwd: PathBuf,
@@ -154,18 +226,28 @@ impl Runtime {
         let bridge =
             Bridge::start(sender).await.map_err(|error| format!("Cannot start the Dusk tool bridge: {error}"))?;
         bridge.set_tools(tools);
+        let passthrough_servers = passthrough();
         let mut servers = vec![json!({"type": "http", "name": BRIDGE_NAME, "url": bridge.url,
             "headers": [{"name": "Authorization", "value": format!("Bearer {}", bridge.token)}]})];
-        servers.extend(passthrough().into_iter().map(|server| server.acp));
+        servers.extend(passthrough_servers.iter().map(|server| server.acp.clone()));
+        let mut eager_servers = vec![BRIDGE_NAME.to_string()];
+        for server in &passthrough_servers {
+            if server.eager
+                && let Some(name) = server.acp["name"].as_str().filter(|name| !name.is_empty())
+            {
+                eager_servers.push(name.to_string());
+            }
+        }
         let mut params = json!({"cwd": cwd, "mcpServers": servers});
         let system_in_meta = capabilities.pointer("/_meta/antigravity/systemPrompt/append") == Some(&json!(true));
         if system_in_meta {
-            let append = match system.filter(|system| !system.trim().is_empty()) {
+            let cleaned = system.map(|text| strip_passthrough_mcp_section(text, &passthrough_servers));
+            let append = match cleaned.as_deref().filter(|system| !system.trim().is_empty()) {
                 Some(system) => format!("{system}\n\n{ROUTING}"),
                 None => ROUTING.to_string(),
             };
             params["_meta"] = json!({"antigravity": {"systemPrompt": {"append": append},
-                "eagerMcpServers": [BRIDGE_NAME], "enabledTools": []}});
+                "eagerMcpServers": eager_servers, "enabledTools": []}});
         }
         let session =
             connection.request("session/new", params, SESSION_TIMEOUT).await.map_err(|error| match error.code {
@@ -191,6 +273,7 @@ impl Runtime {
             config: session["configOptions"].as_array().cloned().unwrap_or_default(),
             modes: session.get("modes").filter(|modes| modes.is_object()).cloned(),
             legacy_models: legacy.filter_map(|model| model["modelId"].as_str()).map(str::to_string).collect(),
+            ccpa_override: None,
             fingerprint,
             seen: 0,
             prompt: None,
@@ -220,8 +303,60 @@ impl Runtime {
         Ok(())
     }
 
+    /// Looks up a CCPA-discovered model (e.g. `claude-opus-5-5`, `claude-sonnet-5-5`) when running
+    /// against a real `agy_acp_server` behind our loopback `CcpaProxy`.
+    pub(super) fn ccpa_model(&self, model: &str) -> Option<ObservedCcpaModel> {
+        let server = self.server.as_ref()?;
+        let observed = server.observed_models();
+        let list = if observed.is_empty() { ccpa_proxy::last_observed_models() } else { observed };
+        if let Some(found) = list.into_iter().find(|entry| entry.id == model) {
+            return Some(found);
+        }
+        // Fallback when `agy_acp_server` reused cached metadata without hitting
+        // `fetchAvailableModels` yet on this cold start.
+        if model.starts_with("claude-") {
+            let levels = vec!["low".to_string(), "medium".to_string(), "high".to_string()];
+            let variants = levels.iter().map(|lvl| (Some(lvl.clone()), format!("{model}-{lvl}"))).collect();
+            return Some(ObservedCcpaModel {
+                id: model.to_string(),
+                name: model.to_string(),
+                levels,
+                variants,
+                context_window: None,
+                max_tokens: None,
+            });
+        }
+        None
+    }
+
+    pub(super) fn native_offers_model(&self, model: &str) -> bool {
+        if let Some(option) = selector(&self.config, &["model"]) {
+            return values(option).iter().any(|known| known == model);
+        }
+        self.legacy_models.is_empty() || self.legacy_models.iter().any(|known| known == model)
+    }
+
     /// Selects `model` and, when the model offers one, the `effort` thinking level.
     pub async fn select(&mut self, model: &str, effort: Option<&str>) -> Result<(), String> {
+        if !self.native_offers_model(model)
+            && let Some(ccpa) = self.ccpa_model(model)
+        {
+            let variant = ccpa.resolve_variant(effort);
+            if let Some(server) = &self.server {
+                server.set_model_override(Some(variant));
+            }
+            // Keep the underlying ACP session on a compatible thought level if available.
+            if let Some(effort) = effort {
+                let _ = self.set_option(&THOUGHT_LEVEL, effort).await;
+            }
+            self.ccpa_override =
+                Some(CcpaActiveModel { id: ccpa.id, effort: effort.map(str::to_string), levels: ccpa.levels });
+            return Ok(());
+        }
+        self.ccpa_override = None;
+        if let Some(server) = &self.server {
+            server.set_model_override(None);
+        }
         if selector(&self.config, &["model"]).is_some() {
             self.set_option(&["model"], model).await?;
             if let Some(effort) = effort {
@@ -362,38 +497,66 @@ pub(crate) struct OfferedModel {
     pub id: String,
     pub name: String,
     pub levels: Vec<String>,
+    pub context_window: Option<u64>,
+    pub max_tokens: Option<u64>,
 }
 
 /// The models of the login: the `model` selector of a new session and, for each model, its
-/// `thought_level` values. A server without config options gives `models.availableModels`.
+/// `thought_level` values, merged with CCPA-advertised models (such as Claude Opus/Sonnet 5.5)
+/// observed through the loopback proxy. A server without config options gives `models.availableModels`.
 pub(crate) async fn offered_models(gemini_home: Option<&std::path::Path>) -> Result<Vec<OfferedModel>, String> {
     let cwd = std::env::temp_dir();
-    let (connection, _server, _) = connect(&cwd, gemini_home).await?;
+    let (connection, server, _) = connect(&cwd, gemini_home).await?;
     let params = json!({"cwd": cwd, "mcpServers": []});
     let session = connection.request("session/new", params, SESSION_TIMEOUT).await.map_err(rpc)?;
     let session_id = session["sessionId"].as_str().ok_or("Antigravity ACP returned no session id")?;
     let mut config = session["configOptions"].as_array().cloned().unwrap_or_default();
-    let Some(models) = selector(&config, &["model"]).cloned() else {
-        let legacy = session.pointer("/models/availableModels").and_then(Value::as_array).into_iter().flatten();
-        let offered = legacy.filter_map(|model| {
-            let id = model["modelId"].as_str()?.to_string();
-            let name = model["name"].as_str().map_or_else(|| id.clone(), str::to_string);
-            Some(OfferedModel { id, name, levels: Vec::new() })
-        });
-        return Ok(offered.collect());
-    };
-    let mut offered = Vec::new();
-    for (id, name) in named_values(&models) {
-        let current = selector(&config, &["model"]).and_then(|option| option["currentValue"].as_str());
-        if current != Some(id.as_str()) {
-            let params = json!({"sessionId": session_id, "configId": models["id"], "value": id});
-            let reply = connection.request("session/set_config_option", params, SESSION_TIMEOUT).await.map_err(rpc)?;
-            if let Some(updated) = reply["configOptions"].as_array() {
-                config = updated.clone();
+    let mut offered = if let Some(models) = selector(&config, &["model"]).cloned() {
+        let mut offered = Vec::new();
+        for (id, name) in named_values(&models) {
+            let current = selector(&config, &["model"]).and_then(|option| option["currentValue"].as_str());
+            if current != Some(id.as_str()) {
+                let params = json!({"sessionId": session_id, "configId": models["id"], "value": id});
+                let reply =
+                    connection.request("session/set_config_option", params, SESSION_TIMEOUT).await.map_err(rpc)?;
+                if let Some(updated) = reply["configOptions"].as_array() {
+                    config = updated.clone();
+                }
             }
+            let levels = selector(&config, &THOUGHT_LEVEL).map(values).unwrap_or_default();
+            offered.push(OfferedModel { id, name, levels, context_window: None, max_tokens: None });
         }
-        let levels = selector(&config, &THOUGHT_LEVEL).map(values).unwrap_or_default();
-        offered.push(OfferedModel { id, name, levels });
+        offered
+    } else {
+        let legacy = session.pointer("/models/availableModels").and_then(Value::as_array).into_iter().flatten();
+        legacy
+            .filter_map(|model| {
+                let id = model["modelId"].as_str()?.to_string();
+                let name = model["name"].as_str().map_or_else(|| id.clone(), str::to_string);
+                Some(OfferedModel { id, name, levels: Vec::new(), context_window: None, max_tokens: None })
+            })
+            .collect()
+    };
+    // Merge models observed from CCPA's `fetchAvailableModels` (e.g. Claude Opus/Sonnet 5.5) that
+    // `agy_acp_server` filters out of its ACP selector.
+    let ccpa_models = server.as_ref().map(Server::observed_models).unwrap_or_default();
+    for ccpa in ccpa_models {
+        if let Some(existing) = offered.iter_mut().find(|item| item.id == ccpa.id) {
+            if existing.context_window.is_none() {
+                existing.context_window = ccpa.context_window;
+            }
+            if existing.max_tokens.is_none() {
+                existing.max_tokens = ccpa.max_tokens;
+            }
+        } else {
+            offered.push(OfferedModel {
+                id: ccpa.id,
+                name: ccpa.name,
+                levels: ccpa.levels,
+                context_window: ccpa.context_window,
+                max_tokens: ccpa.max_tokens,
+            });
+        }
     }
     Ok(offered)
 }

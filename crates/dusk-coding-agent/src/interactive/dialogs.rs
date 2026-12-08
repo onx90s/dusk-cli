@@ -10,12 +10,13 @@ use pi_tui::component;
 
 use super::mode::InteractiveMode;
 use super::selector::SelectorSpec;
+use crate::agent_session::orchestrator;
 use crate::agent_session::{ForkPosition, ModelRuntime};
 use crate::headless_commands::{fast_mode_status, requested_fast_mode};
 use crate::interactive_components::model_selector::DefaultModelReference;
 use crate::interactive_components::{
-    ModelSelector, ModelSelectorOptions, ModelSelectorSource, ThinkingSelector, TrustSelector, TrustSelectorOptions,
-    UserMessageItem, UserMessageSelector,
+    ModelSelector, ModelSelectorOptions, ModelSelectorSource, OrchestratorSelector, ThinkingSelector, TrustSelector,
+    TrustSelectorOptions, UserMessageItem, UserMessageSelector,
 };
 use crate::resources::brand::APP_NAME;
 use crate::resources::trust::ProjectTrustStore;
@@ -60,6 +61,11 @@ impl InteractiveMode {
     /// `/thinking [level]`: set it directly, or open the selector. For an ACP agent, its session opens
     /// first, so the levels are the ones it advertises for the current model.
     pub(super) fn handle_thinking_command(&self, search: Option<String>) {
+        if self.session().model().is_some_and(|model| orchestrator::is_orchestrator_model(&model)) {
+            return self.show_status(
+                "O Orquestrador não tem thinking próprio — configure o thinking de cada modelo em /model",
+            );
+        }
         if !self.current_model_is_acp() {
             return self.thinking_command(search);
         }
@@ -186,9 +192,43 @@ impl InteractiveMode {
         });
     }
 
+    pub(super) fn show_orchestrator_selector(&self, orchestrator_model: Model, persist_default: bool) {
+        let session = self.session();
+        let available = session.model_runtime().available_models();
+        let saved = session.settings().orchestrator_settings();
+        let fallback = session.model();
+        let weak = self.weak.clone();
+        self.selector.show(Box::new(move |done| {
+            let (confirm_mode, cancel_mode) = (weak.clone(), weak);
+            let (done_confirm, done_cancel) = (done.clone(), done);
+            let model_for_apply = orchestrator_model.clone();
+            let selector = OrchestratorSelector::new(
+                available,
+                &saved,
+                fallback.as_ref(),
+                persist_default,
+                move |chosen, persist| {
+                    done_confirm();
+                    if let Some(mode) = confirm_mode.upgrade() {
+                        mode.session().settings().set_orchestrator_settings(&chosen);
+                        mode.apply_model(model_for_apply.clone(), persist);
+                    }
+                },
+                move || {
+                    done_cancel();
+                    if let Some(mode) = cancel_mode.upgrade() {
+                        mode.request_render();
+                    }
+                },
+            );
+            SelectorSpec::new(component(selector))
+        }));
+    }
+
     pub(super) fn show_model_selector(&self, search: Option<String>, scoped: bool) {
         let session = self.session();
         let settings = session.settings().clone();
+        orchestrator::register_if_available(session.model_runtime(), settings.clone());
         let default_model = match (settings.default_provider(), settings.default_model()) {
             (Some(provider), Some(id)) => Some(DefaultModelReference { provider, id }),
             _ => None,
@@ -209,7 +249,12 @@ impl InteractiveMode {
                 move |model| {
                     done_select();
                     if let Some(mode) = select.upgrade() {
-                        mode.apply_model(model.clone(), mode.settings().remember_last_model());
+                        let persist = mode.settings().remember_last_model();
+                        if orchestrator::is_orchestrator_model(model) {
+                            mode.show_orchestrator_selector(model.clone(), persist);
+                        } else {
+                            mode.apply_model(model.clone(), persist);
+                        }
                     }
                 },
                 move || {
@@ -223,7 +268,11 @@ impl InteractiveMode {
                     on_select_as_default: Some(Box::new(move |model: &Model| {
                         done_persist();
                         if let Some(mode) = persist.upgrade() {
-                            mode.apply_model(model.clone(), true);
+                            if orchestrator::is_orchestrator_model(model) {
+                                mode.show_orchestrator_selector(model.clone(), true);
+                            } else {
+                                mode.apply_model(model.clone(), true);
+                            }
                         }
                     })),
                     default_model,

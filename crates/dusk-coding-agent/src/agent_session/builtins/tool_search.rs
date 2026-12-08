@@ -83,8 +83,10 @@ impl AgentTool for ToolSearchTool {
         };
         let mut found = search();
         let mut partial = false;
-        if (query.contains("mcp__") || (found.tools.is_empty() && found.context.is_empty()))
-            && let Some(manager) = session.mcp_manager()
+        if let Some(manager) = session.mcp_manager()
+            && (query.contains("mcp__")
+                || manager.mentions_uncached_server(query)
+                || (found.tools.is_empty() && found.context.is_empty()))
         {
             partial = !manager.wait_for_tool_search(query, &cancel).await;
             found = search();

@@ -106,11 +106,30 @@ impl McpManager {
         render_servers_section(&listings)
     }
 
-    /// Refresh uncached search results within a short window. An explicit namespace scopes the
-    /// lookup to matching servers and gives those connections more time.
+    /// Whether `query` explicitly mentions an enabled, uncached server by namespace (`mcp__<name>`)
+    /// or server name, so `tool_search` should wait for it even when other tools already matched.
+    pub fn mentions_uncached_server(&self, query: &str) -> bool {
+        let state = self.inner.lock();
+        state
+            .servers
+            .iter()
+            .any(|server| server.enabled() && !server.cached && mentions_server(query, &server.entry.name))
+    }
+
+    /// Refresh uncached search results within a short window. An explicit namespace or server name
+    /// scopes the lookup to matching servers and gives those connections more time.
     pub async fn wait_for_tool_search(&self, query: &str, cancel: &CancellationToken) -> bool {
-        let names: Vec<_> = namespace_words(query).collect();
-        let matches = |server: &Server| names.is_empty() || mentions_namespace(&names, &server.entry.name);
+        let matched_ids: Vec<u64> = {
+            let state = self.inner.lock();
+            state
+                .servers
+                .iter()
+                .filter(|server| server.enabled() && mentions_server(query, &server.entry.name))
+                .map(|server| server.id)
+                .collect()
+        };
+        let scoped = !matched_ids.is_empty();
+        let matches = |server: &Server| !scoped || matched_ids.contains(&server.id);
         for id in self.inner.idle_without_tools(matches) {
             self.inner.connect_idle(id);
         }
@@ -122,7 +141,10 @@ impl McpManager {
             .filter(|server| server.enabled() && !server.cached && server.ready.is_some() && matches(server))
             .map(|server| server.id)
             .collect();
-        let limit = if names.is_empty() { SEARCH_WAIT } else { NAMED_SERVER_WAIT };
+        if ids.is_empty() {
+            return true;
+        }
+        let limit = if scoped { NAMED_SERVER_WAIT } else { SEARCH_WAIT };
         tokio::time::timeout(self.inner.options.startup_wait.min(limit), self.inner.wait_for_servers(&ids, cancel))
             .await
             .is_ok()
@@ -171,6 +193,28 @@ fn mentions_namespace(names: &[&str], server: &str) -> bool {
         .any(|name| name.strip_prefix(&namespace).is_some_and(|suffix| suffix.is_empty() || suffix.starts_with("__")))
 }
 
+/// Whether `query` names `server` via `mcp__<sanitized>[__...]` or as a whole word matching its
+/// configured name / sanitized identifier (case-insensitive, at least 3 characters to avoid
+/// matching short common words).
+fn mentions_server(query: &str, server: &str) -> bool {
+    let namespace = mcp_namespace(server);
+    let sanitized = namespace.strip_prefix("mcp__").unwrap_or(server);
+    let raw_lower = server.to_ascii_lowercase();
+    let sanitized_lower = sanitized.to_ascii_lowercase();
+    let ns_lower = namespace.to_ascii_lowercase();
+    let match_bare = sanitized_lower.len() >= 3;
+    query.split(|ch: char| !ch.is_alphanumeric() && ch != '_' && ch != '-').any(|word| {
+        if word.is_empty() {
+            return false;
+        }
+        let lower = word.to_ascii_lowercase();
+        if lower.strip_prefix(&ns_lower).is_some_and(|suffix| suffix.is_empty() || suffix.starts_with("__")) {
+            return true;
+        }
+        match_bare && (lower == raw_lower || lower == sanitized_lower)
+    })
+}
+
 impl Inner {
     /// Wait for the latest connection tries of the servers, including ones queued while waiting.
     pub(super) async fn wait_for_servers(&self, ids: &[u64], cancel: &CancellationToken) {
@@ -203,7 +247,7 @@ impl Inner {
 mod tests {
     use pi_agent::ToolReach;
 
-    use super::reaches_server;
+    use super::{mentions_server, reaches_server};
 
     fn words(text: &[&str]) -> ToolReach {
         ToolReach::Words(text.iter().map(|word| word.to_string()).collect())
@@ -216,5 +260,17 @@ mod tests {
         assert!(!reaches_server(&words(&["mysearchTools"]), "docs"));
         assert!(!reaches_server(&words(&["mcp__other__x"]), "docs"));
         assert!(!reaches_server(&words(&[]), "docs"));
+    }
+
+    #[test]
+    fn mentions_server_matches_namespace_and_server_name_words() {
+        assert!(mentions_server("use mcp__my_docs__search", "my-docs"));
+        assert!(mentions_server("obscura screenshot", "obscura"));
+        assert!(mentions_server("Obscura navigation", "obscura"));
+        assert!(mentions_server("my-docs query", "my-docs"));
+        assert!(mentions_server("my_docs query", "my-docs"));
+        assert!(!mentions_server("myobscura screenshot", "obscura"));
+        assert!(!mentions_server("go build", "go"));
+        assert!(mentions_server("mcp__go", "go"));
     }
 }

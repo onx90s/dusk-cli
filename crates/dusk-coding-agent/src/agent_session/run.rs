@@ -80,11 +80,21 @@ impl AgentSession {
     }
 
     async fn drive_run(&self, messages: Vec<Message>) -> anyhow::Result<()> {
+        if self.model().is_some_and(|model| super::orchestrator::is_orchestrator_model(&model)) {
+            return super::orchestrator::runner::run_orchestrated_turn(self, messages).await;
+        }
         self.agent.prompt_messages(messages).await?;
         self.drive_continuations().await
     }
 
     async fn drive_queued(&self) -> anyhow::Result<()> {
+        if self.model().is_some_and(|model| super::orchestrator::is_orchestrator_model(&model)) {
+            let queued = self.agent.take_queued();
+            if queued.is_empty() {
+                return Ok(());
+            }
+            return super::orchestrator::runner::run_orchestrated_turn(self, queued).await;
+        }
         self.agent.continue_run().await?;
         self.drive_continuations().await
     }

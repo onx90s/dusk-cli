@@ -81,6 +81,7 @@ pub struct ShellTool {
     pub(super) spawn_hook: Option<ShellSpawnHook>,
     pub(super) session_environment: Option<SessionEnvironmentFn>,
     pub(crate) background_launcher: Option<BackgroundLauncher>,
+    pub(crate) default_timeout: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -108,6 +109,7 @@ impl ShellTool {
             spawn_hook: None,
             session_environment: None,
             background_launcher: None,
+            default_timeout: None,
         }
     }
 
@@ -374,7 +376,8 @@ impl ShellTool {
             })
         };
         let started = Instant::now();
-        let options = ShellExecOptions { on_data, cancel, timeout: args.timeout, env: Some(spawn.env) };
+        let timeout = args.timeout.or(self.default_timeout);
+        let options = ShellExecOptions { on_data, cancel, timeout, env: Some(spawn.env) };
         let exec = self.operations.exec(&spawn.command, &spawn.cwd, options);
         tokio::pin!(exec);
         let result = if let Some(on_update) = &on_update {

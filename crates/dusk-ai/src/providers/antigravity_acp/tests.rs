@@ -7,6 +7,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use super::runtime::{
     OfferedModel, PassthroughMcpServer, offered_models, redirect_target, set_passthrough_mcp_servers, set_test_agent,
+    strip_passthrough_mcp_section,
 };
 use super::{API, AntigravityAcp};
 use crate::providers::acp::connection::Connection;
@@ -191,6 +192,7 @@ async fn pi_runs_bridged_tool_calls_and_the_turn_continues() {
     let passthrough = PassthroughMcpServer {
         acp: json!({"name": "docs", "command": "docs-mcp", "args": [], "env": []}),
         tool_prefix: "mcp__docs__".into(),
+        eager: true,
     };
     set_passthrough_mcp_servers(vec![passthrough]);
     let docs_tool = Tool::new("mcp__docs__search", "Search docs", json!({"type": "object"}));
@@ -219,7 +221,25 @@ async fn pi_runs_bridged_tool_calls_and_the_turn_continues() {
     let seen = SEEN.lock().unwrap().clone();
     let new = &seen.iter().rev().find(|(method, _)| method == "session/new").unwrap().1;
     assert_eq!(new["mcpServers"][1]["name"], "docs");
+    assert_eq!(new["_meta"]["antigravity"]["eagerMcpServers"], json!(["pi-bridge", "docs"]));
     assert_eq!(seen.iter().filter(|(method, _)| method == "session/prompt").count(), 1);
+}
+
+#[test]
+fn strips_passthrough_servers_from_dusk_mcp_servers_prompt_section() {
+    let passthrough = vec![PassthroughMcpServer {
+        acp: json!({"name": "obscura", "command": "obscura", "args": ["mcp"], "env": []}),
+        tool_prefix: "mcp__obscura__".into(),
+        eager: false,
+    }];
+    let all_passed = "Intro\n\n<mcp_servers>\nHeader.\n- mcp__obscura (codemode): Browser\n</mcp_servers>";
+    assert_eq!(strip_passthrough_mcp_section(all_passed, &passthrough), "Intro");
+
+    let mixed = "Intro\n\n<mcp_servers>\nHeader.\n- mcp__obscura (codemode): Browser\n- mcp__oauth (codemode): Remote\n</mcp_servers>\n\nTail";
+    assert_eq!(
+        strip_passthrough_mcp_section(mixed, &passthrough),
+        "Intro\n\n<mcp_servers>\nHeader.\n- mcp__oauth (codemode): Remote\n</mcp_servers>\n\nTail"
+    );
 }
 
 #[tokio::test]
@@ -324,9 +344,17 @@ async fn lists_each_offered_model_with_its_thinking_levels() {
             OfferedModel {
                 id: "gemini-3.8-flash".into(),
                 name: "Flash".into(),
-                levels: levels(&["low", "medium", "high"])
+                levels: levels(&["low", "medium", "high"]),
+                context_window: None,
+                max_tokens: None,
             },
-            OfferedModel { id: "gemini-3.1-pro".into(), name: "Pro".into(), levels: levels(&["low", "high"]) },
+            OfferedModel {
+                id: "gemini-3.1-pro".into(),
+                name: "Pro".into(),
+                levels: levels(&["low", "high"]),
+                context_window: None,
+                max_tokens: None,
+            },
         ]
     );
 }

@@ -87,12 +87,16 @@ pub fn render_servers_section(servers: &[McpServerListing]) -> Option<String> {
             }
         })
         .collect();
-    let mut intro = "MCP servers whose tools are not declared to you.".to_string();
+    let mut intro =
+        "MCP servers whose tools are not declared directly. Prefer these MCP tools over running their CLIs via bash when a server matches the task."
+            .to_string();
     if reaches.contains(&"codemode") {
-        intro.push_str(" Call the tools of `codemode` servers from codemode scripts.");
+        intro.push_str(
+            " Call `codemode` server tools from `codemode` scripts (discover with `describeNamespace(\"<server>\")` or `searchTools(...)`, then `await tools.mcp__<server>__<tool>(args)`).",
+        );
     }
     if reaches.contains(&"tool_search") {
-        intro.push_str(" Load the tools of `tool_search` servers with `tool_search`.");
+        intro.push_str(" Load `tool_search` server tools with `tool_search` and then call them directly.");
     }
     let heads: Vec<String> = listed
         .iter()
@@ -160,6 +164,9 @@ mod tests {
                 "- mcp__plain (codemode): From instructions."
             ]
         );
+        assert!(section.contains("Prefer these MCP tools over running their CLIs via bash"));
+        assert!(section.contains("describeNamespace"));
+        assert!(section.contains("Load `tool_search` server tools with `tool_search`"));
         assert_eq!(render_servers_section(&[server("direct", Some("Declared."), Some(McpExposure::Direct))]), None);
     }
 

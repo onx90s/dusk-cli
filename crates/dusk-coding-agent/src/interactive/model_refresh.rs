@@ -211,6 +211,10 @@ impl InteractiveMode {
     /// `/model [reference]`: switch to an exact match, else open the selector with the search. The
     /// registered ACP agent opens first to advertise its models. Antigravity uses its cached catalog.
     pub(super) fn handle_model_command(&self, search: Option<String>) {
+        crate::agent_session::orchestrator::register_if_available(
+            self.session().model_runtime(),
+            self.session().settings().clone(),
+        );
         let acp = self.session().model().is_some_and(|model| super::acp_session::is_registered_acp(&model));
         if search.is_none() && !acp {
             return self.show_model_selector(None, true);
@@ -221,6 +225,9 @@ impl InteractiveMode {
             }
             let Some(search) = search else { return mode.show_model_selector(None, true) };
             match mode.find_exact_model_match(&search).await {
+                Some(model) if crate::agent_session::orchestrator::is_orchestrator_model(&model) => {
+                    mode.show_orchestrator_selector(model, mode.settings().remember_last_model());
+                }
                 Some(model) => mode.apply_model(model, mode.settings().remember_last_model()),
                 None => mode.show_model_selector(Some(search), true),
             }
