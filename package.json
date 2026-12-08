@@ -14,14 +14,14 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/onx90s/dusk-cli.git"
+    "url": "git+https://github.com/onx90s/dusk-cli.git"
   },
   "homepage": "https://github.com/onx90s/dusk-cli",
   "bugs": {
     "url": "https://github.com/onx90s/dusk-cli/issues"
   },
   "bin": {
-    "dusk": "./npm/bin/dusk.js"
+    "dusk": "npm/bin/dusk.js"
   },
   "files": [
     "npm/bin/dusk.js",
