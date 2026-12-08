@@ -1,7 +1,16 @@
 {
-  "name": "@onx90s/dusk-cli",
+  "name": "duskcli",
   "version": "0.12.27",
   "description": "Dusk CLI — interactive multi-model Rust coding agent",
+  "keywords": [
+    "dusk",
+    "cli",
+    "ai",
+    "coding-agent",
+    "rust",
+    "mcp",
+    "orchestrator"
+  ],
   "license": "MIT",
   "repository": {
     "type": "git",

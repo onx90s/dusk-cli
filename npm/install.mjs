@@ -51,7 +51,7 @@ function parseSha256Sums(text) {
 async function fetchBuffer(url) {
   const res = await fetch(url, {
     redirect: "follow",
-    headers: { "user-agent": "@onx90s/dusk-cli-installer" },
+    headers: { "user-agent": "duskcli-installer" },
   });
   if (!res.ok) {
     throw new Error(`HTTP ${res.status} for ${url}`);

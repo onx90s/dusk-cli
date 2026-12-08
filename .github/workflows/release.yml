@@ -331,8 +331,16 @@ jobs:
           tar -C daemons -czf "dist/pi-env-daemons-$TAG.tar.gz" pi-env-daemons
           tar -tzf "dist/pi-env-daemons-$TAG.tar.gz"
       - name: Package npm tarball
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
         run: |
           if [ -f package.json ]; then
+            node -e '
+              const fs = require("node:fs");
+              const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+              pkg.version = process.env.VERSION;
+              fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n");
+            '
             tgz="$(npm pack --silent | tail -n 1)"
             mv "$tgz" dist/dusk-cli.tgz
           fi
@@ -362,6 +370,18 @@ jobs:
         uses: actions/attest-build-provenance@v4
         with:
           subject-checksums: dist/SHA256SUMS
+      - name: Publish npm package (duskcli)
+        if: needs.plan.outputs.prerelease != 'true'
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -z "$NODE_AUTH_TOKEN" ]; then
+            echo "::notice::NPM_TOKEN is not set; skipping npm publish for duskcli."
+            exit 0
+          fi
+          printf '//registry.npmjs.org/:_authToken=%s\n' "$NODE_AUTH_TOKEN" > .npmrc
+          npm publish --access public
+          rm -f .npmrc
 
   # Points the Homebrew tap (brew install yannelli/tap/dusk) at the new release. Skipped until the
   # HOMEBREW_TAP_TOKEN secret exists: a fine-grained token with contents write on yannelli/homebrew-tap.
