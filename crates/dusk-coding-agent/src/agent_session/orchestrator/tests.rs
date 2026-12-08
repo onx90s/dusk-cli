@@ -156,10 +156,12 @@ fn parses_frontdoor_decision_and_project_folder_names() {
     assert_eq!(short_run_code("01a25432-7567-7fbb-8e37-235a1eb6a987"), "b6a987");
 }
 
+type RecordedCalls = Arc<Mutex<Vec<(String, String, Option<ThinkingLevel>, usize)>>>;
+
 async fn make_test_env(
     dir: &tempfile::TempDir,
     faux: Arc<FauxProvider>,
-    calls: Arc<Mutex<Vec<(String, String, Option<ThinkingLevel>, usize)>>>,
+    calls: RecordedCalls,
 ) -> Arc<crate::agent_session::AgentSession> {
     let models_path = dir.path().join("models.json");
     std::fs::write(
@@ -296,7 +298,7 @@ async fn make_test_env(
 async fn conversational_greeting_is_answered_directly_by_cheapest_model() {
     let dir = tempfile::tempdir().unwrap();
     let faux = FauxProvider::new([FauxResponse::text("Oi! Tudo bem? Como posso te ajudar hoje?")]);
-    let calls: Arc<Mutex<Vec<(String, String, Option<ThinkingLevel>, usize)>>> = Arc::default();
+    let calls: RecordedCalls = Arc::default();
     let session = make_test_env(&dir, faux, calls.clone()).await;
 
     assert!(!session.supports_thinking(), "orchestrator itself has no thinking selector");
@@ -359,7 +361,7 @@ async fn orchestrated_turn_executes_frontdoor_plan_waves_warm_reuse_review_and_o
         ),
     ]);
 
-    let calls: Arc<Mutex<Vec<(String, String, Option<ThinkingLevel>, usize)>>> = Arc::default();
+    let calls: RecordedCalls = Arc::default();
     let session = make_test_env(&dir, faux, calls.clone()).await;
 
     session.prompt("Implemente o módulo core e documente no README", Vec::new()).await.unwrap();
@@ -537,7 +539,7 @@ async fn orchestrated_turn_recovers_tasks_with_low_thinking_when_plan_is_truncat
         ),
     ]);
 
-    let calls: Arc<Mutex<Vec<(String, String, Option<ThinkingLevel>, usize)>>> = Arc::default();
+    let calls: RecordedCalls = Arc::default();
     let session = make_test_env(&dir, faux, calls.clone()).await;
 
     session.prompt("Crie uma cena 3D simples em app.js", Vec::new()).await.unwrap();
@@ -598,7 +600,7 @@ async fn orchestrated_turn_retries_transient_stream_ended_without_finish_reason(
         ),
     ]);
 
-    let calls: Arc<Mutex<Vec<(String, String, Option<ThinkingLevel>, usize)>>> = Arc::default();
+    let calls: RecordedCalls = Arc::default();
     let session = make_test_env(&dir, faux, calls.clone()).await;
 
     session.prompt("Crie demo.txt", Vec::new()).await.unwrap();
@@ -639,7 +641,7 @@ async fn simple_command_runs_directly_on_fast_worker_with_real_tools_and_no_orch
         // 1. FastWorker answers naturally like a normal Dusk agent
         FauxResponse::text("Pronto! Já iniciei e registrei o status em status.txt."),
     ]);
-    let calls: Arc<Mutex<Vec<(String, String, Option<ThinkingLevel>, usize)>>> = Arc::default();
+    let calls: RecordedCalls = Arc::default();
     let session = make_test_env(&dir, faux, calls.clone()).await;
 
     // Front-door uses the parent session's real bash tool (keeping `background: true` for servers).
@@ -707,7 +709,7 @@ async fn delegate_to_orchestrator_tool_escalates_large_project_to_full_pipeline(
              ```",
         ),
     ]);
-    let calls: Arc<Mutex<Vec<(String, String, Option<ThinkingLevel>, usize)>>> = Arc::default();
+    let calls: RecordedCalls = Arc::default();
     let session = make_test_env(&dir, faux, calls.clone()).await;
 
     session.prompt("Crie um aplicativo completo de lista de tarefas", Vec::new()).await.unwrap();
@@ -780,7 +782,7 @@ fn parallel_fix_waves_group_distinct_roles_together_and_git_exclude_is_idempoten
 async fn frontdoor_streams_direct_reply_tokens_live_without_duplicates() {
     let dir = tempfile::tempdir().unwrap();
     let faux = FauxProvider::new([FauxResponse::text("Olá! Tudo funcionando perfeitamente por aqui.")]);
-    let calls: Arc<Mutex<Vec<(String, String, Option<ThinkingLevel>, usize)>>> = Arc::default();
+    let calls: RecordedCalls = Arc::default();
     let session = make_test_env(&dir, faux, calls.clone()).await;
 
     let deltas: Arc<Mutex<Vec<String>>> = Arc::default();
@@ -844,7 +846,7 @@ async fn checkpoint_resumes_incomplete_run_skipping_plan_and_completed_tasks() {
              ```",
         ),
     ]);
-    let calls: Arc<Mutex<Vec<(String, String, Option<ThinkingLevel>, usize)>>> = Arc::default();
+    let calls: RecordedCalls = Arc::default();
     let session = make_test_env(&dir, faux, calls.clone()).await;
 
     // First run fails on T2
@@ -903,7 +905,7 @@ async fn worker_exhausting_retries_falls_back_to_another_roster_model() {
              ```",
         ),
     ]);
-    let calls: Arc<Mutex<Vec<(String, String, Option<ThinkingLevel>, usize)>>> = Arc::default();
+    let calls: RecordedCalls = Arc::default();
     let session = make_test_env(&dir, faux, calls.clone()).await;
 
     session.prompt("Implemente o fallback-demo", Vec::new()).await.unwrap();

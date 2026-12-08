@@ -60,11 +60,7 @@ fn option_field<'a>(options: Option<&'a Value>, key: &str) -> Option<&'a Value> 
     options.and_then(|options| options.get(key)).filter(|value| !value.is_null())
 }
 
-fn search(
-    tools: &[CodemodeToolInfo],
-    samples: &SampleCache,
-    args: Vec<Value>,
-) -> Result<Option<Value>, String> {
+fn search(tools: &[CodemodeToolInfo], samples: &SampleCache, args: Vec<Value>) -> Result<Option<Value>, String> {
     let Some(Value::String(query)) = args.first() else {
         return Err("searchTools() expects a query string".into());
     };
@@ -93,19 +89,18 @@ fn search(
     let matches: Vec<Value> = search_tools(query, &documents, limit)
         .into_iter()
         .map(|found| {
-            let description =
-                tools.iter().find(|tool| tool.name == found.name).map(|tool| samples.get_or_render(tool)).unwrap_or_default();
+            let description = tools
+                .iter()
+                .find(|tool| tool.name == found.name)
+                .map(|tool| samples.get_or_render(tool))
+                .unwrap_or_default();
             json!({ "name": to_codemode_identifier(&found.name), "description": description })
         })
         .collect();
     Ok(Some(Value::Array(matches)))
 }
 
-fn describe_tool(
-    tools: &[CodemodeToolInfo],
-    samples: &SampleCache,
-    args: Vec<Value>,
-) -> Result<Option<Value>, String> {
+fn describe_tool(tools: &[CodemodeToolInfo], samples: &SampleCache, args: Vec<Value>) -> Result<Option<Value>, String> {
     let Some(Value::String(name)) = args.first() else {
         return Err("describeTool() expects a tool name".into());
     };
