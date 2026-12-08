@@ -31,9 +31,22 @@ fn executable(path: &Path) -> bool {
     }
 }
 
-fn expand_home(path: &str) -> PathBuf {
-    match (path.strip_prefix("~/"), std::env::var_os("HOME")) {
-        (Some(rest), Some(home)) => PathBuf::from(home).join(rest),
+fn home_dirs(env: &dyn Fn(&str) -> Option<String>) -> Vec<PathBuf> {
+    let mut homes = Vec::new();
+    for name in ["HOME", "USERPROFILE"] {
+        if let Some(value) = env(name).filter(|value| !value.trim().is_empty()) {
+            let path = PathBuf::from(value);
+            if !homes.contains(&path) {
+                homes.push(path);
+            }
+        }
+    }
+    homes
+}
+
+fn expand_home(path: &str, env: &dyn Fn(&str) -> Option<String>) -> PathBuf {
+    match (path.strip_prefix("~/").or_else(|| path.strip_prefix("~\\")), home_dirs(env).into_iter().next()) {
+        (Some(rest), Some(home)) => home.join(rest),
         _ => PathBuf::from(path),
     }
 }
@@ -43,12 +56,11 @@ pub(crate) fn locate(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = ["PI_ANTIGRAVITY_ACP_SERVER", "AGY_ACP_BIN"]
         .iter()
         .filter_map(|name| env(name).filter(|value| !value.trim().is_empty()))
-        .map(|value| expand_home(value.trim()))
+        .map(|value| expand_home(value.trim(), env))
         .collect();
-    if let Some(home) = env("HOME") {
-        let home = PathBuf::from(home);
+    for home in home_dirs(env) {
         candidates.extend(BINARY_NAMES.iter().map(|name| home.join(".local/opt/agy-acp/current").join(name)));
-        candidates.push(home.join(".local/bin").join(BINARY_NAMES[0]));
+        candidates.extend(BINARY_NAMES.iter().map(|name| home.join(".local/bin").join(name)));
     }
     for directory in env("PATH").iter().flat_map(|path| std::env::split_paths(path).collect::<Vec<_>>()) {
         candidates.extend(BINARY_NAMES.iter().map(|name| directory.join(name)));
@@ -191,6 +203,37 @@ mod tests {
         assert_eq!(locate(&override_missing), Some(binary.clone()));
         assert!(arguments(&binary).is_empty());
         assert_eq!(locate(&|_: &str| None), None);
+    }
+
+    #[test]
+    fn locates_server_under_userprofile_when_home_is_missing_or_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let current = dir.path().join(".local/opt/agy-acp/current");
+        std::fs::create_dir_all(&current).unwrap();
+        let binary = current.join("agy_acp_server.exe");
+        std::fs::write(&binary, "MZ").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let home = dir.path().to_string_lossy().to_string();
+        let userprofile_only = |name: &str| (name == "USERPROFILE").then(|| home.clone());
+        assert_eq!(locate(&userprofile_only), Some(binary.clone()));
+
+        let empty_home = |name: &str| match name {
+            "HOME" => Some(String::new()),
+            "USERPROFILE" => Some(home.clone()),
+            _ => None,
+        };
+        assert_eq!(locate(&empty_home), Some(binary.clone()));
+
+        let tilde_override = |name: &str| match name {
+            "PI_ANTIGRAVITY_ACP_SERVER" => Some("~\\.local/opt/agy-acp/current/agy_acp_server.exe".into()),
+            "USERPROFILE" => Some(home.clone()),
+            _ => None,
+        };
+        assert_eq!(locate(&tilde_override), Some(binary));
     }
 
     #[test]
