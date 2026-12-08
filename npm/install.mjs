@@ -262,12 +262,14 @@ async function main() {
   if (await tryDownloadPrebuilt()) {
     return;
   }
-  if (tryCargoFallback()) {
+  if (process.env.DUSK_BUILD_FROM_SOURCE === "1" && tryCargoFallback()) {
     return;
   }
   console.error(
-    `[dusk] Could not download a prebuilt binary from ${RELEASES_BASE} and 'cargo' is not available for source fallback.\n` +
-      `Install Rust (https://rustup.rs) or download a release directly from ${REPO_URL}/releases.`
+    `[dusk] Could not download a prebuilt binary for ${process.platform}/${process.arch} from ${RELEASES_BASE}.\n` +
+      `Supported prebuilt targets: Linux (x64, arm64, armv7), macOS (arm64, x64), Windows (x64, arm64).\n` +
+      `Check available releases at: ${REPO_URL}/releases\n` +
+      `(To opt into compiling from source locally with Rust, rerun with DUSK_BUILD_FROM_SOURCE=1.)`
   );
   process.exit(1);
 }

@@ -1,54 +1,78 @@
 # Dusk CLI
 
-An interactive coding agent for the terminal. Dusk CLI builds on the [pi](https://github.com/earendil-works/pi) ecosystem; “upstream pi” refers to the original project.
+Agente de código interativo em Rust para o terminal — com **Orquestrador Multi-Modelo**, **memória nativa híbrida**, **MCP**, **subagentes** e suporte a múltiplos provedores de LLM em um único binário nativo.
 
-- Familiar setup: run `dusk`. It reads your `~/.pi/agent` setup by default and keeps the upstream session, settings, RPC, and extension formats.
-- Extensions: your TypeScript extensions, skills, prompt templates, themes, and pi packages work as they are. Extensions run on an embedded QuickJS engine with the Node built-in modules, so Dusk CLI does not need Node.js or another JavaScript runtime. To run them on Node 22 or later, set `extensionRuntime` to `"node"`.
-- 1:1 parity: the [Parity workflow](docs/parity/README.md) compares Dusk CLI with upstream pi every day and updates the [parity report](https://github.com/yannelli/dusk-cli/issues?q=label%3Aparity-report). [Differences from upstream pi](#differences-from-upstream-pi) lists each intended difference.
+## Instalação (sem compilar, sem precisar de Rust)
 
-One binary has these parts:
+### Via `npm` (Linux, macOS e Windows)
 
-- A streaming API for large language models (LLMs) from many providers.
-- An agent loop that calls tools.
-- The `dusk` command-line interface.
+```bash
+npm install -g github:onx90s/dusk-cli
+```
 
-## Install
+O instalador baixa automaticamente o binário pré-compilado correspondente ao seu sistema direto das [GitHub Releases](https://github.com/onx90s/dusk-cli/releases), valida o checksum `SHA-256` e disponibiliza o comando `dusk` globalmente — **sem baixar código-fonte para compilar**.
 
-Dusk CLI installs only the `dusk` command. It is also the default binary built and run by Cargo from the workspace root.
+### Sem Node.js (script nativo)
+
+- **Linux / macOS:**
+  ```sh
+  curl -fsSL https://raw.githubusercontent.com/onx90s/dusk-cli/main/install.sh | sh
+  ```
+- **Windows (PowerShell):**
+  ```powershell
+  irm https://raw.githubusercontent.com/onx90s/dusk-cli/main/install.ps1 | iex
+  ```
+
+### Plataformas pré-compiladas
+
+| Sistema | Arquiteturas |
+| --- | --- |
+| **Linux** (binário estático `musl`) | `x86_64`, `aarch64` (ARM64), `armv7` |
+| **macOS** | `aarch64` (Apple Silicon), `x86_64` (Intel) |
+| **Windows** | `x86_64`, `aarch64` |
+
+## Uso rápido
 
 ```sh
-cargo build --locked --release
+# 1. Autenticar (API key ou login por assinatura)
+dusk
+# dentro do Dusk, rode: /login
+
+# 2. Ou definir chave por variável de ambiente
+export ANTHROPIC_API_KEY=...
+export OPENAI_API_KEY=...
+export GEMINI_API_KEY=...
+
+# 3. Comandos principais
+dusk                                  # sessão interativa no diretório atual
+dusk -p "Explique src/main.rs"        # modo print (executa uma vez e imprime)
+dusk -c                               # continuar a última sessão nesta pasta
+dusk -r                               # escolher uma sessão anterior para retomar
+dusk --model openai/gpt-5.5 --thinking high
+dusk --mode json -p "Liste os TODOs"  # eventos JSON por linha
+dusk --mode rpc                       # JSON-RPC via stdio
+```
+
+No modo interativo, digite `/` para ver os comandos disponíveis (como `/login`, `/orchestrator`, `/model`, `/usage`, `/diff`, `/context`, `/review`).
+
+## Principais recursos
+
+- **Orquestrador Multi-Modelo (`/orchestrator`):** combina *Planejador / Revisor*, *Executor Principal* e *Executor Rápido* com streaming ao vivo no front-door, reuso de sessões quentes, execução paralela por ondas, checkpoint/retomada (`state.json`) e fallback automático de modelo em falhas transitórias.
+- **Memória nativa híbrida:** busca híbrida local (workspace + global) com registro automático de contexto entre sessões.
+- **MCP e ferramentas nativas:** integração completa com servidores MCP, ferramentas de arquivo/shell/web e subagentes isolados.
+- **Compatibilidade com o ecossistema [pi](https://github.com/earendil-works/pi):** lê configurações de `~/.dusk/agent` (perfil `onx-native`) e suporta skills, prompt templates, temas e extensões.
+
+<details>
+<summary>Compilar a partir do código-fonte (opcional, para desenvolvimento)</summary>
+
+```sh
+cargo build --locked --release -p pi-coding-agent --bin dusk --features onx-native
 ./target/release/dusk --help
 ```
 
-Add `--features onx-native` for the native profile, which prefers `~/.dusk/agent` and still reads an existing `~/.pi-onx/agent` if the new path is absent. Use `/login` to choose an API key or subscription sign-in. OpenCode Go accepts an API key, and ChatGPT Codex, Claude, and Google Antigravity offer account sign-in. `/usage` shows quota and reset times for supported providers. [Subscription usage limits](docs/providers/usage.md)
+Mais detalhes em [Install](crates/dusk-coding-agent/docs/install.md).
 
-For packaged releases, installer options, and Homebrew, see [Install](crates/dusk-coding-agent/docs/install.md).
-
-## Quick start
-
-```sh
-# set an API key (ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY, ...)
-# or run /login
-export ANTHROPIC_API_KEY=...
-
-# interactive session in the current directory
-dusk
-
-dusk -p "Summarize src/main.rs"       # print mode: run once, print the answer
-dusk --mode json -p "List the TODOs"  # one JSON event per line
-dusk --mode rpc                       # JSON-RPC over stdio for other programs
-dusk -c                               # continue the latest session here
-dusk -r                               # pick a session to resume
-dusk --model openai/gpt-5.5 --thinking high
-dusk @notes.md @screenshot.png "What changed?"
-cat error.log | dusk -p "Explain this error"
-
-# install a pi package (extensions, skills, themes)
-dusk install npm:<package>
-```
-
-Run `dusk --help` to see all options. In interactive mode, type `/` to see the commands.
+</details>
 
 ## Documentation
 
