@@ -1,5 +1,5 @@
 # Install Dusk CLI on Windows: irm https://raw.githubusercontent.com/onx90s/dusk-cli/main/install.ps1 | iex
-# Settings: PI_VERSION (default: latest), PI_INSTALL_DIR (default: %LOCALAPPDATA%\Programs\dusk), PI_RELEASES_URL.
+# Settings: PI_VERSION (default: latest), PI_INSTALL_DIR (default: %LOCALAPPDATA%\Programs\dusk), PI_RELEASES_URL, DUSK_SKIP_ANTIGRAVITY=1.
 # Runs in a script block so `irm | iex` leaves no variables or preferences behind in the session.
 
 & {
@@ -122,6 +122,78 @@
     $first = Get-Command dusk -CommandType Application, ExternalScript -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($first -and $first.Source -ne $dest) {
         Write-Warning "Another dusk comes first on Path: $($first.Source). Remove it, or move $dir before it in your Path."
+    }
+
+    $userHome = if ($env:USERPROFILE) { $env:USERPROFILE } else { [Environment]::GetFolderPath('UserProfile') }
+    if ($userHome) {
+        try {
+            New-Item -ItemType Directory -Force -Path (Join-Path $userHome '.dusk\agent') | Out-Null
+        } catch { }
+    }
+
+    if (-not $env:PI_RELEASES_URL -and $env:DUSK_SKIP_ANTIGRAVITY -ne '1' -and $userHome) {
+        $agySpec = switch ($arch) {
+            'AMD64' {
+                @{
+                    Url = 'https://dl.google.com/agy-extensions/releases/windows/agy-acp-server-1.4.3-windows-x86_64.zip'
+                    Sha256 = '54c2e16378d9a4952e1da70e355f3c33c4f284308d6de48ab3e6e34a127bd325'
+                    BinaryBytes = 87022872
+                    HarnessBytes = 147843736
+                }
+            }
+            'ARM64' {
+                @{
+                    Url = 'https://dl.google.com/agy-extensions/releases/windows/agy-acp-server-1.4.3-windows-arm64.zip'
+                    Sha256 = 'fcd46431ad33d3b510ce0b98fe7b43d095bd8b3f1c363ee2d57faa7ee981c7bb'
+                    BinaryBytes = 94238816
+                    HarnessBytes = 139322008
+                }
+            }
+        }
+        $agyRoot = Join-Path $userHome '.local\opt\agy-acp'
+        $agyCurrent = Join-Path $agyRoot 'current'
+        $agyBin = Join-Path $agyCurrent 'agy_acp_server.exe'
+        $agyHarness = Join-Path $agyCurrent 'localharness_external.exe'
+        $agyReady = (Test-Path -LiteralPath $agyBin -PathType Leaf) -and
+            (Test-Path -LiteralPath $agyHarness -PathType Leaf) -and
+            ((Get-Item -LiteralPath $agyBin).Length -eq $agySpec.BinaryBytes) -and
+            ((Get-Item -LiteralPath $agyHarness).Length -eq $agySpec.HarnessBytes)
+
+        if (-not $agyReady) {
+            Write-Host "Downloading Antigravity ACP server 1.4.3 into $agyCurrent"
+            $agyVersions = Join-Path $agyRoot 'versions'
+            $agyStaging = Join-Path $agyVersions ("staging-$PID-" + [Guid]::NewGuid().ToString('N'))
+            $agyZip = Join-Path $agyVersions "agy-acp-1.4.3-$PID.zip"
+            try {
+                New-Item -ItemType Directory -Force -Path $agyVersions | Out-Null
+                Get-DuskFile $agySpec.Url $agyZip ' You can retry later with /login google-antigravity.'
+                $agyActual = (Get-FileHash -LiteralPath $agyZip -Algorithm SHA256).Hash.ToLowerInvariant()
+                if ($agyActual -ne $agySpec.Sha256) {
+                    throw "Checksum mismatch for Antigravity ACP server: expected $($agySpec.Sha256), got $agyActual"
+                }
+                New-Item -ItemType Directory -Force -Path $agyStaging | Out-Null
+                Expand-Archive -LiteralPath $agyZip -DestinationPath $agyStaging -Force
+                $stagedBin = Join-Path $agyStaging 'agy_acp_server.exe'
+                $stagedHarness = Join-Path $agyStaging 'localharness_external.exe'
+                if (-not (Test-Path -LiteralPath $stagedBin -PathType Leaf) -or
+                    -not (Test-Path -LiteralPath $stagedHarness -PathType Leaf) -or
+                    (Get-Item -LiteralPath $stagedBin).Length -ne $agySpec.BinaryBytes -or
+                    (Get-Item -LiteralPath $stagedHarness).Length -ne $agySpec.HarnessBytes) {
+                    throw 'Antigravity ACP archive holds unexpected files.'
+                }
+                if (Test-Path -LiteralPath $agyCurrent) {
+                    Remove-Item -LiteralPath $agyCurrent -Recurse -Force
+                }
+                Move-Item -LiteralPath $agyStaging -Destination $agyCurrent
+                Write-Host "Installed Antigravity ACP server 1.4.3 to $agyBin"
+            } catch {
+                Write-Warning "Could not pre-install Antigravity ACP server: $($_.Exception.Message)"
+                Write-Warning 'Dusk is installed; run /login google-antigravity inside Dusk to install it later.'
+            } finally {
+                Remove-Item -LiteralPath $agyZip -Force -ErrorAction SilentlyContinue
+                Remove-Item -LiteralPath $agyStaging -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
     }
     Write-Host 'Update later with: dusk update --self'
 }
