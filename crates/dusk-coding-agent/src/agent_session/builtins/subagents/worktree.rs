@@ -62,18 +62,6 @@ impl Worktree {
         &self.cwd
     }
 
-    #[cfg(feature = "onx-native")]
-    pub fn root(&self) -> &Path {
-        &self.path
-    }
-
-    #[cfg(feature = "onx-native")]
-    pub async fn discard(self) -> anyhow::Result<()> {
-        git(&self.repo, [OsStr::new("worktree"), OsStr::new("remove"), OsStr::new("--force"), self.path.as_os_str()])
-            .await?;
-        Ok(())
-    }
-
     async fn remove(&self) -> anyhow::Result<()> {
         git(&self.repo, [OsStr::new("worktree"), OsStr::new("remove"), self.path.as_os_str()]).await?;
         Ok(())
@@ -114,5 +102,7 @@ pub(in crate::agent_session) fn git_command(cwd: &Path) -> Command {
         .env_remove("GIT_COMMON_DIR")
         .args(["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"])
         .kill_on_drop(true);
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000);
     command
 }

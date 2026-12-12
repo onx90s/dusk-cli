@@ -37,7 +37,7 @@ To log in to Google Antigravity:
 3. On a remote machine, paste the `127.0.0.1` address from the browser into pi.
 
 - Cursor runs the model on Cursor's agent service. pi gives its tools to Cursor as MCP tools and runs them itself. The model list, the thinking levels, and the context sizes come from your Cursor account.
-- Google Antigravity runs through the Antigravity ACP server. The agent uses the pi tools, so pi runs each tool. The agent also connects to your MCP servers. The model list and the thinking levels come from the server.
+- Google Antigravity runs through the Antigravity ACP server. The agent uses the pi tools, so pi runs each tool. The agent also connects to your MCP servers. The signed-in model list and thinking levels come from the server. The bundled fallback includes Gemini 4 Neon, Hydrogen, Carbon, and Argon; actual availability depends on the [Antigravity plan](https://antigravity.google/docs/models/).
 
 [Subscription providers](../../../docs/providers/subscription-providers.md) has the protocol details.
 

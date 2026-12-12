@@ -9,6 +9,7 @@ use crate::terminal_image::{
     ImageProtocol, delete_all_kitty_images, delete_all_kitty_placements, get_capabilities,
     get_kitty_image_placement_rows, is_image_line, set_capabilities,
 };
+use crate::text_sizing::{is_scaled_text_line, scaled_text_rows, strip_osc66};
 use crate::tui::{
     Screen, TuiError, TuiInner, TuiStopOptions, extract_cursor_position, normalize_line_resets, resolve_fake_cursors,
 };
@@ -153,17 +154,42 @@ pub(crate) fn after_terminal_stop(inner: &TuiInner, options: TuiStopOptions) {
                 if is_image_line(&line) || visible_width(&line) <= width {
                     line
                 } else {
-                    slice_by_column(&line, 0, width, true)
+                    let base = if is_scaled_text_line(&line) { strip_osc66(&line) } else { line };
+                    slice_by_column(&base, 0, width, true)
                 }
             })
             .collect();
         let mut buffer = format!("{BEGIN_SYNCHRONIZED_OUTPUT}{EXIT_ALT_SCREEN}{DISABLE_AUTOWRAP}");
-        for (row, line) in document.iter().enumerate() {
+        let mut row = 0;
+        while row < document.len() {
             if row > 0 {
                 buffer.push_str("\r\n");
             }
-            buffer.push_str("\r\x1b[2K");
-            buffer.push_str(line);
+            let line = &document[row];
+            let rows = scaled_text_rows(line);
+            let mut reserved = 1;
+            while reserved < rows
+                && row + reserved < document.len()
+                && !is_image_line(&document[row + reserved])
+                && scaled_text_rows(&document[row + reserved]) <= 1
+                && visible_width(&document[row + reserved]) == 0
+            {
+                reserved += 1;
+            }
+            if reserved > 1 {
+                buffer.push_str("\r\x1b[2K");
+                for _ in 1..reserved {
+                    buffer.push_str("\r\n\x1b[2K");
+                }
+                buffer.push_str(&format!("\x1b[{}A\r", reserved - 1));
+                buffer.push_str(line);
+                buffer.push_str(&format!("\x1b[{}B", reserved - 1));
+                row += reserved;
+            } else {
+                buffer.push_str("\r\x1b[2K");
+                buffer.push_str(line);
+                row += 1;
+            }
         }
         buffer.push_str(&format!("\x1b[0m{ENABLE_AUTOWRAP}\r\n\x1b[?25h{END_SYNCHRONIZED_OUTPUT}"));
         with_alt(inner, |alt| alt.last_document = document);
@@ -216,7 +242,8 @@ pub(crate) fn do_render(inner: &TuiInner) -> Result<(), TuiError> {
             if is_image_line(&line) || visible_width(&line) <= width {
                 line
             } else {
-                slice_by_column(&line, 0, width, true)
+                let base = if is_scaled_text_line(&line) { strip_osc66(&line) } else { line };
+                slice_by_column(&base, 0, width, true)
             }
         })
         .collect();
@@ -228,7 +255,23 @@ pub(crate) fn do_render(inner: &TuiInner) -> Result<(), TuiError> {
             || alt.previous_screen_width != width
             || alt.previous_screen_height != height;
         let previous = |row: usize| alt.previous_screen.get(row).map(String::as_str).unwrap_or("");
-        let changed: Vec<bool> = screen.iter().enumerate().map(|(row, line)| line != previous(row)).collect();
+        let mut changed: Vec<bool> = screen.iter().enumerate().map(|(row, line)| line != previous(row)).collect();
+        for is_new in [false, true] {
+            for row in 0..height {
+                let line = if is_new { screen.get(row).map(String::as_str).unwrap_or("") } else { previous(row) };
+                let rows = scaled_text_rows(line);
+                if rows > 1 {
+                    let end = (row + rows).min(height);
+                    if (row..end).any(|r| changed.get(r).copied().unwrap_or(false)) {
+                        for r in row..end {
+                            if let Some(flag) = changed.get_mut(r) {
+                                *flag = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
         let anchors_redraw = screen
             .iter()
             .enumerate()
@@ -280,8 +323,36 @@ pub(crate) fn do_render(inner: &TuiInner) -> Result<(), TuiError> {
                 buffer.push_str(&format!("\x1b[{};1H{}", row + 1, line_at(row)));
             }
         } else {
-            for row in (0..height).filter(|&r| redraw_row(r)) {
-                buffer.push_str(&format!("\x1b[{};1H\x1b[2K{}", row + 1, line_at(row)));
+            let mut row = 0;
+            while row < height {
+                if !redraw_row(row) {
+                    row += 1;
+                    continue;
+                }
+                let line = line_at(row);
+                let rows = scaled_text_rows(line);
+                if rows > 1 {
+                    let has_companion = row + rows <= height
+                        && (1..rows).all(|offset| {
+                            let companion = line_at(row + offset);
+                            !is_image_line(companion)
+                                && scaled_text_rows(companion) <= 1
+                                && visible_width(companion) == 0
+                        });
+                    if has_companion {
+                        for offset in 0..rows {
+                            buffer.push_str(&format!("\x1b[{};1H\x1b[2K", row + offset + 1));
+                        }
+                        buffer.push_str(&format!("\x1b[{};1H{}", row + 1, line));
+                        row += rows;
+                        continue;
+                    }
+                    buffer.push_str(&format!("\x1b[{};1H\x1b[2K{}", row + 1, strip_osc66(line)));
+                    row += 1;
+                    continue;
+                }
+                buffer.push_str(&format!("\x1b[{};1H\x1b[2K{}", row + 1, line));
+                row += 1;
             }
         }
         match cursor_pos {

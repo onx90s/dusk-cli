@@ -167,12 +167,18 @@ fn live_clients() -> Vec<Rc<dyn LoopClient>> {
     })
 }
 
+/// Wakes an awaiting [`run_once_async`] when a new timer or render deadline is scheduled on this thread.
+pub(crate) fn notify_schedule() {
+    let _ = LOOP.try_with(|state| state.notify.notify_one());
+}
+
 fn add_timer(delay: Duration, interval: Option<Duration>, callback: TimerCallback) -> TimerId {
     LOOP.with(|state| {
         let id = state.next_timer_id.get();
         state.next_timer_id.set(id + 1);
         let deadline = Instant::now() + delay;
         state.timers.borrow_mut().insert(id, Timer { deadline, interval, callback });
+        state.notify.notify_one();
         TimerId(id)
     })
 }
@@ -268,16 +274,24 @@ fn dispatch(event: LoopEvent, messages: &mut Vec<LoopMessage>) {
 /// Processes queued events, due timers, and pending renders without blocking. Returns the
 /// messages posted with [`TuiWaker::send_message`].
 pub fn run_pending() -> Result<Vec<LoopMessage>, TuiError> {
+    run_pending_at(None)
+}
+
+fn run_pending_at(elapsed_deadline: Option<Instant>) -> Result<Vec<LoopMessage>, TuiError> {
     let mut messages = Vec::new();
     loop {
         let event = LOOP.with(|state| state.rx.try_recv().ok());
         let Some(event) = event else { break };
         dispatch(event, &mut messages);
     }
-    run_due_timers(Instant::now());
-    let now = Instant::now();
+    // Tokio's millisecond timer wheel can wake slightly before `std::time::Instant` reaches the
+    // deadline (especially on Windows QPC clocks); clamping to the elapsed deadline prevents
+    // missed animation ticks and busy-spins.
+    let timer_now = elapsed_deadline.map_or_else(Instant::now, |deadline| Instant::now().max(deadline));
+    run_due_timers(timer_now);
+    let render_now = Instant::now().max(timer_now);
     for client in live_clients() {
-        client.flush_render(now)?;
+        client.flush_render(render_now)?;
     }
     Ok(messages)
 }
@@ -306,13 +320,17 @@ pub fn run_once(timeout: Option<Duration>) -> Result<Vec<LoopMessage>, TuiError>
 pub async fn run_once_async() -> Result<Vec<LoopMessage>, TuiError> {
     // Each send stores a wakeup in the Notify, so events queued before this call wake it at once.
     let notify = LOOP.with(|state| state.notify.clone());
-    match next_deadline() {
-        Some(deadline) => {
-            let _ = tokio::time::timeout_at(deadline.into(), notify.notified()).await;
+    let elapsed_deadline = match next_deadline() {
+        Some(deadline) => match tokio::time::timeout_at(deadline.into(), notify.notified()).await {
+            Ok(()) => None,
+            Err(_) => Some(deadline),
+        },
+        None => {
+            notify.notified().await;
+            None
         }
-        None => notify.notified().await,
-    }
-    run_pending()
+    };
+    run_pending_at(elapsed_deadline)
 }
 
 /// Runs the loop until `duration` has passed. Useful in tests that wait for timers.

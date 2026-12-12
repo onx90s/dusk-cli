@@ -376,9 +376,6 @@ async fn start(raw: Vec<String>) -> anyhow::Result<i32> {
     if let Some(output) = pi_coding_agent::sessions_cli::run_command(&raw, &cwd, &agent_dir) {
         return Ok(print_output(output));
     }
-    if let Some(output) = pi_coding_agent::memory_cli::run_memory_command(&raw, &cwd, &agent_dir).await {
-        return Ok(print_output(output));
-    }
     let bootstrap_settings = SettingsManager::create(&cwd, &agent_dir, SettingsOptions { project_trusted: false });
     configure_http_from_settings(&bootstrap_settings);
     let mut package_options = PackageCommandOptions::from_env(cwd.clone(), agent_dir.clone());
@@ -684,22 +681,13 @@ static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() {
     pi_coding_agent::diagnostics::install_broken_pipe_guard();
+    pi_tui::process_terminal::enable_windows_virtual_terminal_output();
     // child_process.fork in an extension starts this binary to run a script like node.
     #[cfg(feature = "extensions-js")]
     if !cfg!(feature = "onx-native")
         && let Some(code) = pi_js::runner::child_main()
     {
         std::process::exit(code);
-    }
-    if let Some(result) = dusk_memory::run_host() {
-        if let Err(error) = result {
-            eprintln!("Memory host: {error}");
-            std::process::exit(1);
-        }
-        return;
-    }
-    if let Ok(executable) = std::env::current_exe() {
-        dusk_memory::enable_cli(executable);
     }
     let raw: Vec<String> = std::env::args().skip(1).collect();
     if cfg!(feature = "onx-native") && matches!(raw.as_slice(), [flag] if flag == "--version" || flag == "-v") {

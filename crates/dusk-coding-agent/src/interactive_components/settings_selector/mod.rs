@@ -3,7 +3,6 @@
 
 mod config;
 mod items;
-mod memory;
 mod persist;
 mod providers;
 mod retry;
@@ -68,7 +67,6 @@ impl SettingsSelector {
             overrides: overrides.clone(),
         });
         let submenus = Submenus {
-            memory: memory::factory(&config, callbacks.clone()),
             model_thinking: model_thinking_factory(thinking, callbacks.clone()),
             model_thinking_summary: overrides_summary(&overrides.borrow()),
             theme: theme_factory(&config, &callbacks),

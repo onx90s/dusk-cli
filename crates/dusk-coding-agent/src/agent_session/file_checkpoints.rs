@@ -52,25 +52,6 @@ impl Fingerprint {
     }
 }
 
-/// Enough metadata to read a source snapshot without retaining undo data or holding the lock.
-pub(super) struct CheckpointSource {
-    path: PathBuf,
-    written: Option<Fingerprint>,
-}
-
-impl CheckpointSource {
-    pub(super) fn read(&self) -> Option<String> {
-        let expected = self.written?;
-        let limit = dusk_memory::MAX_SOURCE_BYTES as u64;
-        if expected.len > limit || !std::fs::symlink_metadata(&self.path).ok()?.is_file() {
-            return None;
-        }
-        let mut text = String::new();
-        std::fs::File::open(&self.path).ok()?.take(limit + 1).read_to_string(&mut text).ok()?;
-        (Fingerprint::of(text.as_bytes()) == expected).then_some(text)
-    }
-}
-
 /// What a change left in a file.
 #[derive(Clone, Copy, Debug)]
 pub enum Written<'a> {
@@ -325,27 +306,6 @@ impl FileCheckpoints {
         let inner = self.for_session(session_id);
         let files = inner.groups.back().into_iter().flat_map(|group| &group.files);
         files.map(|file| UndoCandidate { path: file.path.clone(), detected: file.detected }).collect()
-    }
-
-    /// Collect bounded path metadata from the current prompt, not the previous undo group.
-    pub(super) fn current_paths(
-        &self,
-        session_id: &str,
-        map: impl Fn(&Path) -> Option<String>,
-    ) -> Vec<(String, CheckpointSource)> {
-        let inner = self.for_session(session_id);
-        inner
-            .groups
-            .back()
-            .filter(|group| group.prompt == inner.prompt)
-            .into_iter()
-            .flat_map(|group| &group.files)
-            .filter(|file| !file.detected)
-            .filter_map(|file| {
-                Some((map(&file.key)?, CheckpointSource { path: file.key.clone(), written: file.written }))
-            })
-            .take(16)
-            .collect()
     }
 
     /// Restore the files of the newest prompt with changes. `None` when there is none.

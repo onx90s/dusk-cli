@@ -65,13 +65,45 @@ pub fn format_path_relative_to_cwd_or_absolute(file_path: &Path, cwd: &Path) -> 
     text.replace(std::path::MAIN_SEPARATOR, "/")
 }
 
+/// Strip a Windows `\\?\` verbatim prefix (and `\\?\UNC\`) for human-readable display.
+pub fn strip_windows_verbatim(path: &str) -> String {
+    if let Some(unc) = path.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}")
+    } else if let Some(rest) = path.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        path.to_string()
+    }
+}
+
+/// Replace `home` prefix with `~`, matching case-insensitively on Windows paths and cleaning `\\?\`.
+pub fn format_display_path_with_home(path: &str, home: &str, case_insensitive: bool) -> String {
+    let clean_path = strip_windows_verbatim(path);
+    let clean_home = strip_windows_verbatim(home);
+    let clean_home = clean_home.trim_end_matches(['/', '\\']);
+    if clean_home.is_empty() {
+        return clean_path;
+    }
+    let prefix_matches = if case_insensitive {
+        clean_path.len() >= clean_home.len()
+            && clean_path.is_char_boundary(clean_home.len())
+            && clean_path[..clean_home.len()].eq_ignore_ascii_case(clean_home)
+    } else {
+        clean_path.starts_with(clean_home)
+    };
+    if prefix_matches {
+        let rest = &clean_path[clean_home.len()..];
+        if rest.is_empty() || rest.starts_with('/') || rest.starts_with('\\') {
+            return format!("~{rest}");
+        }
+    }
+    clean_path
+}
+
 /// Replace the home directory prefix with `~`.
 pub fn format_display_path(path: &str) -> String {
     let home = home_dir().display().to_string();
-    match path.strip_prefix(&home) {
-        Some(rest) if !home.is_empty() => format!("~{rest}"),
-        _ => path.to_string(),
-    }
+    format_display_path_with_home(path, &home, cfg!(windows))
 }
 
 /// Compact token counts for the footer: `999`, `1.2k`, `45k`, `1.5M`, `12M`.
@@ -149,5 +181,15 @@ mod tests {
         assert_eq!(quote_if_needed("/tmp/a.png"), "/tmp/a.png");
         assert_eq!(quote_if_needed("a b"), "'a b'");
         assert_eq!(quote_if_needed("it's"), "'it'\\''s'");
+    }
+
+    #[test]
+    fn formats_windows_home_and_verbatim_paths() {
+        assert_eq!(format_display_path_with_home(r"\\?\c:\users\alice\repo", r"C:\Users\alice", true), r"~\repo");
+        assert_eq!(format_display_path_with_home(r"\\?\C:\Users\alice", r"C:\Users\alice\", true), "~");
+        assert_eq!(
+            format_display_path_with_home(r"C:\Users\alice2\repo", r"C:\Users\alice", true),
+            r"C:\Users\alice2\repo"
+        );
     }
 }

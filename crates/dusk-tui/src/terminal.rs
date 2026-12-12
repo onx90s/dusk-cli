@@ -1,6 +1,7 @@
 //! The [`Terminal`] trait and helpers shared by terminal implementations.
 
 use std::cell::RefCell;
+use std::io::IsTerminal;
 use std::rc::Rc;
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -19,6 +20,9 @@ pub type TerminalRef = Rc<RefCell<dyn Terminal>>;
 
 /// Minimal terminal interface for the TUI. Tests implement it with a virtual terminal.
 pub trait Terminal {
+    /// Prepares output modes (such as Windows VT processing) before screen-setup sequences are written.
+    fn prepare_output(&mut self) {}
+
     /// Starts the terminal. Input sequences and resize notifications go to `sink`.
     fn start(&mut self, sink: TerminalSink);
 
@@ -128,6 +132,89 @@ pub fn is_apple_terminal_session() -> bool {
 /// [`is_apple_terminal_session`] with an explicit environment.
 pub fn is_apple_terminal_session_with(env: &dyn EnvLookup) -> bool {
     cfg!(target_os = "macos") && env.var("TERM_PROGRAM").as_deref() == Some("Apple_Terminal")
+}
+
+/// Whether `env` looks like the legacy Windows Console Host (`conhost.exe`) without a modern
+/// VT/DirectWrite terminal emulator (Windows Terminal, VS Code, WezTerm, Alacritty, Mintty, etc.).
+pub fn is_legacy_windows_console_with(env: &dyn EnvLookup) -> bool {
+    let set = |name: &str| env.non_empty(name).is_some();
+    if [
+        "WT_SESSION",
+        "CONEMUPID",
+        "MSYSTEM",
+        "WEZTERM_PANE",
+        "KITTY_WINDOW_ID",
+        "GHOSTTY_RESOURCES_DIR",
+        "ITERM_SESSION_ID",
+        "WARP_SESSION_ID",
+        "WARP_TERMINAL_SESSION_UUID",
+        "ALACRITTY_SOCKET",
+        "ALACRITTY_LOG",
+        "ALACRITTY_WINDOW_ID",
+    ]
+    .into_iter()
+    .any(set)
+    {
+        return false;
+    }
+    let lower = |name: &str| env.var(name).unwrap_or_default().to_lowercase();
+    let term_program = lower("TERM_PROGRAM");
+    if matches!(
+        term_program.as_str(),
+        "vscode"
+            | "wezterm"
+            | "alacritty"
+            | "zed"
+            | "kitty"
+            | "ghostty"
+            | "mintty"
+            | "warpterminal"
+            | "hyper"
+            | "tabby"
+            | "rio"
+            | "herdr"
+            | "rex"
+            | "iterm.app"
+            | "windows_terminal"
+    ) {
+        return false;
+    }
+    if lower("TERMINAL_EMULATOR") == "jetbrains-jediterm" {
+        return false;
+    }
+    let color_term = lower("COLORTERM");
+    if matches!(color_term.as_str(), "truecolor" | "24bit") {
+        return false;
+    }
+    let term = lower("TERM");
+    !["xterm", "screen", "tmux", "mintty", "alacritty", "wezterm", "kitty", "ghostty", "rxvt"]
+        .into_iter()
+        .any(|prefix| term.starts_with(prefix))
+}
+
+/// Whether animated spinners can rely on Braille / Unicode quadrant glyphs in `env`.
+/// Honors `PI_SPINNER_STYLE=ascii|unicode`. Legacy Windows `conhost.exe` (Consolas/Raster fonts)
+/// lacks Braille glyphs and renders every frame as a static box, so interactive legacy consoles
+/// switch to font-safe frames.
+pub fn supports_unicode_spinner_with(env: &dyn EnvLookup, is_windows: bool, stdout_is_terminal: bool) -> bool {
+    match env.var("PI_SPINNER_STYLE").map(|value| value.trim().to_ascii_lowercase()).as_deref() {
+        Some("ascii" | "plain") => return false,
+        Some("unicode" | "braille") => return true,
+        _ => {}
+    }
+    !(is_windows && stdout_is_terminal && is_legacy_windows_console_with(env))
+}
+
+/// [`supports_unicode_spinner_with`] for this process.
+pub fn supports_unicode_spinner() -> bool {
+    supports_unicode_spinner_with(&ProcessEnv, cfg!(windows), std::io::stdout().is_terminal())
+}
+
+/// Whether OSC 9;4 indeterminate progress sequences are safe to emit.
+/// Windows Terminal and ConEmu render native taskbar/tab progress; legacy `conhost.exe` ignores
+/// OSC 9;4 or may ring BEL (`\x07`) on every keepalive tick.
+pub fn supports_osc_progress_with(env: &dyn EnvLookup, is_windows: bool) -> bool {
+    !is_windows || !is_legacy_windows_console_with(env)
 }
 
 /// Refreshes terminal dimensions on POSIX by sending SIGWINCH to this process. Best effort:

@@ -6,6 +6,7 @@ use regex::Regex;
 
 use crate::component::{CURSOR_MARKER, FAKE_CURSOR_END, FAKE_CURSOR_START};
 use crate::terminal_image::is_image_line;
+use crate::text_sizing::{is_scaled_text_line, strip_osc66};
 use crate::utils::{extract_segments, normalize_terminal_output, slice_by_column, slice_with_width, visible_width};
 
 /// Resets SGR attributes and closes any open OSC 8 hyperlink.
@@ -25,6 +26,12 @@ pub fn composite_tui_line(
     if is_image_line(base_line) {
         return base_line.to_string();
     }
+    let base_cow = if is_scaled_text_line(base_line) {
+        std::borrow::Cow::Owned(strip_osc66(base_line))
+    } else {
+        std::borrow::Cow::Borrowed(base_line)
+    };
+    let base_line = base_cow.as_ref();
     let after_start = start_col + overlay_width;
     let base = extract_segments(base_line, start_col, after_start, total_width.saturating_sub(after_start), true);
     let overlay = slice_with_width(overlay_line, 0, overlay_width, true);

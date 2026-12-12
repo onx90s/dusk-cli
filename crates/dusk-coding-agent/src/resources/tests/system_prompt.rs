@@ -282,7 +282,7 @@ fn append_prompt_leads_preamble_while_keeping_tools_and_rules() {
     opts.context_files =
         vec![ContextFile { path: PathBuf::from("/home/u/.dusk/agent/AGENTS.md"), content: "Style.".into() }];
     opts.sections = vec![
-        ("native_memory".into(), "Memory note.".into()),
+        ("custom_note".into(), "Extra note.".into()),
         ("project_clarification".into(), "Clarify note.".into()),
         ("mcp_servers".into(), "- docs".into()),
     ];

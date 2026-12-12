@@ -15,7 +15,6 @@ members = [
     "crates/dusk-evals",
     "crates/dusk-js",
     "crates/dusk-mcp",
-    "crates/dusk-memory",
     "crates/dusk-protocol",
     "crates/dusk-schema",
     "crates/dusk-server",

@@ -19,7 +19,6 @@ impl SettingsConfig {
         Self {
             auto_compact: settings.compaction_enabled(),
             confirm_each_action: settings.confirm_each_action(),
-            native_memory: settings.native_memory(),
             subagent_use_cheapest_model: settings.subagent_use_cheapest_model(),
             clarify_project_requests: settings.clarify_project_requests(),
             default_model,
@@ -83,8 +82,6 @@ impl SettingsCallbacks {
         Self {
             on_auto_compact_change: save!(set_compaction_enabled),
             on_confirm_each_action_change: save!(set_confirm_each_action),
-            on_native_memory_change: save!(set_native_memory),
-            on_native_memory_reset: Box::new(|| {}),
             on_subagent_use_cheapest_model_change: save!(set_subagent_use_cheapest_model),
             #[cfg(all(feature = "voice", any(target_os = "linux", windows)))]
             on_voice_change: Box::new(|_| {}),

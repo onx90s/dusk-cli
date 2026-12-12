@@ -6,7 +6,10 @@ use std::sync::{Arc, LazyLock, Mutex};
 
 use serde_json::json;
 
-use super::runtime::{Runtime, SESSION_TIMEOUT, THOUGHT_LEVEL, rpc, selector, values};
+use super::cli::{self, Driver};
+use super::cli_runtime;
+use super::process::{self, BinaryKind};
+use super::runtime::{Runtime, SESSION_TIMEOUT, THOUGHT_LEVEL, has_test_agent, rpc, selector, values};
 use super::{Shape, effort_for, session_shape, with_levels};
 use crate::providers::acp::{Choice, Selector, SessionInfo, session_selectors};
 use crate::types::{Context, Model, ThinkingLevel};
@@ -199,6 +202,7 @@ pub(super) async fn ensure(slot: &mut Slot, shape: Shape, seen: Option<usize>) -
         runtime.prompt.is_none()
             && (runtime.fingerprint != shape.fingerprint
                 || seen.is_some_and(|seen| runtime.seen > seen)
+                || runtime.needs_proxy_restart()
                 || runtime.connection.closed_reason().is_some())
     });
     if stale {
@@ -241,6 +245,13 @@ pub async fn open_session_with_home(
     level: ThinkingLevel,
     gemini_home: Option<&std::path::Path>,
 ) -> Result<SessionInfo, String> {
+    if !has_test_agent()
+        && cli::driver() == Driver::StreamJson
+        && process::locate_binary(&|name| std::env::var(name).ok())
+            .is_some_and(|binary| binary.kind == BinaryKind::AgyCli)
+    {
+        return Ok(cli_runtime::session_info_for(pi_session, model, level));
+    }
     let shared = slot(pi_session);
     let mut state = shared.lock().await;
     if !is_current(pi_session, &shared) {
@@ -298,6 +309,7 @@ pub fn session_info(pi_session: &str) -> Option<SessionInfo> {
 /// Ends the session of `pi_session`: an open or turn that holds it finishes first, then the agent is
 /// cancelled, its server and tool bridge stop, and the confirmed choices are dropped with the slot.
 pub async fn close_session(pi_session: &str) {
+    cli_runtime::close_session(pi_session).await;
     let removed = SLOTS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(pi_session);
     let Some(shared) = removed else { return };
     let mut state = shared.lock().await;

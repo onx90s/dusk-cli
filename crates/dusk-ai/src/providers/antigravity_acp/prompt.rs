@@ -7,7 +7,7 @@ use super::API;
 use crate::auth::oauth::random_uuid;
 use crate::types::{ContentBlock, Message, UserContent};
 
-const MAX_HISTORY_CHARS: usize = 32_000;
+const MAX_HISTORY_CHARS: usize = 160_000;
 const CONTINUE: &str =
     "Continue the current Dusk user request. Use the tool results above and do not repeat completed tool actions.";
 
@@ -187,5 +187,21 @@ mod tests {
         assert!(!text.contains("mine") && text.contains("## Tool result (bash id=t1)"), "{text}");
         assert_eq!(blocks[1]["text"], "\n\nb");
         assert_eq!(delta(&messages[..2], 1, &CAPS), vec![json!({"type": "text", "text": format!("\n\n{CONTINUE}")})]);
+    }
+
+    #[test]
+    fn history_keeps_large_context_and_drops_oldest_over_limit() {
+        let chunk = "x".repeat(40_000);
+        let messages = vec![
+            Message::user(format!("first-{chunk}")),
+            Message::user(format!("second-{chunk}")),
+            Message::user(format!("third-{chunk}")),
+            Message::user(format!("fourth-{chunk}")),
+            Message::user(format!("fifth-{chunk}")),
+        ];
+        let text = history(&messages).unwrap();
+        assert!(text.len() > 80_000 && text.len() <= MAX_HISTORY_CHARS + 128, "len={}", text.len());
+        assert!(!text.contains("first-"));
+        assert!(text.contains("fifth-"));
     }
 }

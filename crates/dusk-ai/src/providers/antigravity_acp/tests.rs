@@ -6,10 +6,11 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use super::runtime::{
-    OfferedModel, PassthroughMcpServer, offered_models, redirect_target, set_passthrough_mcp_servers, set_test_agent,
+    OfferedModel, PassthroughMcpServer, offered_models, passthrough_with_real_home, prepare_appended_system_prompt,
+    prepare_isolated_appended_system_prompt, redirect_target, set_passthrough_mcp_servers, set_test_agent,
     strip_passthrough_mcp_section,
 };
-use super::{API, AntigravityAcp};
+use super::{API, AntigravityAcp, MAX_BRIDGE_TEXT_BYTES, mcp_result};
 use crate::providers::acp::connection::Connection;
 use crate::providers::mock_server::{collect, kinds, test_model};
 use crate::registry::{ApiProvider, StreamOptions};
@@ -240,6 +241,70 @@ fn strips_passthrough_servers_from_dusk_mcp_servers_prompt_section() {
         strip_passthrough_mcp_section(mixed, &passthrough),
         "Intro\n\n<mcp_servers>\nHeader.\n- mcp__oauth (codemode): Remote\n</mcp_servers>\n\nTail"
     );
+}
+
+#[test]
+fn appended_system_prompt_strips_redundant_tools_and_duplicate_antigravity_skills() {
+    let passthrough = vec![PassthroughMcpServer {
+        acp: json!({"name": "obsidian", "type": "http", "url": "http://127.0.0.1:27123/mcp"}),
+        tool_prefix: "mcp__obsidian__".into(),
+        eager: true,
+    }];
+    let prompt = "You are Dusk.\n\n<tools>\n- read: Read files\n- bash: Run shell\n</tools>\n\n<rules>\nBe concise.\n</rules>\n\n<mcp_servers>\nHeader.\n- mcp__obsidian (direct): Notes\n</mcp_servers>\n\n<skills>\nIntro.\n\n<available_skills>\n  <skill>\n    <name>obscura</name>\n    <location>/home/u/.agents/skills/obscura/SKILL.md</location>\n  </skill>\n  <skill>\n    <name>cinetic</name>\n    <location>/home/u/.gemini/config/skills/cinetic/SKILL.md</location>\n  </skill>\n  <skill>\n    <name>custom</name>\n    <location>/home/u/.dusk/skills/custom/SKILL.md</location>\n  </skill>\n</available_skills>\n</skills>";
+    let cleaned = prepare_appended_system_prompt(prompt, &passthrough);
+    assert!(!cleaned.contains("<tools>"), "{cleaned}");
+    assert!(!cleaned.contains("<mcp_servers>"), "{cleaned}");
+    assert!(!cleaned.contains("obscura"), "{cleaned}");
+    assert!(!cleaned.contains("cinetic"), "{cleaned}");
+    assert!(cleaned.contains("<name>custom</name>"), "{cleaned}");
+    assert!(cleaned.contains("<rules>\nBe concise.\n</rules>"), "{cleaned}");
+
+    let all_native = "You are Dusk.\n\n<skills>\nIntro.\n\n<available_skills>\n  <skill>\n    <name>obscura</name>\n    <location>/home/u/.agents/skills/obscura/SKILL.md</location>\n  </skill>\n</available_skills>\n</skills>\n\n<cwd>\n/tmp\n</cwd>";
+    let cleaned_all = prepare_appended_system_prompt(all_native, &[]);
+    assert_eq!(cleaned_all, "You are Dusk.\n\n<cwd>\n/tmp\n</cwd>");
+
+    let isolated = prepare_isolated_appended_system_prompt(prompt, &passthrough);
+    assert!(!isolated.contains("<tools>"), "{isolated}");
+    assert!(!isolated.contains("<mcp_servers>"), "{isolated}");
+    assert!(isolated.contains("<name>obscura</name>"), "isolated HOME must keep user skills: {isolated}");
+    assert!(isolated.contains("<name>custom</name>"), "{isolated}");
+
+    let stdio = json!({"name": "obscura", "command": "/bin/obscura", "args": ["mcp"], "env": [{"name": "CUSTOM", "value": "1"}]});
+    let preserved = passthrough_with_real_home(stdio);
+    let env_entries = preserved["env"].as_array().unwrap();
+    assert!(env_entries.iter().any(|entry| entry["name"] == "CUSTOM" && entry["value"] == "1"));
+    assert!(
+        env_entries.iter().any(|entry| entry["name"] == "AGY_CLI_FORCE_FILE_TOKEN_STORAGE" && entry["value"] == "")
+    );
+    if std::env::var("HOME").is_ok_and(|value| !value.is_empty()) {
+        assert!(env_entries.iter().any(|entry| entry["name"] == "HOME"));
+    }
+    let http = json!({"type": "http", "name": "obsidian", "url": "http://127.0.0.1:27123/mcp"});
+    assert_eq!(passthrough_with_real_home(http.clone()), http);
+}
+
+#[test]
+fn mcp_result_truncates_large_bridge_outputs_below_antigravity_spill_limit() {
+    let empty_args = serde_json::Map::new();
+    let short = mcp_result("read", &empty_args, &[ContentBlock::text("small")], false);
+    assert_eq!(short["content"][0]["text"], "small");
+
+    let mut read_args = serde_json::Map::new();
+    read_args.insert("offset".into(), json!(50));
+    let body = (0..400).map(|i| format!("line {i:03}: áéíóú content payload")).collect::<Vec<_>>().join("\n");
+    assert!(body.len() > MAX_BRIDGE_TEXT_BYTES);
+    let truncated = mcp_result("read", &read_args, &[ContentBlock::text(body)], false);
+    let text = truncated["content"][0]["text"].as_str().unwrap();
+    assert!(text.len() <= MAX_BRIDGE_TEXT_BYTES, "len={}", text.len());
+    assert!(text.contains("Truncated for Antigravity MCP limit"), "{text}");
+    assert!(text.contains("Continue with pi_read(offset="), "{text}");
+    assert!(!text.contains("offset=1,"), "should advance from offset=50: {text}");
+
+    let grep_body = (0..400).map(|i| format!("src/file.rs:{i}: match line")).collect::<Vec<_>>().join("\n");
+    let grep_truncated = mcp_result("grep", &empty_args, &[ContentBlock::text(grep_body)], false);
+    let grep_text = grep_truncated["content"][0]["text"].as_str().unwrap();
+    assert!(grep_text.len() <= MAX_BRIDGE_TEXT_BYTES, "len={}", grep_text.len());
+    assert!(grep_text.contains("Narrow the query"), "{grep_text}");
 }
 
 #[tokio::test]

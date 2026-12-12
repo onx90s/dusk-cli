@@ -2,7 +2,7 @@
 //!
 //! Positions in strings are UTF-8 byte offsets; widths and columns are terminal cells.
 
-mod ansi;
+pub(crate) mod ansi;
 mod char_class_table;
 mod eaw_table;
 mod emoji;

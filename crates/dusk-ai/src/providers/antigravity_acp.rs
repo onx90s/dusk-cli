@@ -1,8 +1,12 @@
-//! Google Antigravity through Google's Agent Client Protocol server (`agy_acp_server`), which the
-//! user installs and logs in to. pi runs its own tools: the agent calls them over a loopback MCP bridge.
+//! Google Antigravity through Google's official Antigravity CLI (`agy`) or the legacy standalone
+//! ACP server (`agy_acp_server`). Supports both built-in `agy acp` (default, full `pi-bridge`,
+//! `enabledTools: []`, native images) and zero-ACP `agy --input-format stream-json --output-format
+//! stream-json` (selected via `PI_ANTIGRAVITY_DRIVER=stream-json`).
 
 mod bridge;
 mod ccpa_proxy;
+mod cli;
+mod cli_runtime;
 mod controls;
 #[cfg(test)]
 mod controls_tests;
@@ -32,10 +36,11 @@ use crate::stream::{AssistantMessageEventStream, MessageBuilder, error_stream, e
 use crate::types::{ContentBlock, Context, Message, Model, ModelCost, StopReason, ThinkingLevel, Usage};
 
 pub(crate) use self::bridge::{Bridge, ParkedCall};
-pub(crate) use self::install::{install, release, root as install_root};
+pub use self::cli::{Driver, driver};
+pub(crate) use self::install::{install_agy, install_dir, platform as install_platform};
 pub(crate) use self::process::NOT_INSTALLED;
 pub(crate) use self::runtime::{OfferedModel, login, offered_models, passthrough};
-pub(crate) use self::usage::usage;
+pub(crate) use self::usage::{is_login_error as is_usage_login_error, usage};
 
 /// Whether pi finds the Antigravity ACP server.
 pub(crate) fn installed() -> bool {
@@ -50,7 +55,11 @@ pub(crate) const LABEL: &str = "Antigravity ACP server";
 /// A prompt runs as long as the agent works; pi's cancel ends it sooner.
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(6 * 3600);
 /// Tool calls that arrive this soon after another one join the same pi turn.
-const TOOL_BATCH: Duration = Duration::from_millis(100);
+const TOOL_BATCH: Duration = Duration::from_millis(25);
+/// Stay below `agy_acp_server`'s ~10 KB MCP tool-result spill threshold so bridged tool output
+/// arrives inline instead of being replaced by a `.system_generated/steps/*/output.txt` pointer.
+pub(super) const MAX_BRIDGE_TEXT_BYTES: usize = 9_000;
+const TRUNCATION_FOOTER_RESERVE: usize = 220;
 const ABORTED: &str = "Request was aborted";
 
 pub struct AntigravityAcp;
@@ -64,7 +73,16 @@ impl ApiProvider for AntigravityAcp {
         let (model, context) = (model.clone(), context.clone());
         tokio::spawn(async move {
             let mut out = MessageBuilder::new(&model, sender);
-            match run(&mut out, &model, &context, &options).await {
+            let outcome = if !runtime::has_test_agent()
+                && cli::driver() == cli::Driver::StreamJson
+                && let Some(binary) = process::locate_binary(&|name| std::env::var(name).ok())
+                && binary.kind == process::BinaryKind::AgyCli
+            {
+                cli_runtime::run(&binary.path, &mut out, &model, &context, &options).await
+            } else {
+                run(&mut out, &model, &context, &options).await
+            };
+            match outcome {
                 Ok(reason) => out.finish(reason),
                 Err(_) if options.cancel.is_cancelled() => out.fail(StopReason::Aborted, ABORTED),
                 Err(error) => out.fail(StopReason::Error, error),
@@ -149,32 +167,105 @@ fn effort_for(model: &Model, level: ThinkingLevel) -> Option<String> {
     (model.reasoning && level != ThinkingLevel::Off).then(|| provider_thinking_value(model, level)).flatten()
 }
 
-/// The MCP result for a pi tool result.
-fn mcp_result(content: &[ContentBlock], is_error: bool) -> Value {
-    let items = content.iter().filter_map(|block| match block {
-        ContentBlock::Text { text, .. } => Some(json!({"type": "text", "text": text})),
-        ContentBlock::Image { data, mime_type, .. } => {
-            Some(json!({"type": "image", "data": data, "mimeType": mime_type}))
+/// Truncate `text` to fit within `max_bytes` (including a continuation hint) on a UTF-8 and line boundary.
+fn truncate_bridge_text(
+    tool: &str,
+    arguments: &serde_json::Map<String, Value>,
+    text: &str,
+    max_bytes: usize,
+) -> String {
+    let keep_budget = max_bytes.saturating_sub(TRUNCATION_FOOTER_RESERVE).min(text.len());
+    let mut end = text.floor_char_boundary(keep_budget);
+    if let Some(newline) = text[..end].rfind('\n').filter(|&pos| pos > 0) {
+        end = newline;
+    }
+    let kept = &text[..end];
+    let kept_lines = kept.lines().count();
+    let total_lines = text.lines().count();
+    let footer = if tool == "read" {
+        let start = arguments.get("offset").and_then(Value::as_u64).unwrap_or(1).max(1);
+        let next = start.saturating_add(kept_lines as u64);
+        format!(
+            "\n\n[Truncated for Antigravity MCP limit: showed {kept_lines} of {total_lines} lines ({} of {} bytes). Continue with pi_read(offset={next}, limit=150).]",
+            kept.len(),
+            text.len()
+        )
+    } else {
+        format!(
+            "\n\n[Truncated for Antigravity MCP limit: showed {kept_lines} of {total_lines} lines ({} of {} bytes). Narrow the query (path/glob/limit/head/tail) to see more.]",
+            kept.len(),
+            text.len()
+        )
+    };
+    if kept.len() + footer.len() <= max_bytes {
+        return format!("{kept}{footer}");
+    }
+    let trimmed_end = text.floor_char_boundary(max_bytes.saturating_sub(footer.len()).min(end));
+    let trimmed = &text[..trimmed_end];
+    if trimmed.len() + footer.len() <= max_bytes {
+        format!("{trimmed}{footer}")
+    } else {
+        let end = text.floor_char_boundary(max_bytes.min(text.len()));
+        text[..end].to_string()
+    }
+}
+
+/// The MCP result for a pi tool result, bounded to stay inline under `agy_acp_server`'s MCP cap.
+pub(super) fn mcp_result(
+    tool: &str,
+    arguments: &serde_json::Map<String, Value>,
+    content: &[ContentBlock],
+    is_error: bool,
+) -> Value {
+    let total_text: usize = content
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::Text { text, .. } => Some(text.len()),
+            _ => None,
+        })
+        .sum();
+    let mut remaining = MAX_BRIDGE_TEXT_BYTES;
+    let mut truncated = false;
+    let mut items = Vec::with_capacity(content.len());
+    for block in content {
+        match block {
+            ContentBlock::Text { text, .. } => {
+                if total_text <= MAX_BRIDGE_TEXT_BYTES {
+                    items.push(json!({"type": "text", "text": text}));
+                } else if truncated {
+                    continue;
+                } else if text.len() <= remaining.saturating_sub(TRUNCATION_FOOTER_RESERVE) {
+                    remaining -= text.len();
+                    items.push(json!({"type": "text", "text": text}));
+                } else {
+                    items.push(json!({"type": "text", "text": truncate_bridge_text(tool, arguments, text, remaining)}));
+                    remaining = 0;
+                    truncated = true;
+                }
+            }
+            ContentBlock::Image { data, mime_type, .. } => {
+                items.push(json!({"type": "image", "data": data, "mimeType": mime_type}));
+            }
+            _ => {}
         }
-        _ => None,
-    });
-    json!({"content": items.collect::<Vec<_>>(), "isError": is_error})
+    }
+    json!({"content": items, "isError": is_error})
 }
 
 /// Answers each parked call with its tool result from `messages`. A missing result fails every
 /// parked call and returns false, and the session is dropped.
 fn resolve_parked(runtime: &mut Runtime, messages: &[Message]) -> bool {
-    let result = |id: &str| {
+    let result = |call: &ParkedCall| {
         messages.iter().rev().find_map(|message| match message {
-            Message::ToolResult(result) if result.tool_call_id == id => {
-                Some(mcp_result(&result.content, result.is_error))
+            Message::ToolResult(result) if result.tool_call_id == call.id => {
+                Some(mcp_result(&call.tool, &call.arguments, &result.content, result.is_error))
             }
             _ => None,
         })
     };
-    let complete = runtime.parked.iter().all(|call| result(&call.id).is_some());
+    let complete = runtime.parked.iter().all(|call| result(call).is_some());
     for call in runtime.parked.drain(..) {
-        let reply = if complete { result(&call.id) } else { None };
+        let reply = if complete { result(&call) } else { None };
         let _ = call.reply.send(reply.unwrap_or_else(|| error_result("Dusk did not return this tool result")));
     }
     complete

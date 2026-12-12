@@ -216,6 +216,7 @@ impl ModelRuntime {
         {
             let home = self.login_accounts.new_antigravity_home();
             options.account_home = Some(home.clone());
+            options.force_reauth = true;
             Some(home)
         } else {
             None
@@ -249,6 +250,7 @@ impl ModelRuntime {
         cancel: CancellationToken,
     ) -> AuthResult<Credential> {
         let mut options = options.clone();
+        options.force_reauth = true;
         if provider == "google-antigravity"
             && auth_type == AuthType::OAuth
             && options.account_home.is_none()

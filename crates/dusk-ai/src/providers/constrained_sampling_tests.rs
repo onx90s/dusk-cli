@@ -200,3 +200,65 @@ fn recognizes_preferred_strict_tools_and_strict_tool_limit_messages() {
     assert!(!is_strict_tool_limit_error_message("messages: field required"));
     assert!(!is_strict_tool_limit_error_message("Too many strict tools"));
 }
+
+#[test]
+fn sanitizes_provider_incompatible_regex_patterns_while_preserving_valid_ones() {
+    let schema = json!({
+        "type": "object",
+        "properties": {
+            "expected_catalog_digest": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+            },
+            "expected_server_path": {
+                "type": "string",
+                "minLength": 1,
+                "allOf": [
+                    {"pattern": "^[^\\x00]*$"},
+                    {"pattern": "^[^\\uD800-\\uDFFF]*$"},
+                    {"pattern": "^\\/"}
+                ]
+            },
+            "direct_bad": {
+                "type": "string",
+                "description": "Path without lone surrogates",
+                "pattern": "^[^\\uD800-\\uDFFF]*$"
+            },
+            "pattern": {
+                "type": "string",
+                "description": "Property named pattern must never be stripped"
+            },
+            "dynamic": {
+                "type": "object",
+                "patternProperties": {
+                    "^x-[a-z]+$": {"type": "string", "pattern": "^[^\\uD800-\\uDFFF]*$"},
+                    "^(?!reserved).*$": {"type": "number"}
+                }
+            }
+        },
+        "additionalProperties": false
+    });
+    let converted =
+        convert_responses_tools(&[tool(schema, None)], ResponsesToolOptions { strict: None, ..Default::default() })
+            .unwrap();
+    let params = &converted[0]["parameters"];
+    assert_eq!(params["properties"]["expected_catalog_digest"]["pattern"], "^[a-f0-9]{64}$");
+    assert_eq!(
+        params["properties"]["expected_server_path"]["allOf"],
+        json!([{"pattern": "^[^\\x00]*$"}, {"pattern": "^\\/"}])
+    );
+    assert!(params["properties"]["direct_bad"].get("pattern").is_none());
+    assert_eq!(params["properties"]["direct_bad"]["description"], "Path without lone surrogates");
+    assert_eq!(params["properties"]["pattern"]["type"], "string");
+    assert_eq!(params["properties"]["dynamic"]["patternProperties"], json!({"^x-[a-z]+$": {"type": "string"}}));
+
+    // When every branch of allOf only carried an invalid pattern, allOf itself is dropped cleanly.
+    let all_bad = json!({
+        "type": "object",
+        "properties": {
+            "text": {"type": "string", "allOf": [{"pattern": "^[^\\uD800-\\uDFFF]*$"}]}
+        }
+    });
+    let sanitized = json_schema_tool_parameters(&tool(all_bad, None), false);
+    assert_eq!(sanitized["properties"]["text"], json!({"type": "string"}));
+}

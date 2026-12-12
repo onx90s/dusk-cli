@@ -247,6 +247,8 @@ impl TuiInner {
     pub fn start(&self) {
         self.state.borrow_mut().stopped = false;
         self.state.borrow_mut().started = true;
+        // Enable Windows VT output before alt-screen setup emits CSI sequences.
+        self.terminal.borrow_mut().prepare_output();
         self.before_terminal_start();
         let sink = TerminalSink::new(ui_loop::waker(), self.id);
         self.terminal.borrow_mut().start(sink);
@@ -394,6 +396,8 @@ impl TuiInner {
         state.render_requested = true;
         let earliest = state.last_render_at.map(|at| at + MIN_RENDER_INTERVAL);
         state.render_deadline = Some(earliest.map_or_else(Instant::now, |at| at.max(Instant::now())));
+        drop(state);
+        ui_loop::notify_schedule();
     }
 
     /// Keyboard input renders on the next loop pass instead of waiting for the throttle.
@@ -402,6 +406,8 @@ impl TuiInner {
         state.render_requested = true;
         state.immediate_render = true;
         state.render_deadline = None;
+        drop(state);
+        ui_loop::notify_schedule();
     }
 
     pub fn add_input_listener(&self, listener: InputListener) -> ListenerId {

@@ -156,6 +156,19 @@ fn extra_models_are_not_in_the_upstream_catalog() {
 }
 
 #[test]
+fn antigravity_bundles_gemini_4_with_its_supported_thinking_levels() {
+    for (suffix, extra) in [("neon", true), ("hydrogen", true), ("carbon", false), ("argon", false)] {
+        let model = find("google-antigravity", &format!("gemini-4-{suffix}"));
+        assert_eq!(model.api, "antigravity-acp");
+        let levels = model.thinking_level_map.as_ref().unwrap();
+        for level in ["low", "medium", "high"] {
+            assert_eq!(levels[level].as_deref(), Some(level));
+        }
+        assert_eq!(levels["xhigh"].as_deref(), extra.then_some("extra_high"));
+    }
+}
+
+#[test]
 fn image_models_deserialize_with_output_modalities() {
     let image = find("openrouter", "black-forest-labs/flux.2-flex");
     assert_eq!(image.model_type.as_deref(), Some("image"));

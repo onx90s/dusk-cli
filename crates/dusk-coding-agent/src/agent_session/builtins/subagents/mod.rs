@@ -27,6 +27,7 @@ use crate::session::SessionManager;
 mod budget;
 mod manager;
 mod mentions;
+mod model;
 mod registry;
 mod repo;
 mod store;
@@ -38,11 +39,11 @@ pub(in crate::agent_session) use manager::Manager;
 pub(super) use manager::{Control, ControlTool};
 #[cfg(test)]
 use mentions::agent_mention_ranges;
+#[cfg(test)]
+use model::worker_model;
+use model::{ensure_native_auth, native_provider, worker_model_with_thinking, worker_thinking};
 use repo::repo_tools;
-use worker::{
-    Task, Worker, apply_definition, ensure_native_auth, inherited_context, native_provider, resolve_worker_cwd,
-    valid_name, worker_model, worker_thinking,
-};
+use worker::{Task, Worker, apply_definition, inherited_context, resolve_worker_cwd, valid_name};
 
 pub(super) const EXTENSION_NAME: &str = "subagents";
 pub(super) const TOOL_NAME: &str = "Agent";
@@ -117,8 +118,9 @@ impl SubagentTool {
             .transpose()?
             .unwrap_or_default();
         let use_cheapest = session.settings().subagent_use_cheapest_model();
-        let model = worker_model(runtime, &fallback, task.model.as_deref(), use_cheapest)?;
-        let requested_thinking = task.thinking.or(session.settings().subagent_thinking_level());
+        let (model, inferred_thinking) =
+            worker_model_with_thinking(runtime, &fallback, task.model.as_deref(), use_cheapest)?;
+        let requested_thinking = task.thinking.or(inferred_thinking).or(session.settings().subagent_thinking_level());
         let thinking = requested_thinking
             .map(|level| pi_ai::models::clamp_thinking_level(&model, level))
             .unwrap_or_else(|| worker_thinking(&model));
@@ -202,7 +204,10 @@ impl Drop for ForegroundRun {
 fn background_result(job: &manager::Job) -> AgentToolResult {
     let status = job.status();
     AgentToolResult::text(format!(
-        "Subagent @{} is {status} in background. Its result will arrive automatically. Continue independent work or tell the user you are waiting for the subagent.", job.display_name()
+        "Subagent @{} ({}/{}) is {status} in background. Its result will arrive automatically. Continue independent work or tell the user you are waiting for the subagent.",
+        job.display_name(),
+        job.provider,
+        job.model
     ))
     .with_details(json!({"id":job.id, "name":job.name(), "status":status, "provider":job.provider, "model":job.model, "thinking":job.thinking}))
 }
@@ -319,7 +324,7 @@ impl AgentTool for SubagentTool {
     }
 
     fn description(&self) -> &str {
-        "Delegate self-contained repository research to a read-only subagent. For an explicit delegation request with enough context, use Agent as the first tool call. Background results arrive automatically. Use foreground mode when the next step needs the result."
+        "Delegate self-contained repository research to a read-only subagent. For an explicit delegation request with enough context, use Agent as the first tool call (you can launch multiple subagents in parallel in one turn). Background results arrive automatically. Use foreground mode when the next step needs the result."
     }
 
     fn parameters(&self) -> Value {
@@ -331,7 +336,7 @@ impl AgentTool for SubagentTool {
                 "description": {"type":"string", "description":"Short task label"},
                 "subagent_type": {"type":"string", "description":"general-purpose, Explore, Plan, or a configured Markdown agent"},
                 "model": {"type":"string",
-                    "description":"Optional provider/model identifier. Defaults to the cheapest configured subscription model (e.g. opencode-go/deepseek-v4.1-flash) unless disabled in settings, or the compatible parent model."},
+                    "description":"Optional model override. Leave omitted to keep the default worker model (cheapest configured subscription model, e.g. opencode-go/deepseek-v4.1-flash, unless disabled in settings). Set this only when the user explicitly requests a specific model; accepts either provider/model or a short/natural name such as \"deepseek\", \"opus 5.5\", \"sonnet 5.5\", or \"gpt-6.2-sol\" (resolved automatically against configured providers, optionally with :thinking suffix)."},
                 "thinking": {"type":"string", "enum": ThinkingLevel::ALL.iter().map(|level| level.as_str()).collect::<Vec<_>>(),
                     "description":"Optional reasoning effort. Limited to the levels supported by the selected model."},
                 "max_turns": {"type":"integer",
@@ -366,7 +371,7 @@ impl AgentTool for SubagentTool {
 
     fn prompt_guidelines(&self) -> Vec<String> {
         vec![
-            "Call Agent directly as the first tool call when the user explicitly requests a subagent and the assignment is clear. Pass the task in prompt and give the worker a distinct name. Use /agents or list_subagents to inspect existing workers.".into(),
+            "Call Agent directly as the first tool call when the user explicitly requests one or more subagents and the assignment is clear (issue multiple Agent calls in parallel in the same turn when several subagents are requested). Pass the task in prompt and give each worker a distinct name. Leave model omitted to keep the default worker model unless the user asks for specific models; when they do, pass the requested model name directly in model (e.g. \"deepseek\", \"opus 5.5\", \"sonnet 5.5\") without running commands to look up model IDs. Use /agents or list_subagents to inspect existing workers.".into(),
         ]
     }
 

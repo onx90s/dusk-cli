@@ -71,7 +71,8 @@ pub(crate) fn char_len_at(s: &str, pos: usize) -> usize {
     s[pos..].chars().next().map_or(1, char::len_utf8)
 }
 
-/// Removes ANSI, OSC, and APC control sequences while keeping visible text.
+/// Removes ANSI, OSC, and APC control sequences while keeping visible text
+/// (including the payload of Kitty OSC 66 text-sizing sequences).
 pub fn strip_terminal_sequences(s: &str) -> String {
     if !s.contains('\x1b') {
         return s.to_string();
@@ -81,6 +82,10 @@ pub fn strip_terminal_sequences(s: &str) -> String {
     while i < s.len() {
         let length = ansi_code_length(s, i);
         if length > 0 {
+            let code = &s[i..i + length];
+            if let Some(seq) = crate::text_sizing::parse_osc66(code) {
+                result.push_str(seq.payload);
+            }
             i += length;
             continue;
         }

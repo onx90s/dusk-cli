@@ -58,7 +58,7 @@ pub(super) fn abort_message(retry_attempt: u32) -> String {
 pub(super) fn is_background_tool(name: &str) -> bool {
     let bare = name.rsplit("__").next().unwrap_or(name);
     let bare = bare.strip_prefix("pi_").unwrap_or(bare);
-    matches!(bare, "memory" | "get_subagent_result" | "list_subagents")
+    matches!(bare, "get_subagent_result" | "list_subagents")
 }
 
 impl InteractiveMode {

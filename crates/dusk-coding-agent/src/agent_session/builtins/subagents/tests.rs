@@ -816,3 +816,215 @@ fn custom_definition_prompt_modes_prioritize_agent_instructions() {
     assert!(prompt.contains("Respond using strict custom format."));
     assert!(prompt.contains("these instructions take precedence"));
 }
+
+#[tokio::test]
+async fn worker_model_resolves_natural_names_and_keeps_deepseek_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let models_path = dir.path().join("models.json");
+    fs::write(
+        &models_path,
+        json!({"providers":{
+            "opencode-go":{"baseUrl":"http://unused", "api":"openai-completions", "models":[
+                {"id":"deepseek-v4.1-flash", "name":"DeepSeek V4.1 Flash", "contextWindow":128000, "maxTokens":8192, "reasoning":true, "cost":{"input":0.15,"output":0.6,"cacheRead":0.003,"cacheWrite":0}},
+                {"id":"deepseek-v4-pro", "name":"DeepSeek V4 Pro", "contextWindow":128000, "maxTokens":8192, "reasoning":true, "cost":{"input":1.0,"output":3.0,"cacheRead":0.1,"cacheWrite":0}},
+                {"id":"qwen4-max", "name":"Qwen 4 Max", "contextWindow":128000, "maxTokens":8192, "reasoning":true, "cost":{"input":1.0,"output":3.0,"cacheRead":0.1,"cacheWrite":0}}
+            ]},
+            "anthropic":{"baseUrl":"http://unused", "api":"anthropic-messages", "models":[
+                {"id":"claude-opus-5", "name":"Claude Opus 5", "contextWindow":200000, "maxTokens":16000, "reasoning":true, "cost":{"input":4.0,"output":20.0,"cacheRead":0.2,"cacheWrite":5.0}},
+                {"id":"claude-opus-5-5", "name":"Claude Opus 5.5", "contextWindow":200000, "maxTokens":16000, "reasoning":true, "cost":{"input":4.0,"output":20.0,"cacheRead":0.2,"cacheWrite":5.0}},
+                {"id":"claude-sonnet-5-5", "name":"Claude Sonnet 5.5", "contextWindow":200000, "maxTokens":16000, "reasoning":true, "cost":{"input":3.0,"output":15.0,"cacheRead":0.2,"cacheWrite":3.75}},
+                {"id":"claude-opus-4-5-20251101", "name":"Claude Opus 4.5", "contextWindow":200000, "maxTokens":16000, "reasoning":true, "cost":{"input":4.0,"output":20.0,"cacheRead":0.2,"cacheWrite":5.0}}
+            ]},
+            "openai-codex":{"baseUrl":"http://unused", "api":"openai-codex-responses", "models":[
+                {"id":"gpt-6.2-astra", "name":"GPT-6.2 Astra", "contextWindow":200000, "maxTokens":16000, "reasoning":true, "cost":{"input":2.0,"output":8.0,"cacheRead":0.2,"cacheWrite":0}},
+                {"id":"gpt-6.2-sol", "name":"GPT-6.2 Sol", "contextWindow":500000, "maxTokens":16000, "reasoning":true, "cost":{"input":2.0,"output":8.0,"cacheRead":0.2,"cacheWrite":0}}
+            ]},
+            "opencode":{"baseUrl":"http://unused", "api":"openai-completions", "models":[
+                {"id":"deepseek-v4.1-flash", "name":"DeepSeek V4.1 Flash", "contextWindow":128000, "maxTokens":8192, "reasoning":true},
+                {"id":"deepseek-v4.1-flash-free", "name":"DeepSeek V4.1 Flash Free", "contextWindow":128000, "maxTokens":8192, "reasoning":true},
+                {"id":"deepseek-v4.1-flash-ultra-fast", "name":"DeepSeek V4.1 Flash Ultra Fast", "contextWindow":128000, "maxTokens":8192, "reasoning":true},
+                {"id":"claude-opus-5-5", "name":"Claude Opus 5.5", "contextWindow":200000, "maxTokens":16000, "reasoning":true},
+                {"id":"claude-sonnet-5-5", "name":"Claude Sonnet 5.5", "contextWindow":200000, "maxTokens":16000, "reasoning":true},
+                {"id":"gemini-4-neon", "name":"Gemini 4 Neon", "contextWindow":1000000, "maxTokens":65536, "reasoning":true}
+            ]},
+            "google-antigravity":{"baseUrl":"acp://antigravity", "api":"antigravity-acp", "models":[
+                {"id":"claude-opus-5-5", "name":"Claude Opus 5.5", "contextWindow":200000, "maxTokens":16000, "reasoning":true},
+                {"id":"gemini-4-neon", "name":"Gemini 4 Neon", "contextWindow":1000000, "maxTokens":65536, "reasoning":true}
+            ]},
+            "xai":{"baseUrl":"http://unused", "api":"openai-completions", "models":[
+                {"id":"grok-4.7", "name":"Grok 4.7", "contextWindow":256000, "maxTokens":16000, "reasoning":true}
+            ]}
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    let key = || Credential::ApiKey(ApiKeyCredential { key: Some("k".into()), env: None });
+    let runtime = ModelRuntime::create(ModelRuntimeOptions {
+        models_path,
+        credentials: Arc::new(InMemoryCredentialStore::new(BTreeMap::from([
+            ("opencode-go".into(), key()),
+            ("anthropic".into(), key()),
+            ("openai-codex".into(), key()),
+            ("opencode".into(), key()),
+            ("google-antigravity".into(), key()),
+        ]))),
+        oauth: None,
+        credential_env: Arc::new(|_: &str| None::<String>),
+    })
+    .await;
+    let parent = runtime.get_model("google-antigravity", "gemini-4-neon").unwrap();
+
+    // Default remains opencode-go/deepseek-v4.1-flash when omitted or "default".
+    for req in [None, Some("default"), Some("auto")] {
+        let (picked, thinking) = worker_model_with_thinking(&runtime, &parent, req, true).unwrap();
+        assert_eq!(
+            (picked.provider.as_str(), picked.id.as_str(), thinking),
+            ("opencode-go", "deepseek-v4.1-flash", None)
+        );
+    }
+
+    // Natural/shorthand names resolve deterministically without provider prefixes.
+    let cases = [
+        ("deepseek", ("opencode-go", "deepseek-v4.1-flash")),
+        ("deepseek v4.1 flash", ("opencode-go", "deepseek-v4.1-flash")),
+        ("deepseek 4.1", ("opencode-go", "deepseek-v4.1-flash")),
+        ("deepseek pro", ("opencode-go", "deepseek-v4-pro")),
+        ("opus 5.5", ("anthropic", "claude-opus-5-5")),
+        ("opus-5.5", ("anthropic", "claude-opus-5-5")),
+        ("claude opus 5.5", ("anthropic", "claude-opus-5-5")),
+        ("claude-opus-5-5", ("anthropic", "claude-opus-5-5")),
+        ("opus", ("anthropic", "claude-opus-5-5")),
+        ("opus 5", ("anthropic", "claude-opus-5")),
+        ("sonnet 5.5", ("anthropic", "claude-sonnet-5-5")),
+        ("sonnet-5.5", ("anthropic", "claude-sonnet-5-5")),
+        ("sonnet", ("anthropic", "claude-sonnet-5-5")),
+        ("gpt 6.2", ("openai-codex", "gpt-6.2-sol")),
+        ("openai/gpt-6.2-sol", ("openai-codex", "gpt-6.2-sol")),
+        ("gemini 4 neon", ("opencode", "gemini-4-neon")),
+        ("qwen 4 max", ("opencode-go", "qwen4-max")),
+        ("opencode/claude-opus-5-5", ("opencode", "claude-opus-5-5")),
+        ("anthropic/opus 5.5", ("anthropic", "claude-opus-5-5")),
+    ];
+    for (input, expected) in cases {
+        let picked = worker_model(&runtime, &parent, Some(input), true)
+            .unwrap_or_else(|error| panic!("failed to resolve {input:?}: {error}"));
+        assert_eq!((picked.provider.as_str(), picked.id.as_str()), expected, "input={input:?}");
+    }
+
+    // Inline `:thinking` suffix is extracted alongside natural model names.
+    let (picked, thinking) = worker_model_with_thinking(&runtime, &parent, Some("opus 5.5:high"), true).unwrap();
+    assert_eq!((picked.provider.as_str(), picked.id.as_str()), ("anthropic", "claude-opus-5-5"));
+    assert_eq!(thinking, Some(ThinkingLevel::High));
+
+    // Explicit ACP provider fails cleanly and suggests the native equivalent.
+    let acp_err = worker_model(&runtime, &parent, Some("google-antigravity/claude-opus-5-5"), true).unwrap_err();
+    assert!(acp_err.to_string().contains("antigravity-acp"), "{acp_err}");
+    assert!(acp_err.to_string().contains("anthropic/claude-opus-5-5"), "{acp_err}");
+
+    // Unauthenticated explicit provider reports missing credentials.
+    let cred_err = worker_model(&runtime, &parent, Some("xai/grok-4.7"), true).unwrap_err();
+    assert!(cred_err.to_string().contains("configured credentials for xai"), "{cred_err}");
+
+    // Unmatched version fails with available suggestions rather than silently picking another version.
+    let missing_err = worker_model(&runtime, &parent, Some("opus 99"), true).unwrap_err();
+    assert!(missing_err.to_string().contains("is unavailable"), "{missing_err}");
+    assert!(missing_err.to_string().contains("anthropic/claude-opus-5-5"), "{missing_err}");
+}
+
+#[tokio::test]
+async fn parallel_subagents_resolve_distinct_requested_models_and_keep_default() {
+    let _faux = FAUX_LOCK.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config");
+    let repo = dir.path().join("repo");
+    fs::create_dir(&config).unwrap();
+    fs::create_dir(&repo).unwrap();
+    let models_path = config.join("models.json");
+    fs::write(
+        &models_path,
+        json!({"providers":{
+            "opencode-go":{"baseUrl":"http://unused", "api":API, "models":[
+                {"id":"deepseek-v4.1-flash", "name":"DeepSeek V4.1 Flash", "contextWindow":8000, "maxTokens":4000, "reasoning":true}
+            ]},
+            "anthropic":{"baseUrl":"http://unused", "api":API, "models":[
+                {"id":"claude-opus-5-5", "name":"Claude Opus 5.5", "contextWindow":8000, "maxTokens":4000, "reasoning":true},
+                {"id":"claude-sonnet-5-5", "name":"Claude Sonnet 5.5", "contextWindow":8000, "maxTokens":4000, "reasoning":true}
+            ]}
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    let key = || Credential::ApiKey(ApiKeyCredential { key: Some("k".into()), env: None });
+    let runtime = Arc::new(
+        ModelRuntime::create(ModelRuntimeOptions {
+            models_path,
+            credentials: Arc::new(InMemoryCredentialStore::new(BTreeMap::from([
+                ("opencode-go".into(), key()),
+                ("anthropic".into(), key()),
+            ]))),
+            oauth: None,
+            credential_env: Arc::new(|_: &str| None::<String>),
+        })
+        .await,
+    );
+    let provider = FauxProvider::new([
+        FauxResponse::text("deepseek report"),
+        FauxResponse::text("opus report"),
+        FauxResponse::text("sonnet report"),
+        FauxResponse::text("default report"),
+    ]);
+    pi_ai::register_api_provider(API, provider);
+    let mut loader_opts = ResourceLoaderOptions::new(&repo, &config);
+    loader_opts.home = dir.path().to_path_buf();
+    loader_opts.builtin_extensions = vec![EXTENSION_NAME.into()];
+    let mut loader = ResourceLoader::new(loader_opts);
+    loader.reload();
+    let services = AgentSessionServices {
+        cwd: repo.clone(),
+        agent_dir: config,
+        settings: Arc::new(SettingsManager::in_memory(json!({}))),
+        model_runtime: runtime.clone(),
+        resource_loader: Arc::new(std::sync::Mutex::new(loader)),
+        diagnostics: Vec::new(),
+    };
+    let mut create = CreateAgentSessionOptions::new(services, SessionManager::in_memory(&repo));
+    create.model = Some(runtime.get_model("anthropic", "claude-opus-5-5").unwrap());
+    let session = create_agent_session(create).await.unwrap().session;
+    let tool = session.tool(TOOL_NAME).unwrap();
+
+    let (r1, r2, r3, r4) = tokio::join!(
+        tool.execute(
+            "c1",
+            json!({"prompt":"Task 1","name":"w-deepseek","model":"deepseek","run_in_background":false}),
+            CancellationToken::new(),
+            Arc::new(|_| {})
+        ),
+        tool.execute(
+            "c2",
+            json!({"prompt":"Task 2","name":"w-opus","model":"opus 5.5","run_in_background":false}),
+            CancellationToken::new(),
+            Arc::new(|_| {})
+        ),
+        tool.execute(
+            "c3",
+            json!({"prompt":"Task 3","name":"w-sonnet","model":"sonnet 5.5","run_in_background":false}),
+            CancellationToken::new(),
+            Arc::new(|_| {})
+        ),
+        tool.execute(
+            "c4",
+            json!({"prompt":"Task 4","name":"w-default","run_in_background":false}),
+            CancellationToken::new(),
+            Arc::new(|_| {})
+        ),
+    );
+    let d1 = r1.unwrap().details.unwrap();
+    let d2 = r2.unwrap().details.unwrap();
+    let d3 = r3.unwrap().details.unwrap();
+    let d4 = r4.unwrap().details.unwrap();
+    assert_eq!((d1["provider"].as_str(), d1["model"].as_str()), (Some("opencode-go"), Some("deepseek-v4.1-flash")));
+    assert_eq!((d2["provider"].as_str(), d2["model"].as_str()), (Some("anthropic"), Some("claude-opus-5-5")));
+    assert_eq!((d3["provider"].as_str(), d3["model"].as_str()), (Some("anthropic"), Some("claude-sonnet-5-5")));
+    assert_eq!((d4["provider"].as_str(), d4["model"].as_str()), (Some("opencode-go"), Some("deepseek-v4.1-flash")));
+    pi_ai::unregister_api_provider(API);
+}

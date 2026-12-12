@@ -7,43 +7,49 @@ use std::sync::LazyLock;
 use termimad::crossterm::style::{Attribute, Color};
 use termimad::{CompoundStyle, MadSkin};
 
+use crate::terminal_image::get_capabilities;
 use crate::utils::{visible_width, wrap_text_with_ansi};
 
 const SENTINEL: &str = "\u{0}";
 
-struct SkinStyles {
-    bullet: char,
+struct SkinPalette {
     header_opens: [String; 4],
     code_open: String,
     border_open: String,
+    lang_open: String,
 }
 
-const CODE_CLOSE: &str = "\x1b[22;39;49m";
+struct SkinStyles {
+    bullet: char,
+    truecolor: SkinPalette,
+    ansi256: SkinPalette,
+}
+
+const CODE_CLOSE: &str = "\x1b[39;49m";
 const HEADER_CLOSES: [&str; 4] = ["\x1b[22;24;39m", "\x1b[22;39m", "\x1b[22;39m", "\x1b[22m"];
 
-static SKIN_STYLES: LazyLock<SkinStyles> = LazyLock::new(|| {
+fn build_palette(h1: Color, h2: Color, h3: Color, code_bg: Color, border_fg: Color, lang_fg: Color) -> SkinPalette {
     let mut skin = MadSkin::default_dark();
 
-    // Distinct visual hierarchy for H1 / H2 / H3 / H4+: always bold, distinct accent colors,
-    // and underline on H1.
-    skin.headers[0].compound_style = CompoundStyle::with_fg(Color::AnsiValue(51));
+    // Monochrome hierarchy carried by weight and brightness, not hue: H1 brightest (bold +
+    // underline), H2 bright (bold), H3 soft gray (bold), H4+ theme heading (bold).
+    skin.headers[0].compound_style = CompoundStyle::with_fg(h1);
     skin.headers[0].compound_style.add_attr(Attribute::Bold);
     skin.headers[0].compound_style.add_attr(Attribute::Underlined);
 
-    skin.headers[1].compound_style = CompoundStyle::with_fg(Color::AnsiValue(117));
+    skin.headers[1].compound_style = CompoundStyle::with_fg(h2);
     skin.headers[1].compound_style.add_attr(Attribute::Bold);
 
-    skin.headers[2].compound_style = CompoundStyle::with_fg(Color::AnsiValue(159));
+    skin.headers[2].compound_style = CompoundStyle::with_fg(h3);
     skin.headers[2].compound_style.add_attr(Attribute::Bold);
 
     skin.headers[3].compound_style = CompoundStyle::default();
     skin.headers[3].compound_style.add_attr(Attribute::Bold);
 
-    // Code block box: distinct dark slate background + bold text.
-    skin.code_block.compound_style = CompoundStyle::with_bg(Color::AnsiValue(236));
-    skin.code_block.compound_style.add_attr(Attribute::Bold);
-
-    let border_style = CompoundStyle::new(Some(Color::AnsiValue(245)), Some(Color::AnsiValue(236)), Default::default());
+    // Code block box: neutral near-black surface with regular weight so syntax colors read crisply.
+    skin.code_block.compound_style = CompoundStyle::with_bg(code_bg);
+    let border_style = CompoundStyle::new(Some(border_fg), Some(code_bg), Default::default());
+    let lang_style = CompoundStyle::new(Some(lang_fg), Some(code_bg), Default::default());
 
     let header_opens = [
         extract_prefix(&skin.headers[0].compound_style),
@@ -51,11 +57,38 @@ static SKIN_STYLES: LazyLock<SkinStyles> = LazyLock::new(|| {
         extract_prefix(&skin.headers[2].compound_style),
         extract_prefix(&skin.headers[3].compound_style),
     ];
-    let code_open = extract_prefix(&skin.code_block.compound_style);
-    let border_open = extract_prefix(&border_style);
+    SkinPalette {
+        header_opens,
+        code_open: extract_prefix(&skin.code_block.compound_style),
+        border_open: extract_prefix(&border_style),
+        lang_open: extract_prefix(&lang_style),
+    }
+}
 
-    SkinStyles { bullet: skin.bullet.nude_char(), header_opens, code_open, border_open }
+static SKIN_STYLES: LazyLock<SkinStyles> = LazyLock::new(|| {
+    let skin = MadSkin::default_dark();
+    let truecolor = build_palette(
+        Color::Rgb { r: 244, g: 244, b: 245 },
+        Color::Rgb { r: 228, g: 228, b: 231 },
+        Color::Rgb { r: 196, g: 196, b: 202 },
+        Color::Rgb { r: 18, g: 18, b: 20 },
+        Color::Rgb { r: 46, g: 46, b: 51 },
+        Color::Rgb { r: 113, g: 113, b: 122 },
+    );
+    let ansi256 = build_palette(
+        Color::AnsiValue(255),
+        Color::AnsiValue(253),
+        Color::AnsiValue(251),
+        Color::AnsiValue(233),
+        Color::AnsiValue(236),
+        Color::AnsiValue(243),
+    );
+    SkinStyles { bullet: skin.bullet.nude_char(), truecolor, ansi256 }
 });
+
+fn active_palette() -> &'static SkinPalette {
+    if get_capabilities().true_color { &SKIN_STYLES.truecolor } else { &SKIN_STYLES.ansi256 }
+}
 
 fn extract_prefix(style: &CompoundStyle) -> String {
     let rendered = format!("{}", style.apply_to(SENTINEL));
@@ -70,21 +103,25 @@ pub(super) fn unordered_bullet_char() -> char {
 /// Apply `MadSkin` heading style (bold, level-distinct color, and underline for H1) to `text`,
 /// closing with selective SGR codes so outer styles (e.g. blockquote background) stay intact.
 pub(super) fn style_heading(depth: usize, text: &str) -> String {
-    let idx = depth.saturating_sub(1).min(SKIN_STYLES.header_opens.len() - 1);
-    let open = SKIN_STYLES.header_opens[idx].as_str();
+    let palette = active_palette();
+    let idx = depth.saturating_sub(1).min(palette.header_opens.len() - 1);
+    let open = palette.header_opens[idx].as_str();
     let close = HEADER_CLOSES[idx];
     format!("{open}{text}{close}")
 }
 
-/// Render a fenced/indented code block inside a full-width box with distinct ANSI background,
-/// bold text, and 1-column horizontal padding. Every emitted line satisfies `visible_width <= width`.
+/// Render a fenced/indented code block inside a full-width box with a subtle obsidian surface,
+/// hairline rounded borders, and 1-column horizontal padding. Every emitted line satisfies
+/// `visible_width <= width`.
 pub(super) fn render_code_block_box(lang: &str, raw_lines: &[String], width: usize) -> Vec<String> {
     if width == 0 {
         return Vec::new();
     }
+    let palette = active_palette();
     let box_width = width;
-    let code_open = SKIN_STYLES.code_open.as_str();
-    let border_open = SKIN_STYLES.border_open.as_str();
+    let code_open = palette.code_open.as_str();
+    let border_open = palette.border_open.as_str();
+    let lang_open = palette.lang_open.as_str();
     let mut out = Vec::new();
 
     if box_width < 5 {
@@ -111,7 +148,7 @@ pub(super) fn render_code_block_box(lang: &str, raw_lines: &[String], width: usi
         let label = format!(" {trimmed} ");
         let label_w = visible_width(&label);
         let fill_len = box_width.saturating_sub(3 + label_w);
-        out.push(format!("{border_open}╭─{code_open}{label}{border_open}{}╮{CODE_CLOSE}", "─".repeat(fill_len)));
+        out.push(format!("{border_open}╭─{lang_open}{label}{border_open}{}╮{CODE_CLOSE}", "─".repeat(fill_len)));
     } else {
         out.push(format!("{border_open}╭{}╮{CODE_CLOSE}", "─".repeat(box_width.saturating_sub(2))));
     }
@@ -146,7 +183,6 @@ fn reapply_code_style(segment: &str, code_open: &str) -> String {
         .replace("\x1b[0m", &format!("\x1b[0m{code_open}"))
         .replace("\x1b[m", &format!("\x1b[m{code_open}"))
         .replace("\x1b[49m", &format!("\x1b[49m{code_open}"))
-        .replace("\x1b[22m", &format!("\x1b[22m{code_open}"))
 }
 
 fn truncate_plain(text: &str, max_width: usize) -> String {

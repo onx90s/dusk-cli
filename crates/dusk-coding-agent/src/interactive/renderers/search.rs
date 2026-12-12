@@ -212,7 +212,7 @@ fn web_call(
     let (marker, color, status) = if context.is_error {
         ("×", ThemeColor::Error, "Failed".to_string())
     } else if pending {
-        (Loader::FIRST_FRAME, ThemeColor::Accent, running.to_string())
+        (Loader::default_first_frame(), ThemeColor::Accent, running.to_string())
     } else if !context.is_partial {
         let status = context
             .duration_ms

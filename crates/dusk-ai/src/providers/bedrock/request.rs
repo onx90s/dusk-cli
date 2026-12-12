@@ -182,7 +182,7 @@ fn tool_config(
         specs.iter().filter(|(_, strict, _)| *strict).map(|(_, _, schema)| union_parameters(schema)).sum();
     if unions > MAX_STRICT_UNION_PARAMETERS {
         for (tool, strict, schema) in specs.iter_mut().filter(|(tool, strict, _)| *strict && !requires_strict(tool)) {
-            (*strict, *schema) = (false, tool.parameters.clone());
+            (*strict, *schema) = (false, json_schema_tool_parameters(tool, false));
         }
     }
     let preferred_strict_tools =

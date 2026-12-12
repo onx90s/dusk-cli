@@ -13,7 +13,7 @@ use tokio::sync::RwLock as AsyncRwLock;
 use tokio::task::JoinHandle;
 
 const PROD_ENDPOINT: &str = "https://cloudcode-pa.googleapis.com";
-const DAILY_ENDPOINT: &str = "https://daily-cloudcode-pa.googleapis.com";
+pub(crate) const DAILY_ENDPOINT: &str = "https://daily-cloudcode-pa.googleapis.com";
 const GOOGLE_ONE_AI_CREDIT: &str = "GOOGLE_ONE_AI";
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;

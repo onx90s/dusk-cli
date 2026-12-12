@@ -155,6 +155,26 @@ async fn openrouter_lists_the_keys_models_from_the_configured_base_url() {
 }
 
 #[tokio::test]
+async fn antigravity_discovers_account_models_without_the_upstream_catalog() {
+    let server = TestServer::start(|_| TestReply::status(503, "upstream unavailable")).await;
+    let seen = Arc::default();
+    let provider = PersonalizedCatalog::new(
+        "google-antigravity",
+        ["gemini-4-neon", "gemini-4-hydrogen"].map(|id| model("google-antigravity", id)).into(),
+        keep(&["gemini-4-hydrogen"], &seen),
+    )
+    .with_catalog(Some(&server.url), None)
+    .with_client(client());
+    let publisher = RecordingPublisher::new(None);
+    refresh_with(&provider, &publisher, Some(&key("acp-test")), true, true).await.unwrap();
+    assert!(server.requests().is_empty());
+    assert_eq!(*seen.lock().unwrap(), ["key=acp-test", "gemini-4-neon", "gemini-4-hydrogen"]);
+    assert_eq!(ids(&provider.models()), ["gemini-4-hydrogen"], "only the account's model is offered live");
+    let saved = publisher.stored().unwrap();
+    assert_eq!(ids(&saved.models), ["gemini-4-hydrogen"]);
+}
+
+#[tokio::test]
 async fn opencode_go_uses_the_live_catalog_and_restores_it_offline() {
     let server = TestServer::start(|request| match request.path() {
         "/go/v1/models" => TestReply::json(&json!({"data": [

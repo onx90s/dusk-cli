@@ -90,6 +90,7 @@ pub mod terminal_colors;
 pub mod terminal_image;
 #[cfg(feature = "testing")]
 pub mod testing;
+pub mod text_sizing;
 pub mod tui;
 pub mod ui_loop;
 pub mod undo_stack;

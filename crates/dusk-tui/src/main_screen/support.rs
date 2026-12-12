@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 
 use crate::terminal_image::{delete_kitty_image, is_image_line};
+use crate::text_sizing::scaled_text_rows;
 use crate::utils::visible_width;
 
 const KITTY_SEQUENCE_PREFIX: &str = "\x1b_G";
@@ -100,9 +101,11 @@ pub(crate) fn delete_kitty_images<'a>(ids: impl IntoIterator<Item = &'a u32>) ->
     ids.into_iter().map(|id| delete_kitty_image(*id)).collect()
 }
 
-/// Rows an image placement reserves below its anchor line: blank rows up to the image height.
-pub(crate) fn kitty_image_reserved_rows(lines: &[String], index: usize, max_index: Option<usize>) -> usize {
-    let rows = extract_kitty_image_rows(lines.get(index).map(String::as_str).unwrap_or(""));
+/// Rows a multi-row block (Kitty image placement or OSC 66 scaled text) reserves below its anchor
+/// line: blank rows up to the block height.
+pub(crate) fn multi_row_reserved_rows(lines: &[String], index: usize, max_index: Option<usize>) -> usize {
+    let line = lines.get(index).map(String::as_str).unwrap_or("");
+    let rows = if is_image_line(line) { extract_kitty_image_rows(line) } else { scaled_text_rows(line) };
     if rows <= 1 {
         return 1;
     }
@@ -110,8 +113,8 @@ pub(crate) fn kitty_image_reserved_rows(lines: &[String], index: usize, max_inde
     let max_rows = rows.min((max_index + 1).saturating_sub(index)).min(lines.len() - index);
     let mut reserved = 1;
     while reserved < max_rows {
-        let line = lines.get(index + reserved).map(String::as_str).unwrap_or("");
-        if is_image_line(line) || visible_width(line) > 0 {
+        let companion = lines.get(index + reserved).map(String::as_str).unwrap_or("");
+        if is_image_line(companion) || scaled_text_rows(companion) > 1 || visible_width(companion) > 0 {
             break;
         }
         reserved += 1;
@@ -119,8 +122,8 @@ pub(crate) fn kitty_image_reserved_rows(lines: &[String], index: usize, max_inde
     reserved
 }
 
-/// Widens a changed line range so it covers every image block it touches.
-pub(crate) fn expand_changed_range_for_kitty_images(
+/// Widens a changed line range so it covers every Kitty image or multi-row scaled-text block it touches.
+pub(crate) fn expand_changed_range_for_multi_row_blocks(
     first_changed: usize,
     last_changed: usize,
     previous: &[String],
@@ -130,11 +133,18 @@ pub(crate) fn expand_changed_range_for_kitty_images(
     let mut last = last_changed;
     for lines in [previous, next] {
         for i in 0..lines.len() {
-            if extract_kitty_image_ids(&lines[i]).is_empty() {
+            let is_kitty_img = !extract_kitty_image_ids(&lines[i]).is_empty();
+            let is_scaled = !is_kitty_img && scaled_text_rows(&lines[i]) > 1;
+            if !is_kitty_img && !is_scaled {
                 continue;
             }
-            let block_end = i + kitty_image_reserved_rows(lines, i, None) - 1;
-            if i >= first_changed || (i <= last_changed && block_end >= first_changed) {
+            let block_end = i + multi_row_reserved_rows(lines, i, None) - 1;
+            let touches = if is_kitty_img {
+                i >= first_changed || (i <= last_changed && block_end >= first_changed)
+            } else {
+                i <= last && block_end >= first
+            };
+            if touches {
                 first = first.min(i);
                 last = last.max(block_end);
             }

@@ -19,6 +19,7 @@ use crate::component::Component;
 use crate::components::scroll_view::StyleFn;
 use crate::line_chunks::LineChunks;
 use crate::terminal_image::is_image_line;
+use crate::text_sizing::{is_scaled_text_line, scaled_text_rows};
 use crate::utils::{apply_background_to_line, flatten_lines, js_trim, visible_width, wrap_text_with_ansi};
 use token::Token;
 
@@ -248,22 +249,46 @@ impl Markdown {
         }
 
         let mut wrapped_lines = Vec::new();
+        let mut companion_remaining = 0usize;
         for line in rendered_lines {
-            if is_image_line(&line) {
+            if companion_remaining > 0 && line.is_empty() {
+                wrapped_lines.push(String::new());
+                companion_remaining -= 1;
+            } else if is_image_line(&line) {
+                companion_remaining = 0;
+                wrapped_lines.push(line);
+            } else if is_scaled_text_line(&line) {
+                companion_remaining = scaled_text_rows(&line).saturating_sub(1);
                 wrapped_lines.push(line);
             } else {
+                companion_remaining = 0;
                 wrapped_lines.extend(wrap_text_with_ansi(&line, content_width));
             }
         }
 
         let margin = " ".repeat(padding_x);
+        let mut pad_companion_remaining = 0usize;
         let content_lines: Vec<String> = wrapped_lines
             .into_iter()
-            .map(
-                |line| {
-                    if is_image_line(&line) { line } else { self.pad_line(&format!("{margin}{line}{margin}"), width) }
-                },
-            )
+            .map(|line| {
+                if pad_companion_remaining > 0 && line.is_empty() {
+                    pad_companion_remaining -= 1;
+                    String::new()
+                } else if is_image_line(&line) {
+                    pad_companion_remaining = 0;
+                    line
+                } else if is_scaled_text_line(&line) {
+                    pad_companion_remaining = scaled_text_rows(&line).saturating_sub(1);
+                    if padding_x > 0 && visible_width(&line) + padding_x <= width {
+                        format!("{margin}{line}")
+                    } else {
+                        line
+                    }
+                } else {
+                    pad_companion_remaining = 0;
+                    self.pad_line(&format!("{margin}{line}{margin}"), width)
+                }
+            })
             .collect();
         let empty_line = self.pad_line(&" ".repeat(width), width);
         let mut result = vec![empty_line.clone(); self.padding_y];

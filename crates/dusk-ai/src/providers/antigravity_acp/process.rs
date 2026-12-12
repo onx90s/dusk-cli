@@ -1,4 +1,4 @@
-//! Finding and starting the Antigravity ACP server that the user installed.
+//! Finding and starting the official Antigravity CLI (`agy`) or the legacy standalone ACP server.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -11,12 +11,28 @@ use tokio::sync::mpsc;
 use super::ccpa_proxy::{CcpaProxy, ObservedCcpaModel};
 use crate::providers::acp::connection::Connection;
 
-const BINARY_NAMES: [&str; 2] = ["agy_acp_server.par", "agy_acp_server.exe"];
+const CLI_BINARY_NAMES: [&str; 2] = ["agy", "agy.exe"];
+const LEGACY_BINARY_NAMES: [&str; 2] = ["agy_acp_server.par", "agy_acp_server.exe"];
 const LOOPBACK: &str = "localhost,127.0.0.1,::1";
 /// The server prints this line, then the Google sign-in URL, to stderr.
 const SIGN_IN_PREFIX: &str = "Open the following link to authenticate the ACP server: ";
 
-pub(crate) const NOT_INSTALLED: &str = "The Antigravity ACP server is not installed. Run /login google-antigravity to install it, or set PI_ANTIGRAVITY_ACP_SERVER to the path of agy_acp_server.";
+pub(crate) const NOT_INSTALLED: &str = "Google Antigravity CLI (agy) is not installed. Run /login google-antigravity to install it, or set AGY_BINARY to the path of agy.";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BinaryKind {
+    /// Official Antigravity CLI (`agy` / `agy.exe`), supporting direct CLI subcommands,
+    /// `stream-json` headless RPC, and built-in `agy acp`.
+    AgyCli,
+    /// Legacy standalone ACP server (`agy_acp_server.par` / `agy_acp_server.exe`).
+    LegacyAcpServer,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ResolvedBinary {
+    pub path: PathBuf,
+    pub kind: BinaryKind,
+}
 
 fn executable(path: &Path) -> bool {
     let Ok(metadata) = path.metadata() else { return false };
@@ -51,34 +67,108 @@ fn expand_home(path: &str, env: &dyn Fn(&str) -> Option<String>) -> PathBuf {
     }
 }
 
-/// `PI_ANTIGRAVITY_ACP_SERVER`, `AGY_ACP_BIN`, the install locations of Google's setup, then `PATH`.
-pub(crate) fn locate(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
-    let mut candidates: Vec<PathBuf> = ["PI_ANTIGRAVITY_ACP_SERVER", "AGY_ACP_BIN"]
-        .iter()
-        .filter_map(|name| env(name).filter(|value| !value.trim().is_empty()))
-        .map(|value| expand_home(value.trim(), env))
-        .collect();
-    for home in home_dirs(env) {
-        candidates.extend(BINARY_NAMES.iter().map(|name| home.join(".local/opt/agy-acp/current").join(name)));
-        candidates.extend(BINARY_NAMES.iter().map(|name| home.join(".local/bin").join(name)));
+fn classify_override(path: &Path, default_kind: BinaryKind) -> BinaryKind {
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return default_kind;
+    };
+    let lower = name.to_ascii_lowercase();
+    if lower == "agy" || lower == "agy.exe" {
+        BinaryKind::AgyCli
+    } else if lower.contains("acp_server") {
+        BinaryKind::LegacyAcpServer
+    } else {
+        default_kind
     }
-    for directory in env("PATH").iter().flat_map(|path| std::env::split_paths(path).collect::<Vec<_>>()) {
-        candidates.extend(BINARY_NAMES.iter().map(|name| directory.join(name)));
-    }
-    candidates.into_iter().find(|candidate| executable(candidate))
 }
 
-/// Google's Linux build without a `#!` line takes `--uid=`.
-fn arguments(binary: &Path) -> Vec<String> {
+/// Locates the Antigravity binary:
+/// 1. Explicit CLI overrides (`PI_ANTIGRAVITY_CLI`, `AGY_BINARY`),
+/// 2. Explicit legacy ACP overrides (`PI_ANTIGRAVITY_ACP_SERVER`, `AGY_ACP_BIN`),
+/// 3. Official `agy` CLI (`~/.local/bin/agy`, `%LOCALAPPDATA%\agy\bin\agy.exe`, `PATH`),
+/// 4. Legacy standalone `agy_acp_server` (`~/.local/opt/agy-acp/current/`, `~/.local/bin/`, `PATH`).
+pub(crate) fn locate_binary(env: &dyn Fn(&str) -> Option<String>) -> Option<ResolvedBinary> {
+    let mut candidates: Vec<ResolvedBinary> = Vec::new();
+    for name in ["PI_ANTIGRAVITY_CLI", "AGY_BINARY"] {
+        if let Some(value) = env(name).filter(|value| !value.trim().is_empty()) {
+            let path = expand_home(value.trim(), env);
+            let kind = classify_override(&path, BinaryKind::AgyCli);
+            candidates.push(ResolvedBinary { path, kind });
+        }
+    }
+    for name in ["PI_ANTIGRAVITY_ACP_SERVER", "AGY_ACP_BIN"] {
+        if let Some(value) = env(name).filter(|value| !value.trim().is_empty()) {
+            let path = expand_home(value.trim(), env);
+            let kind = classify_override(&path, BinaryKind::LegacyAcpServer);
+            candidates.push(ResolvedBinary { path, kind });
+        }
+    }
+    // Official `agy` CLI install paths.
+    for home in home_dirs(env) {
+        for name in CLI_BINARY_NAMES {
+            candidates.push(ResolvedBinary { path: home.join(".local/bin").join(name), kind: BinaryKind::AgyCli });
+        }
+        candidates.push(ResolvedBinary { path: home.join("AppData/Local/agy/bin/agy.exe"), kind: BinaryKind::AgyCli });
+    }
+    if let Some(local_app_data) = env("LOCALAPPDATA").filter(|value| !value.trim().is_empty()) {
+        candidates.push(ResolvedBinary {
+            path: PathBuf::from(local_app_data.trim()).join("agy/bin/agy.exe"),
+            kind: BinaryKind::AgyCli,
+        });
+    }
+    for directory in env("PATH").iter().flat_map(|path| std::env::split_paths(path).collect::<Vec<_>>()) {
+        for name in CLI_BINARY_NAMES {
+            candidates.push(ResolvedBinary { path: directory.join(name), kind: BinaryKind::AgyCli });
+        }
+    }
+    // Legacy standalone ACP server paths.
+    for home in home_dirs(env) {
+        for name in LEGACY_BINARY_NAMES {
+            candidates.push(ResolvedBinary {
+                path: home.join(".local/opt/agy-acp/current").join(name),
+                kind: BinaryKind::LegacyAcpServer,
+            });
+            candidates
+                .push(ResolvedBinary { path: home.join(".local/bin").join(name), kind: BinaryKind::LegacyAcpServer });
+        }
+    }
+    for directory in env("PATH").iter().flat_map(|path| std::env::split_paths(path).collect::<Vec<_>>()) {
+        for name in LEGACY_BINARY_NAMES {
+            candidates.push(ResolvedBinary { path: directory.join(name), kind: BinaryKind::LegacyAcpServer });
+        }
+    }
+    candidates.into_iter().find(|candidate| executable(&candidate.path))
+}
+
+pub(crate) fn locate(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    locate_binary(env).map(|resolved| resolved.path)
+}
+
+/// Arguments for spawning ACP mode on `binary`.
+fn acp_arguments(binary: &ResolvedBinary, ccpa_proxy: Option<&CcpaProxy>) -> Vec<String> {
+    match binary.kind {
+        BinaryKind::AgyCli => {
+            let mut args = vec!["acp".to_string(), "--disable-telemetry".to_string()];
+            if let Some(proxy) = ccpa_proxy {
+                args.push(format!("--cloud_code_endpoint={}", proxy.url));
+            }
+            args
+        }
+        BinaryKind::LegacyAcpServer => legacy_arguments(&binary.path),
+    }
+}
+
+fn starts_with_shebang(binary: &Path) -> bool {
+    use std::io::Read;
+
+    let mut prefix = [0; 2];
+    std::fs::File::open(binary).and_then(|mut file| file.read_exact(&mut prefix)).is_ok_and(|()| prefix == *b"#!")
+}
+
+/// Google's legacy Linux build without a `#!` line takes `--uid=`.
+fn legacy_arguments(binary: &Path) -> Vec<String> {
     #[cfg(target_os = "linux")]
     {
-        use std::io::Read;
-
-        let mut prefix = [0; 2];
-        if !std::fs::File::open(binary)
-            .and_then(|mut file| file.read_exact(&mut prefix))
-            .is_ok_and(|()| prefix == *b"#!")
-        {
+        if !starts_with_shebang(binary) {
             return vec!["--uid=".into()];
         }
     }
@@ -94,6 +184,10 @@ pub(crate) struct Server {
     pub sign_in: mpsc::UnboundedReceiver<String>,
     child: Child,
     ccpa_proxy: Option<CcpaProxy>,
+    /// True only for native legacy `agy_acp_server` binaries backed by our loopback CCPA proxy.
+    /// Official `agy` CLI already exposes Claude models natively in its selector, and test scripts
+    /// should not fabricate models they do not advertise.
+    legacy_claude_fallback: bool,
 }
 
 impl Server {
@@ -115,6 +209,14 @@ impl Server {
         self.ccpa_proxy.as_ref().map(CcpaProxy::observed_models).unwrap_or_default()
     }
 
+    pub(crate) fn allows_legacy_claude_fallback(&self) -> bool {
+        self.legacy_claude_fallback
+    }
+
+    pub(crate) fn has_ccpa_proxy(&self) -> bool {
+        self.ccpa_proxy.is_some()
+    }
+
     pub(crate) fn set_model_override(&self, model: Option<String>) {
         if let Some(proxy) = &self.ccpa_proxy {
             proxy.set_model_override(model);
@@ -134,8 +236,43 @@ pub(crate) fn sign_in_url(line: &str) -> Option<String> {
     url.starts_with("https://").then(|| url.to_string())
 }
 
+/// Environment overrides for an isolated Antigravity account profile.
+///
+/// Legacy `agy_acp_server` stores per-account tokens under `GEMINI_HOME`. Official `agy` CLI uses
+/// the OS keyring by default and ignores `GEMINI_HOME`; setting `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`
+/// switches `agy` to file-based token storage at `$HOME/.gemini/jetski-standalone-oauth-token`, so
+/// redirecting `HOME`/`USERPROFILE` and XDG dirs isolates each account cleanly without touching the
+/// shared OS keyring.
+pub(crate) fn account_env(kind: BinaryKind, gemini_home: Option<&Path>) -> Vec<(&'static str, String)> {
+    let Some(home) = gemini_home else {
+        return Vec::new();
+    };
+    let home_str = home.to_string_lossy().into_owned();
+    let mut vars = vec![("GEMINI_HOME", home_str.clone())];
+    if kind == BinaryKind::AgyCli {
+        vars.push(("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1".to_string()));
+        vars.push(("HOME", home_str.clone()));
+        vars.push(("USERPROFILE", home_str));
+        vars.push(("XDG_CONFIG_HOME", home.join(".config").to_string_lossy().into_owned()));
+        vars.push(("XDG_DATA_HOME", home.join(".local/share").to_string_lossy().into_owned()));
+        vars.push(("XDG_CACHE_HOME", home.join(".cache").to_string_lossy().into_owned()));
+    }
+    vars
+}
+
+pub(crate) fn apply_account_env(command: &mut Command, kind: BinaryKind, gemini_home: Option<&Path>) {
+    for (key, value) in account_env(kind, gemini_home) {
+        command.env(key, value);
+    }
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+}
+
 pub(crate) fn spawn(
-    binary: &Path,
+    binary: &ResolvedBinary,
     cwd: &Path,
     gemini_home: Option<&Path>,
     ccpa_proxy: Option<CcpaProxy>,
@@ -144,9 +281,9 @@ pub(crate) fn spawn(
         Ok(existing) if !existing.is_empty() => format!("{existing},{LOOPBACK}"),
         _ => LOOPBACK.to_string(),
     };
-    let mut command = Command::new(binary);
+    let mut command = Command::new(&binary.path);
     command
-        .args(arguments(binary))
+        .args(acp_arguments(binary, ccpa_proxy.as_ref()))
         .current_dir(cwd)
         .env("NO_PROXY", no_proxy("NO_PROXY"))
         .env("no_proxy", no_proxy("no_proxy"))
@@ -154,10 +291,10 @@ pub(crate) fn spawn(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    if let Some(home) = gemini_home {
-        command.env("GEMINI_HOME", home);
-    }
-    if let Some(proxy) = &ccpa_proxy {
+    apply_account_env(&mut command, binary.kind, gemini_home);
+    if binary.kind == BinaryKind::LegacyAcpServer
+        && let Some(proxy) = &ccpa_proxy
+    {
         command.env("AGY_ACP_CCPA_BASE_URL", &proxy.url);
     }
     #[cfg(unix)]
@@ -175,7 +312,15 @@ pub(crate) fn spawn(
             }
         }
     });
-    Ok(Server { connection: Connection::new(super::LABEL, stdout, stdin), sign_in, child, ccpa_proxy })
+    let legacy_claude_fallback =
+        binary.kind == BinaryKind::LegacyAcpServer && ccpa_proxy.is_some() && !starts_with_shebang(&binary.path);
+    Ok(Server {
+        connection: Connection::new(super::LABEL, stdout, stdin),
+        sign_in,
+        child,
+        ccpa_proxy,
+        legacy_claude_fallback,
+    })
 }
 
 #[cfg(test)]
@@ -201,8 +346,39 @@ mod tests {
             _ => None,
         };
         assert_eq!(locate(&override_missing), Some(binary.clone()));
-        assert!(arguments(&binary).is_empty());
+        assert!(legacy_arguments(&binary).is_empty());
         assert_eq!(locate(&|_: &str| None), None);
+    }
+
+    #[test]
+    fn prefers_agy_cli_over_legacy_server_and_respects_explicit_overrides() {
+        let dir = tempfile::tempdir().unwrap();
+        let agy = dir.path().join("agy");
+        let legacy = dir.path().join("agy_acp_server.par");
+        std::fs::write(&agy, "#!/bin/sh\n").unwrap();
+        std::fs::write(&legacy, "#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&agy, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::set_permissions(&legacy, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let path = dir.path().to_string_lossy().to_string();
+        let from_path = |name: &str| (name == "PATH").then(|| path.clone());
+        assert_eq!(locate_binary(&from_path), Some(ResolvedBinary { path: agy.clone(), kind: BinaryKind::AgyCli }));
+
+        let pinned_legacy = |name: &str| match name {
+            "PI_ANTIGRAVITY_ACP_SERVER" => Some(legacy.to_string_lossy().into_owned()),
+            "PATH" => Some(path.clone()),
+            _ => None,
+        };
+        assert_eq!(
+            locate_binary(&pinned_legacy),
+            Some(ResolvedBinary { path: legacy, kind: BinaryKind::LegacyAcpServer })
+        );
+
+        let args = acp_arguments(&ResolvedBinary { path: agy, kind: BinaryKind::AgyCli }, None);
+        assert_eq!(args, ["acp", "--disable-telemetry"]);
     }
 
     #[test]
@@ -243,9 +419,9 @@ mod tests {
         std::fs::write(&file, b"\x7fELF").unwrap();
         std::fs::OpenOptions::new().write(true).open(&file).unwrap().set_len(1024 * 1024 * 1024).unwrap();
         if cfg!(target_os = "linux") {
-            assert_eq!(arguments(&file), ["--uid="]);
+            assert_eq!(legacy_arguments(&file), ["--uid="]);
         } else {
-            assert!(arguments(&file).is_empty());
+            assert!(legacy_arguments(&file).is_empty());
         }
     }
 
@@ -263,9 +439,9 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         use std::time::Duration;
         let dir = tempfile::tempdir().unwrap();
-        let binary = dir.path().join("agy_acp_server");
-        std::fs::write(&binary, "#!/bin/sh\nsleep 300 &\necho $! > grandchild.pid\nwait\n").unwrap();
-        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let binary = ResolvedBinary { path: dir.path().join("agy_acp_server"), kind: BinaryKind::LegacyAcpServer };
+        std::fs::write(&binary.path, "#!/bin/sh\nsleep 300 &\necho $! > grandchild.pid\nwait\n").unwrap();
+        std::fs::set_permissions(&binary.path, std::fs::Permissions::from_mode(0o755)).unwrap();
         let mut server = spawn(&binary, dir.path(), None, None).unwrap();
         let leader = i32::try_from(server.child.id().unwrap()).unwrap();
         let pid_file = dir.path().join("grandchild.pid");
@@ -296,9 +472,9 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         use std::time::Duration;
         let dir = tempfile::tempdir().unwrap();
-        let binary = dir.path().join("agy_acp_server");
-        std::fs::write(&binary, "#!/bin/sh\nsleep 300 &\necho $! > grandchild.pid\nwait\n").unwrap();
-        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let binary = ResolvedBinary { path: dir.path().join("agy_acp_server"), kind: BinaryKind::LegacyAcpServer };
+        std::fs::write(&binary.path, "#!/bin/sh\nsleep 300 &\necho $! > grandchild.pid\nwait\n").unwrap();
+        std::fs::set_permissions(&binary.path, std::fs::Permissions::from_mode(0o755)).unwrap();
         let server = spawn(&binary, dir.path(), None, None).unwrap();
         let pid_file = dir.path().join("grandchild.pid");
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
@@ -318,5 +494,31 @@ mod tests {
             assert!(tokio::time::Instant::now() < deadline, "the server's child outlived the dropped server");
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
+    }
+
+    #[test]
+    fn account_env_isolates_agy_cli_file_token_storage_and_home() {
+        assert!(account_env(BinaryKind::AgyCli, None).is_empty());
+        assert!(account_env(BinaryKind::LegacyAcpServer, None).is_empty());
+
+        let home = Path::new("/tmp/antigravity-account-2");
+        let legacy = account_env(BinaryKind::LegacyAcpServer, Some(home));
+        assert_eq!(legacy, vec![("GEMINI_HOME", home.to_string_lossy().into_owned())]);
+
+        let cli: std::collections::BTreeMap<&str, String> =
+            account_env(BinaryKind::AgyCli, Some(home)).into_iter().collect();
+        assert_eq!(cli.get("GEMINI_HOME").map(String::as_str), Some("/tmp/antigravity-account-2"));
+        assert_eq!(cli.get("AGY_CLI_FORCE_FILE_TOKEN_STORAGE").map(String::as_str), Some("1"));
+        assert_eq!(cli.get("HOME").map(String::as_str), Some("/tmp/antigravity-account-2"));
+        assert_eq!(cli.get("USERPROFILE").map(String::as_str), Some("/tmp/antigravity-account-2"));
+        assert_eq!(
+            cli.get("XDG_CONFIG_HOME").map(String::as_str),
+            Some(home.join(".config").to_string_lossy().as_ref())
+        );
+        assert_eq!(
+            cli.get("XDG_DATA_HOME").map(String::as_str),
+            Some(home.join(".local/share").to_string_lossy().as_ref())
+        );
+        assert_eq!(cli.get("XDG_CACHE_HOME").map(String::as_str), Some(home.join(".cache").to_string_lossy().as_ref()));
     }
 }

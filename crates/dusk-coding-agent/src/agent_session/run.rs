@@ -26,12 +26,9 @@ impl AgentSession {
             let mut state = lock(&self.state);
             state.failed_response = None;
             state.compaction_continuations = 0;
-            state.recalled_memory = None;
         }
         self.reset_run_turns();
         self.record_selection();
-        let memory_start =
-            if self.memory_enabled() { self.session_manager().leaf_id().map(str::to_owned) } else { None };
         let mut result = self.drive_run(messages).await;
         let (aborted, late_messages) = loop {
             if self.abort_requested() {
@@ -53,7 +50,6 @@ impl AgentSession {
         for message in late_messages {
             self.append_custom_message(message);
         }
-        self.record_work_memory(memory_start.as_deref(), aborted, result.is_err()).await;
         self.emit_agent_settled(aborted).await;
         result
     }
@@ -141,11 +137,7 @@ impl AgentSession {
             }
         }
         self.emit(&AgentSessionEvent::AgentSettled { aborted });
-        {
-            let mut state = lock(&self.state);
-            state.recalled_memory = None;
-            state.emitting_agent_settled = false;
-        }
+        lock(&self.state).emitting_agent_settled = false;
         self.notify_idle();
     }
 

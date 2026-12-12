@@ -42,9 +42,7 @@ pub fn prepare_process(agent_dir: &Path) -> CrashContext {
 /// Wire `dusk update --models` and `dusk update --self` into the package commands.
 pub fn install_update_commands(options: &mut PackageCommandOptions) {
     options.models_update = Some(models_update_fn());
-    if !cfg!(feature = "onx-native") {
-        options.self_update = Some(self_update_fn());
-    }
+    options.self_update = Some(self_update_fn());
 }
 
 /// `dusk update --models`: force-refresh every catalog into `models-store.json`, from

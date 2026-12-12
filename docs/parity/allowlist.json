@@ -385,10 +385,6 @@
   ],
   "settings": [
     {
-      "item": "nativeMemory",
-      "reason": "Dusk-only, global and on by default. Controls recall and recording of local workspace activity. The TUI exposes it as Memory."
-    },
-    {
       "item": "listOverflow",
       "reason": "pi-rust extension: selectable TUI rows can truncate, wrap, or scroll. The /settings menu applies changes live; PI_REDUCED_MOTION=1 disables scrolling."
     },

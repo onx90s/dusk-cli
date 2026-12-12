@@ -5,7 +5,6 @@ Created: 2026-10-29. Last updated: 2026-11-21.
 | Document | Use it when |
 | --- | --- |
 | [../crates/dusk-coding-agent/docs/settings.md](../crates/dusk-coding-agent/docs/settings.md) | You configure list overflow or reduced-motion behavior in selectable TUI lists. |
-| [MEMORIA-NATIVA.md](MEMORIA-NATIVA.md) | You change automatic work memory, local notes, or the background host. |
 | [VOZ.md](VOZ.md) | You build the optional voice feature or install its local models. |
 | [parity/README.md](parity/README.md) | You look for gaps against upstream pi or port an upstream commit. |
 | [parity/GAPS.md](parity/GAPS.md) | You need the open parity gaps and the Dusk CLI extensions. |

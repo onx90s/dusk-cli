@@ -19,25 +19,21 @@ const MARKER_LIFETIME_MS: i64 = 365 * 24 * 3600 * 1000;
 #[derive(Default)]
 pub struct AntigravityAcpOAuth;
 
-/// Asks to install Google's Antigravity ACP server, then installs it.
+/// Asks to install Google's official Antigravity CLI (`agy`), then installs it.
 async fn offer_install(interaction: &dyn AuthInteraction, cancel: &CancellationToken) -> AuthResult<()> {
-    let Some(release) = acp::release() else {
-        return Err(AuthError::other("Google publishes no Antigravity ACP server for this platform"));
+    let Some(platform) = acp::install_platform() else {
+        return Err(AuthError::other("Google publishes no Antigravity CLI build for this platform"));
     };
-    let message = format!(
-        "Dusk needs Google's Antigravity ACP server. Install version {} ({} MB from dl.google.com)?",
-        release.version,
-        release.bytes / 1_000_000
-    );
+    let message = format!("Dusk needs Google's official Antigravity CLI (agy). Install latest release for {platform}?");
     let choice =
         interact::select(interaction, &message, &[("install", "Install"), ("cancel", "Cancel")], cancel).await?;
     if choice != "install" {
         return Err(AuthError::other(acp::NOT_INSTALLED));
     }
     let progress = |message: String| interaction.notify(AuthEvent::Progress { message });
-    let root = acp::install_root().map_err(AuthError::Other)?;
-    let path = acp::install(&root, &release, &progress, cancel).await.map_err(AuthError::Other)?;
-    progress(format!("Installed the Antigravity ACP server at {}", path.display()));
+    let dir = acp::install_dir().map_err(AuthError::Other)?;
+    let path = acp::install_agy(&dir, platform, &progress, cancel).await.map_err(AuthError::Other)?;
+    progress(format!("Installed Antigravity CLI (agy) at {}", path.display()));
     Ok(())
 }
 
@@ -46,12 +42,15 @@ fn marker_with_extra(extra: Map<String, serde_json::Value>) -> OAuthCredential {
     OAuthCredential { refresh: access.clone(), access, expires: now_ms() + MARKER_LIFETIME_MS, extra }
 }
 
-fn marker_for_home(gemini_home: Option<&std::path::Path>) -> OAuthCredential {
+fn marker_for_home(gemini_home: Option<&std::path::Path>, email: Option<String>) -> OAuthCredential {
     let mut extra = Map::new();
     if let Some(home) = gemini_home {
         let value = home.to_string_lossy().into_owned();
         extra.insert("geminiHome".into(), serde_json::Value::String(value.clone()));
         extra.insert("env".into(), serde_json::json!({ "GEMINI_HOME": value }));
+    }
+    if let Some(email) = email.filter(|email| !email.trim().is_empty()) {
+        extra.insert("email".into(), serde_json::Value::String(email));
     }
     marker_with_extra(extra)
 }
@@ -84,9 +83,9 @@ impl OAuthAuth for AntigravityAcpOAuth {
             std::fs::create_dir_all(home)
                 .map_err(|error| AuthError::Storage(format!("Cannot create Antigravity account dir: {error}")))?;
         }
-        interaction.notify(AuthEvent::Progress { message: "Starting the Antigravity ACP server".into() });
-        match acp::login(interaction, &cancel, gemini_home).await {
-            Ok(()) => Ok(marker_for_home(gemini_home)),
+        interaction.notify(AuthEvent::Progress { message: "Signing in to Google Antigravity".into() });
+        match acp::login(interaction, &cancel, gemini_home, options.force_reauth).await {
+            Ok(email) => Ok(marker_for_home(gemini_home, email)),
             Err(_) if cancel.is_cancelled() => Err(AuthError::Cancelled),
             Err(error) => Err(AuthError::Other(error)),
         }

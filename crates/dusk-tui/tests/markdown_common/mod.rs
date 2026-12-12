@@ -11,6 +11,7 @@ use pi_tui::components::{DefaultTextStyle, Markdown, MarkdownOptions, MarkdownTh
 use pi_tui::env::MapEnv;
 use pi_tui::terminal_image::{TerminalCapabilities, reset_capabilities_cache, set_capabilities};
 use pi_tui::testing::VirtualTerminal;
+use pi_tui::text_sizing::set_text_sizing_override;
 use pi_tui::{ComponentRef, Tui, TuiOptions, TuiStopOptions, ui_loop};
 
 pub const BOLD: (u8, u8) = (1, 22);
@@ -100,6 +101,14 @@ impl Capabilities {
     pub fn set(hyperlinks: bool, true_color: bool) -> Self {
         let guard = pi_tui::env::global_state_lock();
         set_capabilities(TerminalCapabilities { images: None, true_color, hyperlinks });
+        set_text_sizing_override(Some(false));
+        Self { _guard: guard }
+    }
+
+    pub fn kitty_text_sizing() -> Self {
+        let guard = pi_tui::env::global_state_lock();
+        set_capabilities(TerminalCapabilities { images: None, true_color: true, hyperlinks: true });
+        set_text_sizing_override(Some(true));
         Self { _guard: guard }
     }
 
@@ -111,6 +120,7 @@ impl Capabilities {
 
 impl Drop for Capabilities {
     fn drop(&mut self) {
+        set_text_sizing_override(None);
         reset_capabilities_cache();
     }
 }

@@ -270,4 +270,8 @@ async fn retry_assistant_call_follows_the_policy() {
         events.last(),
         Some(&RetryEvent::Finished { success: false, retry: 1, final_error: Some("overloaded".into()) })
     );
+
+    assert!(is_account_quota_error("Antigravity ACP: quota exhausted for this account"));
+    assert!(is_account_quota_error("You have exhausted your capacity on this model"));
+    assert!(is_account_quota_error("Model quota reached; resets later"));
 }

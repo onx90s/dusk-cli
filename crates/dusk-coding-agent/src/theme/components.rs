@@ -166,13 +166,6 @@ fn fg(color: ThemeColor) -> StyleFn {
     Rc::new(move |text: &str| theme().fg(color, text))
 }
 
-/// Dark green for markdown emphasis. The bold attribute alone paints bright white in most palettes,
-/// which makes the emphasised words the brightest thing in the transcript; colour marks the emphasis
-/// without pulling the eye away from the message.
-const BOLD_GREEN: (u8, u8, u8) = (46, 139, 87);
-/// Bright green for `attention`, the "look here" style.
-const ATTENTION_GREEN: (u8, u8, u8) = (96, 200, 140);
-
 /// The Markdown component theme (upstream `getMarkdownTheme`).
 pub fn get_markdown_theme() -> MarkdownTheme {
     use ThemeColor::*;
@@ -180,18 +173,15 @@ pub fn get_markdown_theme() -> MarkdownTheme {
         heading: fg(MdHeading),
         link: fg(MdLink),
         link_url: fg(MdLinkUrl),
-        // Inline code is bold: it is the smallest unit the eye must not skip.
-        code: Rc::new(|text: &str| theme().bold(&theme().fg(MdCode, text))),
+        code: fg(MdCode),
         code_block: fg(MdCodeBlock),
         code_block_border: fg(MdCodeBlockBorder),
         quote: fg(MdQuote),
         quote_border: fg(MdQuoteBorder),
         hr: fg(MdHr),
         list_bullet: fg(MdListBullet),
-        bold: Rc::new(|text: &str| theme().fg_rgb(BOLD_GREEN, text)),
-        // Green, spelled out: a theme may resolve its link colour to grey, and "look here" must stay
-        // recognisable whatever theme is loaded.
-        attention: Some(Rc::new(|text: &str| theme().bold(&theme().fg_rgb(ATTENTION_GREEN, text)))),
+        bold: Rc::new(|text: &str| theme().bold(&theme().fg(Text, text))),
+        attention: Some(fg(Accent)),
         italic: Rc::new(|text: &str| theme().italic(text)),
         underline: Rc::new(|text: &str| theme().underline(text)),
         strikethrough: Rc::new(|text: &str| theme().strikethrough(text)),

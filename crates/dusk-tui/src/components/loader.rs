@@ -12,6 +12,8 @@ use crate::ui_loop::{self, TimerId};
 
 const DEFAULT_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const DEFAULT_INTERVAL_MS: u64 = 80;
+const ASCII_FRAMES: [&str; 4] = ["-", "\\", "|", "/"];
+const ASCII_INTERVAL_MS: u64 = 100;
 
 /// Indicator of a [`Loader`]. Passing one renders its frames verbatim (without the spinner color).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -61,6 +63,12 @@ pub struct Loader {
 impl Loader {
     /// Initial default frame, also used by static previews without an animation timer.
     pub const FIRST_FRAME: &'static str = DEFAULT_FRAMES[0];
+
+    /// First frame appropriate for the active terminal (Braille on modern terminals, ASCII on
+    /// legacy Windows `conhost.exe` where Braille renders as tofu boxes).
+    pub fn default_first_frame() -> &'static str {
+        if crate::terminal::supports_unicode_spinner() { DEFAULT_FRAMES[0] } else { ASCII_FRAMES[0] }
+    }
 
     pub fn new(
         ui: Option<&Tui>,
@@ -119,9 +127,12 @@ impl Loader {
             let mut state = self.state.borrow_mut();
             state.render_indicator_verbatim = indicator.is_some();
             let indicator = indicator.unwrap_or_default();
+            let use_unicode = crate::terminal::supports_unicode_spinner();
+            let (default_frames, default_interval): (&[&str], u64) =
+                if use_unicode { (&DEFAULT_FRAMES, DEFAULT_INTERVAL_MS) } else { (&ASCII_FRAMES, ASCII_INTERVAL_MS) };
             state.frames =
-                indicator.frames.unwrap_or_else(|| DEFAULT_FRAMES.iter().map(|frame| frame.to_string()).collect());
-            state.interval_ms = indicator.interval_ms.filter(|ms| *ms > 0).unwrap_or(DEFAULT_INTERVAL_MS);
+                indicator.frames.unwrap_or_else(|| default_frames.iter().map(|frame| (*frame).to_string()).collect());
+            state.interval_ms = indicator.interval_ms.filter(|ms| *ms > 0).unwrap_or(default_interval);
             state.current_frame = 0;
         }
         self.start();

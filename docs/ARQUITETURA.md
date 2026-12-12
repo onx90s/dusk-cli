@@ -10,11 +10,11 @@ Este é o mapa de "como tudo funciona": por onde o processo entra, quem monta o 
 
 - **Produto**: `dusk`, uma CLI de coding agent interativa com modos headless (texto, JSON, RPC, ACP).
 - **Origem**: porte em Rust do [earendil-works/pi](https://github.com/earendil-works/pi) (TypeScript), sobre o fork MIT `yannelli/pi-rust`. O binário e a documentação usam **Dusk**; bibliotecas, variáveis de ambiente, caminhos e protocolo continuam com nomes `pi` por compatibilidade.
-- **Código**: workspace com **21 membros**, sendo `dusk-coding-agent` o único crate de aplicação (~181 mil linhas de Rust em `src/`) e os demais bibliotecas ou binários/ferramentas auxiliares.
+- **Código**: workspace com **20 membros**, sendo `dusk-coding-agent` o único crate de aplicação (~181 mil linhas de Rust em `src/`) e os demais bibliotecas ou binários/ferramentas auxiliares.
 - **Binário**: `pi-coding-agent` produz o executável `dusk` (`crates/dusk-coding-agent/src/main.rs`).
-- **Regra de nomes**: diretório `crates/dusk-*`, biblioteca `pi-*` (e crates novos `dusk-diff`, `dusk-memory` já com nome `dusk-*`).
+- **Regra de nomes**: diretório `crates/dusk-*`, biblioteca `pi-*` (e crate novo `dusk-diff` já com nome `dusk-*`).
 
-O que o Dusk acrescenta ao upstream está catalogado no [README](../README.md#additions) e no [allowlist de paridade](parity/allowlist.json). Em resumo: `web_search`/`open_page` nativos, [memória nativa de workspace](MEMORIA-NATIVA.md) (`dusk-memory`, CLI `dusk memory` e tool `memory`), subagentes e `/goal` no perfil nativo, sandbox opcional via `bwrap` no Linux (`bashSandbox`), ACP mode + cliente ACP (`acp_client/`), `/diff`, `/review`, `/undo`, `/retry`, `/context`, entrada de voz opcional (`voice`), suporte a servidor local (`llama/`), marketplace de extensões, `dusk doctor|sessions|stats|usage|completion`, run limits, output schema, fast mode e provedores Cursor/Antigravity.
+O que o Dusk acrescenta ao upstream está catalogado no [README](../README.md#additions) e no [allowlist de paridade](parity/allowlist.json). Em resumo: `web_search`/`open_page` nativos, subagentes e `/goal` no perfil nativo, sandbox opcional via `bwrap` no Linux (`bashSandbox`), ACP mode + cliente ACP (`acp_client/`), `/diff`, `/review`, `/undo`, `/retry`, `/context`, entrada de voz opcional (`voice`), suporte a servidor local (`llama/`), marketplace de extensões, `dusk doctor|sessions|stats|usage|completion`, run limits, output schema, fast mode e provedores Cursor/Antigravity.
 
 ---
 
@@ -23,7 +23,6 @@ O que o Dusk acrescenta ao upstream está catalogado no [README](../README.md#ad
 ```
 pi-coding-agent  (bin dusk)
   ├─► dusk-diff        (diff minimalista sem dependências)
-  ├─► dusk-memory      (SQLite FTS5 + busca vetorial zero-alloc + retenção)
   ├─► pi-agent ──► pi-ai ──► pi-schema, pi-telemetry
   ├─► pi-tui
   ├─► pi-mcp
@@ -38,7 +37,7 @@ pi-coding-agent  (bin dusk)
         pi-protocol ─► pi-chord
 ```
 
-No build nativo enxuto (`--no-default-features --features onx-native`), o binário `dusk` linka apenas **7 crates do workspace** (`dusk-diff`, `dusk-memory`, `pi-agent`, `pi-ai`, `pi-codemode`, `pi-mcp`, `pi-tui`), removendo `pi-js` (QuickJS/oxc/Node) e todo o stack `experimental`.
+No build nativo enxuto (`--no-default-features --features onx-native`), o binário `dusk` linka apenas **6 crates do workspace** (`dusk-diff`, `pi-agent`, `pi-ai`, `pi-codemode`, `pi-mcp`, `pi-tui`), removendo `pi-js` (QuickJS/oxc/Node) e todo o stack `experimental`.
 
 Fora do caminho do CLI: `pi-env` (execução remota via SSH, sem dependente), `pi-env-daemon` (binário `pi-env`, artefato de release separado), `pi-embedded` (sessões in-process + ABI C), `pi-evals` (QA, depende de `pi-coding-agent` no sentido inverso) e o runtime `host2`/chord2 do `pi-chord` (só testes próprios).
 
@@ -46,7 +45,6 @@ Fora do caminho do CLI: `pi-env` (execução remota via SSH, sem dependente), `p
 |---|---|---|---|
 | `dusk-coding-agent` | `pi_coding_agent` | CLI, sessões, ferramentas, extensões, TUI, modos, recursos | é o binário |
 | `dusk-diff` | `dusk_diff` | algoritmo de diff sem dependências (`edit_diff` e renderers) | sim (sempre) |
-| `dusk-memory` | `dusk_memory` | memória nativa SQLite (FTS5 + vetores + retenção de auto-notas) | sim (sempre) |
 | `dusk-agent` | `pi_agent` | loop do agente, streaming de turno, execução/validação de tools, eventos | sim |
 | `dusk-ai` | `pi_ai` | tipos de mensagem, streaming, 13 protocolos de wire, auth/OAuth, catálogo de modelos | sim |
 | `dusk-tui` | `pi_tui` | componentes, render diferencial, editor, markdown, imagens, teclado, loop de UI | sim |
@@ -97,8 +95,7 @@ Depois, `start()` executa os subcomandos **antes** de interpretar os argumentos 
 | 4 | `dusk usage [provider]` | argv | `usage_cli.rs` |
 | 5 | `dusk doctor` | argv | `doctor/` |
 | 6 | `dusk sessions ...`, `dusk stats ...` | argv | `sessions_cli/` |
-| 7 | `dusk memory ...` | argv | `memory_cli.rs` |
-| 8 | settings de bootstrap (`SettingsManager::create`) + HTTP | — | `settings/`, `agent_session/auth.rs` |
+| 7 | settings de bootstrap (`SettingsManager::create`) + HTTP | — | `settings/`, `agent_session/auth.rs` |
 | 9 | `dusk install/remove/update` e `dusk extensions ...` | argv | `packages/` |
 | 10 | `dusk config` | argv | `packages/config_cmd.rs` |
 | 11 | `dusk mcp add\|remove\|list\|login\|logout` | argv | `mcp_cli.rs` |
@@ -263,7 +260,7 @@ Semântica importante: `-nt` zera a allowlist (nem MCP sobra); `-nbt` só esvazi
 ### 7.2 Built-ins
 
 `DEFAULT_TOOLS` = `read`, `bash`, `edit`, `write`, `grep`, `find`, `ls`, `web_search`, `open_page` (9 tools).
-`ALL_TOOLS` = as mesmas (+ `powershell` no Windows). Além delas, extensões built-in nativas expõem `codemode`, `tool_search`, `Agent` (subagentes) e `memory` (busca híbrida, leitura de snapshot e notas curadas na memória nativa `dusk-memory`, complementando o recall/capture automático da sessão).
+`ALL_TOOLS` = as mesmas (+ `powershell` no Windows). Além delas, extensões built-in nativas expõem `codemode`, `tool_search` e `Agent` (subagentes).
 
 | Tool | Para quê | Arquivo | Detalhe |
 |---|---|---|---|
@@ -365,7 +362,6 @@ Resolução (`config.rs`): `DUSK_CODING_AGENT_DIR` (só `onx-native`) → `PI_CO
 | `trust.json` (+ `.lock`) | decisões de confiança por projeto |
 | `sessions/--<cwd>--/<ts>_<id>.jsonl` | transcripts |
 | `sessions/.../subagents/<parent>/result.json` | resultados de subagentes |
-| `memory/memory.db` | memória nativa SQLite (FTS5 + vetores + retenção automática de auto-notas com preservação de notas curadas `note-%`) |
 | `prompt-history.jsonl` | histórico de prompts entre sessões |
 | `crashes.json`, `keybindings.json`, `models-store.json`, `login-accounts.json` | crashes, atalhos, cache de catálogo, ordem de contas |
 | `mcp.json`, `mcp-auth.json`, `mcp.log`, `mcp-cache/` | MCP |
@@ -547,7 +543,6 @@ client TUI ── pi_client::Client ── framed CBOR (pi-protocol v8) ── U
 | Uma tool/efeito de extensão | `extensions/js/api.js`, `src/extensions/*`, `docs/extensions/native-protocol.md` |
 | Um evento de extensão | `agent_session/events.rs` + host JS + protocolo nativo |
 | Um comando `/` | `interactive/command_registry.rs` + `commands.rs` + `autocomplete.rs` |
-| Memória nativa | `crates/dusk-memory/`, `agent_session/memory/`, `memory_cli.rs` |
 | Sandbox de `bash` (`bwrap`) | `tools/sandbox.rs`, `tools/{bash,shell_process}.rs`, `settings/schema.rs` |
 | Busca/leitura web | `tools/web.rs` + `tools/web/{http,parse,plan,rank,tokens,research,evidence,page,obscura,providers}.rs` |
 | Subagentes | `agent_session/builtins/subagents/` |

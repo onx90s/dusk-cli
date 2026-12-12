@@ -48,7 +48,21 @@ pub(crate) fn kill_group(child: &Child) {
     if let Some(pid) = child.id().and_then(|id| i32::try_from(id).ok()).and_then(rustix::process::Pid::from_raw) {
         let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    if let Some(pid) = child.id() {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let root = std::env::var_os("SystemRoot").filter(|v| !v.is_empty()).unwrap_or_else(|| "C:\\Windows".into());
+        let taskkill = std::path::PathBuf::from(root).join("System32").join("taskkill.exe");
+        let _ = std::process::Command::new(taskkill)
+            .args(["/F", "/T", "/PID", &pid.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn();
+    }
+    #[cfg(not(any(unix, windows)))]
     let _ = child;
 }
 
@@ -76,6 +90,11 @@ pub(crate) fn spawn(agent: &AgentLaunch, cwd: &Path) -> Result<Process, String> 
         .kill_on_drop(true);
     #[cfg(unix)]
     command.process_group(0);
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
     let mut child =
         command.spawn().map_err(|error| format!("Cannot start {} ({}): {error}", agent.name, agent.command))?;
     let missing = || format!("{} has no stdio pipes", agent.name);

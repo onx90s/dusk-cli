@@ -122,7 +122,13 @@ fn ascii_visible_width(s: &str) -> Option<usize> {
             }
             0x1b => match ansi_code_length(s, i) {
                 0 => return None,
-                length => i += length,
+                length => {
+                    let code = &s[i..i + length];
+                    if let Some(osc_w) = crate::text_sizing::osc66_cell_width(code) {
+                        width += osc_w;
+                    }
+                    i += length;
+                }
             },
             _ => return None,
         }
@@ -140,12 +146,13 @@ thread_local! {
     static WIDTH_CACHE: RefCell<WidthCache> = RefCell::new(WidthCache::default());
 }
 
-fn strip_for_width(s: &str) -> String {
-    let mut clean = if s.contains('\t') { s.replace('\t', "   ") } else { s.to_string() };
+fn strip_for_width(s: &str) -> (String, usize) {
+    let clean = if s.contains('\t') { s.replace('\t', "   ") } else { s.to_string() };
     if !clean.contains('\x1b') {
-        return clean;
+        return (clean, 0);
     }
     let mut stripped = String::with_capacity(clean.len());
+    let mut osc66_width = 0usize;
     let mut copy_from = 0;
     let mut search = 0;
     while let Some(offset) = clean[search..].find('\x1b') {
@@ -153,6 +160,9 @@ fn strip_for_width(s: &str) -> String {
         let length = ansi_code_length(&clean, escape);
         if length > 0 {
             stripped.push_str(&clean[copy_from..escape]);
+            if let Some(w) = crate::text_sizing::osc66_cell_width(&clean[escape..escape + length]) {
+                osc66_width += w;
+            }
             copy_from = escape + length;
             search = copy_from;
         } else {
@@ -160,11 +170,11 @@ fn strip_for_width(s: &str) -> String {
         }
     }
     stripped.push_str(&clean[copy_from..]);
-    clean = stripped;
-    clean
+    (stripped, osc66_width)
 }
 
-/// Visible width of a string in terminal cells. Escape sequences are zero width and tabs count as 3.
+/// Visible width of a string in terminal cells. Escape sequences are zero width (except Kitty
+/// OSC 66 text-sizing sequences, which contribute their scaled cell width) and tabs count as 3.
 pub fn visible_width(s: &str) -> usize {
     if s.is_empty() {
         return 0;
@@ -177,7 +187,8 @@ pub fn visible_width(s: &str) -> usize {
         return width;
     }
 
-    let width = strip_for_width(s).graphemes(true).map(grapheme_width).sum();
+    let (stripped, osc66_width) = strip_for_width(s);
+    let width = osc66_width + stripped.graphemes(true).map(grapheme_width).sum::<usize>();
 
     WIDTH_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();

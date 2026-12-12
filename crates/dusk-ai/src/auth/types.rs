@@ -247,6 +247,8 @@ pub struct LoginOptions {
     pub agent_name: Option<String>,
     /// Isolated home directory for multi-account providers that store credentials externally.
     pub account_home: Option<std::path::PathBuf>,
+    /// Force a fresh interactive sign-in instead of adopting an existing ambient login.
+    pub force_reauth: bool,
 }
 
 /// An OAuth login method. `refresh` produces a new credential and `to_auth`

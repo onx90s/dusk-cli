@@ -384,6 +384,9 @@ impl UsageService {
             let gemini_home = credential.extra_str("geminiHome").map(std::path::Path::new);
             return match crate::providers::antigravity_acp::usage(gemini_home).await {
                 Ok(report) => ProviderUsage::ok(provider, report.plan, report.windows, report.credits),
+                Err(error) if crate::providers::antigravity_acp::is_usage_login_error(&error) => {
+                    ProviderUsage::failed(provider, UsageError::new(UsageErrorKind::Login, error))
+                }
                 Err(error) => ProviderUsage::failed(provider, error),
             };
         }

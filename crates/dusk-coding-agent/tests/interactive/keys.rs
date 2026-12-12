@@ -166,11 +166,11 @@ async fn new_session_keeps_the_last_active_model_while_resume_restores_its_own_m
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn background_tools_memory_and_get_subagent_result_do_not_appear_in_chat() {
+async fn background_subagent_lookup_tools_do_not_appear_in_chat() {
     local(async {
         let ui = start(Options {
             responses: vec![
-                FauxResponse::tool_call("mem-1", "memory", json!({"action": "search", "query": "rust"})),
+                FauxResponse::tool_call("sub-list", "list_subagents", json!({})),
                 FauxResponse::tool_call("sub-1", "get_subagent_result", json!({"id": "worker-1"})),
                 FauxResponse::text("Background lookups finished cleanly."),
             ],
@@ -180,7 +180,7 @@ async fn background_tools_memory_and_get_subagent_result_do_not_appear_in_chat()
         ui.submit("check prior work").await;
         ui.wait_for("Background lookups finished cleanly.").await;
         let screen = ui.screen();
-        assert!(!screen.contains("memory"), "memory tool should stay hidden: {screen}");
+        assert!(!screen.contains("list_subagents"), "list_subagents should stay hidden: {screen}");
         assert!(!screen.contains("get_subagent_result"), "get_subagent_result should stay hidden: {screen}");
         assert!(!screen.contains("worker-1"), "background tool args should stay hidden: {screen}");
     })

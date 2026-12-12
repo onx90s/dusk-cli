@@ -1,13 +1,13 @@
 # Subscription providers: Cursor and Google Antigravity
 
-Created: 2026-10-29. Last updated: 2026-10-30.
+Created: 2026-10-29. Last updated: 2026-12-10.
 
 These two providers are Dusk CLI extensions. Upstream pi does not have them. Their models are in `crates/dusk-ai/models.extra.json`. `cargo xtask models` regenerates `models.json` from the upstream catalog and does not change this file.
 
 | Provider ID | API | Login | Code |
 | --- | --- | --- | --- |
 | `cursor` | `cursor-agent` | Cursor CLI browser login, then pi polls for the result | `providers/cursor/`, `auth/oauth/cursor.rs` |
-| `google-antigravity` | `antigravity-acp` | Google login of the installed Antigravity ACP server | `providers/antigravity_acp/`, `auth/oauth/antigravity_acp.rs` |
+| `google-antigravity` | `antigravity-acp` | Google login via official Antigravity CLI (`agy`) or legacy ACP server | `providers/antigravity_acp/`, `auth/oauth/antigravity_acp.rs` |
 
 All paths are in `crates/dusk-ai/src`. The tests use local mock servers. No test calls a live service.
 
@@ -46,29 +46,32 @@ Chat goes over HTTP/1.1. reqwest does not need its `http2` feature.
 
 ## Google Antigravity
 
-References: [pi-antigravity-acp-provider](https://www.npmjs.com/package/pi-antigravity-acp-provider) and [omp-antigravity-acp-provider](https://www.npmjs.com/package/omp-antigravity-acp-provider).
+References: [Antigravity CLI (`agy`)](https://antigravity.google/docs/cli), [pi-antigravity-acp-provider](https://www.npmjs.com/package/pi-antigravity-acp-provider), and [omp-antigravity-acp-provider](https://www.npmjs.com/package/omp-antigravity-acp-provider).
 
-pi is an Agent Client Protocol (ACP) client of Google's Antigravity ACP server. pi does not keep a Google client ID, a secret, or a Google token.
+pi connects to Google's official Antigravity CLI (`agy`) and keeps full backward compatibility with legacy standalone `agy_acp_server` installs. pi does not keep a Google client ID, a secret, or a Google token.
 
-- Install: if pi does not find the server, `/login google-antigravity` asks to install it. Then pi:
-  1. Downloads Google's release 1.4.3 for the platform from `dl.google.com`.
-  2. Checks the size and the SHA-256 of the archive, and the two files in it.
-  3. Unpacks it with the system `unzip` (or `tar`) into `~/.local/opt/agy-acp/versions/<sha256>/`.
-  4. Points `~/.local/opt/agy-acp/current` at that directory.
+- Install: if pi does not find `agy` (or a legacy `agy_acp_server`), `/login google-antigravity` asks to install the official `agy` CLI. Then pi:
+  1. Fetches Google's official platform manifest from the Antigravity CLI auto-updater (`manifests/<platform>.json`).
+  2. Downloads the binary or archive and verifies its SHA-512 hash against the manifest.
+  3. Atomically installs `agy` to `~/.local/bin/agy` on Linux/macOS or `%LOCALAPPDATA%\agy\bin\agy.exe` on Windows.
 
-  You can also install `agy_acp_server.par` (`agy_acp_server.exe` on Windows) with `localharness_external` in the same directory yourself. pi looks for the server in this order:
-  1. `PI_ANTIGRAVITY_ACP_SERVER`
-  2. `AGY_ACP_BIN`
-  3. `~/.local/opt/agy-acp/current/`
-  4. `~/.local/bin/`
-  5. `PATH`
-- Process: pi starts the server in the working directory and sends JSON-RPC 2.0 messages as newline-delimited JSON on stdin and stdout. pi adds the loopback addresses to `NO_PROXY`. On Linux, pi gives `--uid=` to a server file that does not start with `#!`.
-- Login: `/login google-antigravity` sends `authenticate` with the Google method of the server (`oauth-personal`). The server keeps the credential. pi stores only the marker `antigravity-acp` in `auth.json`. If `GEMINI_API_KEY` is set, pi does not send `authenticate`.
-  - The server tries to open the browser and writes `Open the following link to authenticate the ACP server: <url>` to stderr. pi reads stderr and shows the URL as the login link.
-  - After the sign-in, Google sends the browser to the server's loopback callback `http://127.0.0.1:<port>/`. The port is in the `redirect_uri` of the URL.
-  - On a remote machine, the browser cannot open that page. Copy the page address from the browser and paste it into pi. pi sends its query to the callback on the machine that runs pi. Proxies do not apply to this request.
-  - The server waits 300 seconds for the callback. pi waits 330 seconds for `authenticate`.
-- Session: interactive mode opens the selected Antigravity session before the first prompt, which reuses it. pi keeps one ACP session for each pi session. `session/new` gets:
+  Binary discovery order:
+  1. `PI_ANTIGRAVITY_CLI` / `AGY_BINARY` (official `agy` CLI)
+  2. `PI_ANTIGRAVITY_ACP_SERVER` / `AGY_ACP_BIN` (explicit server override; treated as `agy` if named `agy`/`agy.exe`, otherwise legacy ACP server)
+  3. `~/.local/bin/agy` (`%LOCALAPPDATA%\agy\bin\agy.exe` on Windows) and `agy` on `PATH`
+  4. Legacy `~/.local/opt/agy-acp/current/agy_acp_server.{par,exe}`, `~/.local/bin/agy_acp_server.{par,exe}`, and `PATH`
+- Zero-ACP CLI subcommands (when official `agy` is resolved):
+  - **Login**: `/login google-antigravity` checks `agy login --status` first (skipped on reconnect / new isolated accounts) and runs `agy login --no-browser` when sign-in is needed (showing the OAuth URL, forwarding the pasted redirect URL or authorization code, and recording the signed-in Google email). Falls back to ACP `authenticate` on older `agy` builds or legacy servers.
+  - **Model catalog**: runs `agy models` (TSV output, ~1.5 s, no ACP session required) and groups effort variants (`-low`/`-medium`/`-high`/`-minimal`/`-max`) into pi thinking-level maps. Falls back to ACP discovery on legacy servers or if `agy models` fails for non-auth reasons.
+  - **Quota usage**: runs `agy usage --json` (zero tokens, no ACP session) for both the primary account and isolated multi-account profiles, mapping `groups[].buckets[]` (`weekly`, `5h`, etc.) to pi `UsageWindow`s and surfacing sign-in failures as `UsageErrorKind::Login` for one-click reconnect. Falls back to ACP `/usage` only on legacy servers or tests.
+  - **Multi-account isolation**: additional Google Antigravity accounts get a dedicated directory under `<agentDir>/antigravity-accounts/`. For legacy `agy_acp_server`, pi passes `GEMINI_HOME=<dir>`. For official `agy`, pi sets `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` together with isolated `HOME`/`USERPROFILE` and XDG directories (`XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME`) so each account stores its own token at `<dir>/.gemini/jetski-standalone-oauth-token` without colliding with the shared OS keyring, while preserving the user's real `HOME`/XDG on stdio passthrough MCP servers.
+- Chat drivers (`PI_ANTIGRAVITY_DRIVER`):
+  - **Default (`acp`)**: runs `agy acp --disable-telemetry` directly against Google over `agy`'s unmodified Go HTTP/2 stack (no loopback MitM proxy in the hot path unless `GOOGLE_ONE_AI` credits are enabled, in which case `--cloud_code_endpoint=<loopback-proxy>` is pre-seeded with `https://daily-cloudcode-pa.googleapis.com`; legacy `agy_acp_server` keeps the loopback proxy for Claude model discovery and credits). Preserves 100% of native capabilities: loopback `pi-bridge` HTTP MCP, `enabledTools: []`, `eagerMcpServers`, `systemPrompt.append`, native image/audio blocks, 2 ms live `model`/`thought_level`/`mode` selectors, and `_meta.antigravity.tier`.
+  - **Zero-ACP headless (`stream-json` / `cli` / `headless`)**: runs persistent `agy --input-format stream-json --output-format stream-json --model <id> [--effort <lvl>] [--settings '{"useG1Credits":...}'] [--conversation <id>]` with an ephemeral `--add-dir` carrying `.agents/mcp_config.json` pointed at the loopback `pi-bridge` HTTP MCP server. Streams thinking/text deltas, parks tool calls on `pi-bridge` and resumes on tool results, converts cumulative turn usage to per-turn deltas, and respawns with `--conversation <id>` when model or effort changes.
+- Process: pi starts the backend in the working directory and adds loopback addresses to `NO_PROXY`. For legacy servers on Linux, pi passes `--uid=` when the executable does not start with `#!`.
+- Login storage: the CLI/server holds the Google credential in the OS keyring / its own store. pi stores only the marker `antigravity-acp` in `auth.json`. If `GEMINI_API_KEY` is set, pi skips `authenticate`.
+  - When falling back to ACP `authenticate`, the server writes `Open the following link to authenticate the ACP server: <url>` to stderr, waits 300 s for the loopback callback, and pi forwards any pasted redirect URL directly to `http://127.0.0.1:<port>/` bypassing proxies.
+- Session (ACP driver): interactive mode opens the selected Antigravity session before the first prompt, which reuses it. pi keeps one ACP session for each pi session. `session/new` gets:
   - the `pi-bridge` MCP server of pi;
   - the MCP servers of the user that the agent can reach itself;
   - `_meta.antigravity` when the server shows `systemPrompt.append`. This holds the system prompt, `eagerMcpServers: ["pi-bridge"]`, and `enabledTools: []`, which turns off the built-in tools of Antigravity.

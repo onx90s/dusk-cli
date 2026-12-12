@@ -339,12 +339,6 @@ pub const CLI_COMMANDS: &[CliCommand] = &[
         &["list", "rm", "prune", "--all", "--json", "--limit", "--older-than", "--dry-run", "--yes", "--session-dir"],
     ),
     command(
-        "memory",
-        "[stats|search|rebuild|prune]",
-        "Inspect, search, rebuild, or compact local native memory",
-        &["stats", "search", "rebuild", "prune", "--json"],
-    ),
-    command(
         "usage",
         "[provider] [--json]",
         "Show subscription limits (5-hour, weekly) of logged-in providers",

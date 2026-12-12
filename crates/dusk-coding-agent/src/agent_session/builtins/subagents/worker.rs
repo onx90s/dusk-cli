@@ -1,4 +1,4 @@
-//! Subagent worker execution loop, task normalization, model selection, and context building.
+//! Subagent worker execution loop, task normalization, and context building.
 
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -9,21 +9,16 @@ use pi_agent::{
     AgentContext, AgentEvent, AgentLoopConfig, AgentToolResult, SharedTool, StreamFn, ToolExecutionMode, combine_usage,
     run_agent_loop,
 };
-use pi_ai::auth::resolve_value::is_command_config_value;
 use pi_ai::{ApiProvider, ContentBlock, Message, Model, StopReason, ThinkingLevel};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::time::{Instant, timeout};
 
-#[cfg(test)]
-use super::WORKER_MODELS;
 use super::repo::{self, repo_tools};
-use super::{
-    CANCEL_DRAIN, DEFAULT_WORKER_MODEL, TOOL_NAME, WORKER_PROVIDER, manager, output_limit, registry, store, worktree,
-};
+use super::{CANCEL_DRAIN, TOOL_NAME, manager, output_limit, registry, store, worktree};
 use crate::agent_session::auth::{apply_request_settings, auth_stream_fn, request_auth};
 use crate::agent_session::events::SubagentEventKind;
-use crate::agent_session::{AgentSession, ModelRuntime, lock, model_runtime};
+use crate::agent_session::{AgentSession, lock};
 use crate::resources::skills::escape_xml;
 use crate::session::SessionManager;
 
@@ -250,10 +245,6 @@ impl Worker {
     }
 }
 
-pub(super) fn worker_thinking(model: &Model) -> ThinkingLevel {
-    pi_ai::models::supported_thinking_levels(model).last().copied().unwrap_or(ThinkingLevel::Off)
-}
-
 pub(super) fn inherited_context(session: &AgentSession) -> String {
     session.with_state(|state| {
         let mut recent = Vec::new();
@@ -376,136 +367,6 @@ pub(super) fn resolve_worker_cwd(session: &AgentSession, requested: Option<&str>
         }
     }
     Ok(canonical)
-}
-
-/// Subscription providers checked first when auto-selecting the cheapest worker model.
-const SUBSCRIPTION_WORKER_PROVIDERS: [&str; 5] = ["opencode-go", "openai-codex", "anthropic", "xai", "cursor"];
-
-fn is_experimental_free_model(model: &Model) -> bool {
-    let id = model.id.to_ascii_lowercase();
-    id.ends_with("-free") || id.contains("-contributor")
-}
-
-fn blended_model_cost(model: &Model) -> f64 {
-    model.cost.input + 3.0 * model.cost.output
-}
-
-/// Pick the cheapest configured subscription model supported by the native Rust worker loop.
-/// When OpenCode Go is configured and provides `deepseek-v4.1-flash`, it is always chosen.
-pub(in crate::agent_session::builtins) fn cheapest_subscription_worker_model(runtime: &ModelRuntime) -> Option<Model> {
-    let eligible: Vec<Model> = runtime
-        .available_models()
-        .into_iter()
-        .filter(|model| {
-            native_provider(model).is_some()
-                && runtime.has_configured_auth(&model.provider)
-                && !model_runtime::read(&runtime.extension_oauth).contains_key(&model.provider)
-        })
-        .collect();
-    if eligible.is_empty() {
-        return None;
-    }
-
-    // OpenCode Go's pinned cheap worker (`opencode-go/deepseek-v4.1-flash`) takes priority whenever
-    // the user's OpenCode Go subscription is active.
-    if let Some(model) =
-        eligible.iter().find(|model| model.provider == WORKER_PROVIDER && model.id == DEFAULT_WORKER_MODEL)
-    {
-        return Some(model.clone());
-    }
-
-    let subscription_models: Vec<&Model> =
-        eligible.iter().filter(|model| SUBSCRIPTION_WORKER_PROVIDERS.contains(&model.provider.as_str())).collect();
-    let pool: Vec<&Model> =
-        if !subscription_models.is_empty() { subscription_models } else { eligible.iter().collect() };
-
-    let standard: Vec<&Model> = pool
-        .iter()
-        .copied()
-        .filter(|model| !is_experimental_free_model(model) && (model.cost.input > 0.0 || model.cost.output > 0.0))
-        .collect();
-    let candidates = if !standard.is_empty() { standard } else { pool };
-
-    candidates
-        .into_iter()
-        .min_by(|a, b| {
-            blended_model_cost(a)
-                .total_cmp(&blended_model_cost(b))
-                .then_with(|| a.cost.input.total_cmp(&b.cost.input))
-                .then_with(|| b.reasoning.cmp(&a.reasoning))
-                .then_with(|| b.context_window.cmp(&a.context_window))
-                .then_with(|| a.provider.cmp(&b.provider))
-                .then_with(|| a.id.cmp(&b.id))
-        })
-        .cloned()
-}
-
-pub(super) fn worker_model(
-    runtime: &ModelRuntime,
-    fallback: &Model,
-    requested: Option<&str>,
-    use_cheapest: bool,
-) -> anyhow::Result<Model> {
-    if requested.is_none() {
-        if use_cheapest && let Some(cheapest) = cheapest_subscription_worker_model(runtime) {
-            return Ok(cheapest);
-        }
-        if native_provider(fallback).is_some() && runtime.has_configured_auth(&fallback.provider) {
-            return Ok(fallback.clone());
-        }
-    }
-    let choice = requested.unwrap_or(DEFAULT_WORKER_MODEL);
-    let (provider, id) = choice.split_once('/').unwrap_or((WORKER_PROVIDER, choice));
-    let model = runtime
-        .get_model(provider, id)
-        .with_context(|| format!("Agent worker model {provider}/{id} is unavailable"))?;
-    ensure!(runtime.has_configured_auth(provider), "Agent needs configured credentials for {provider}");
-    Ok(model)
-}
-
-/// Dispatch directly to Rust providers, rather than arbitrary extension registrations or ACP.
-pub(super) fn native_provider(model: &Model) -> Option<Arc<dyn ApiProvider>> {
-    #[cfg(test)]
-    if model.provider == WORKER_PROVIDER
-        && WORKER_MODELS.contains(&model.id.as_str())
-        && let Some(faux) = pi_ai::api_provider("onx-native-subagents-faux")
-    {
-        return Some(faux);
-    }
-    use pi_ai::providers::*;
-    Some(match model.api.as_str() {
-        "openai-completions" => Arc::new(openai_completions::OpenAICompletions),
-        "openai-responses" => Arc::new(openai_responses::OpenAIResponses),
-        "openai-codex-responses" => Arc::new(openai_codex::OpenAICodexResponses),
-        "azure-openai-responses" => Arc::new(azure_openai_responses::AzureOpenAIResponses),
-        "anthropic-messages" => Arc::new(anthropic::AnthropicMessages),
-        "google-generative-ai" => Arc::new(google::GoogleGenerativeAI),
-        "mistral-conversations" => Arc::new(mistral::MistralConversations),
-        "pi-messages" => Arc::new(pi_messages::PiMessages),
-        #[cfg(test)]
-        "onx-native-subagents-faux" => return pi_ai::api_provider("onx-native-subagents-faux"),
-        _ => return None,
-    })
-}
-
-pub(super) fn ensure_native_auth(runtime: &ModelRuntime, model: &Model) -> anyhow::Result<()> {
-    let provider = &model.provider;
-    ensure!(
-        !model_runtime::read(&runtime.extension_oauth).contains_key(provider),
-        "Agent does not run extension OAuth handlers"
-    );
-    if let Some(config) = runtime.registry().auth_configs().get(provider) {
-        let values = config
-            .api_key
-            .iter()
-            .chain(config.headers.values())
-            .chain(config.model_headers.get(&model.id).into_iter().flat_map(|headers| headers.values()));
-        ensure!(
-            !values.into_iter().any(|value| is_command_config_value(value)),
-            "Agent does not run credential commands"
-        );
-    }
-    Ok(())
 }
 
 pub(super) fn worker_context(

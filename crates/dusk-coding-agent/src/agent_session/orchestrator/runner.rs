@@ -45,7 +45,7 @@ use super::{MODEL_ID, OrchestratorRole, PROVIDER, ResolvedRoster, ResolvedSlot, 
 use crate::agent_session::{AgentSession, lock};
 use crate::app::{format_no_api_key_found_message, oauth_failed_message};
 
-const PLANNER_TOOLS: &[&str] = &["read", "grep", "find", "ls", "web_search", "open_page", "memory"];
+const PLANNER_TOOLS: &[&str] = &["read", "grep", "find", "ls", "web_search", "open_page"];
 const REVIEWER_EXTRA_TOOLS: &[&str] = &["bash", "powershell"];
 const RECURSIVE_TOOLS: &[&str] =
     &["Agent", "SubagentWorkflow", "get_subagent_result", "list_subagents", "stop_subagent", "steer_subagent"];
@@ -752,6 +752,11 @@ async fn run_role_phase_with_context(
     config.fast = session.fast_mode();
     config.session_id = Some(role_session_id.clone());
     config.stream_fn = Some(session.stream_fn().clone());
+    config.loop_recovery_model = Some(crate::onx_defaults::loop_recovery_model(session.model_runtime()));
+    config.loop_advisor =
+        Some(crate::agent_session::hooks::loop_advisor_usage(session.weak_handle(), session.session_id()));
+    config.loop_recovery_limit =
+        Some(crate::agent_session::hooks::loop_recovery_limit(session.weak_handle(), session.session_id()));
     config.tool_execution = ToolExecutionMode::Parallel;
 
     if hard_budget > 0 {
@@ -1081,6 +1086,11 @@ async fn run_frontdoor_phase(
     config.fast = session.fast_mode();
     config.session_id = Some(role_session_id.clone());
     config.stream_fn = Some(session.stream_fn().clone());
+    config.loop_recovery_model = Some(crate::onx_defaults::loop_recovery_model(session.model_runtime()));
+    config.loop_advisor =
+        Some(crate::agent_session::hooks::loop_advisor_usage(session.weak_handle(), session.session_id()));
+    config.loop_recovery_limit =
+        Some(crate::agent_session::hooks::loop_recovery_limit(session.weak_handle(), session.session_id()));
     config.tool_execution = ToolExecutionMode::Parallel;
     config.before_tool_call = Some(Arc::new(|call, _cancel| {
         let should_skip_for_delegate = call.tool_call.name != DELEGATE_TOOL_NAME

@@ -278,15 +278,15 @@ fn preserves_heading_styling_after_inline_code_and_bold() {
     let output = markdown("### Why `sourceInfo` should not be optional").render(80).join("\n");
     assert!(output.contains("\x1b[33m"));
     let chunk = preceding(&output, "should not be optional");
-    assert!(chunk.contains("\x1b[1m") && chunk.contains("\x1b[38;5;159m"), "{chunk:?}");
+    assert!(chunk.contains("\x1b[1m") && chunk.contains("\x1b[38;5;251m"), "{chunk:?}");
 
     let output = markdown("# Title with `code` inside").render(80).join("\n");
     let chunk = preceding(&output, "inside");
-    assert!(chunk.contains("\x1b[1m") && chunk.contains("\x1b[38;5;51m") && chunk.contains("\x1b[4m"), "{chunk:?}");
+    assert!(chunk.contains("\x1b[1m") && chunk.contains("\x1b[38;5;255m") && chunk.contains("\x1b[4m"), "{chunk:?}");
 
     let output = markdown("## Heading with **bold** and more").render(80).join("\n");
     let chunk = preceding(&output, "and more");
-    assert!(chunk.contains("\x1b[1m") && chunk.contains("\x1b[38;5;117m"), "{chunk:?}");
+    assert!(chunk.contains("\x1b[1m") && chunk.contains("\x1b[38;5;253m"), "{chunk:?}");
 }
 
 #[test]

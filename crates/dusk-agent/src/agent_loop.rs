@@ -266,7 +266,7 @@ async fn run_loop(
             }
             prepared.append(&mut pending);
             if prepared.iter().any(|message| matches!(message, Message::User(_))) {
-                loop_guard.clear_tools();
+                loop_guard.on_user_input();
             }
             for message in declare_tool_changes(context, prepared) {
                 let message = emit_message(emit, message, true).await;
@@ -309,6 +309,8 @@ async fn run_loop(
             }
             if has_more_tool_calls && LoopGuard::enabled(&config.model) && !cancel.is_cancelled() {
                 loop_guard.observe_tools(&tool_calls, &tool_results);
+            } else if !has_more_tool_calls && !cancel.is_cancelled() {
+                loop_guard.on_clean_completion();
             } else {
                 loop_guard.clear_tools();
             }
@@ -426,7 +428,7 @@ async fn stream_assistant_response(
                 cancel.cancel();
                 return aborted_response(context, config, added_partial, emit).await;
             }
-            if !loop_guard.recover(&mut request, stall) {
+            if !loop_guard.begin_recovery() {
                 return loop_stopped_response(context, &config.model, config.reasoning, added_partial, stall, emit)
                     .await;
             }
@@ -438,9 +440,8 @@ async fn stream_assistant_response(
                     return aborted_response(context, config, added_partial, emit).await;
                 }
             }
-            if let Some(advice) = advice {
-                loop_guard::append_advice(&mut request, &advice);
-            } else {
+            loop_guard::append_recovery(&mut request, stall, advice.as_deref());
+            if advice.is_none() {
                 alternative = config
                     .loop_recovery_model
                     .as_ref()
@@ -465,7 +466,7 @@ async fn stream_assistant_response(
             {
                 request_cancel.cancel();
                 drop(response);
-                if loop_guard.has_recovered() {
+                if !loop_guard.can_recover() {
                     return loop_stopped_response(context, model, reasoning, added_partial, stall, emit).await;
                 }
                 stalled = Some(stall);

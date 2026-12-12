@@ -18,10 +18,12 @@ use crate::config::home_dir;
 use crate::interactive::bridge::EventBridge;
 use crate::interactive::footer_data::FooterData;
 use crate::interactive::speed::{Rate, SpeedHandle};
-use crate::interactive::util::{format_tokens, resolve_lexically};
+use crate::interactive::util::{
+    format_display_path_with_home, format_tokens, resolve_lexically, strip_windows_verbatim,
+};
 use crate::session::EntryData;
 use crate::session::usage::UsageTotals;
-use crate::theme::{StyleFg, Theme, ThemeColor, ThemeStyle, theme};
+use crate::theme::{Theme, ThemeColor, theme};
 
 /// Newlines, tabs, and repeated spaces collapse to single spaces.
 fn sanitize_status_text(text: &str) -> String {
@@ -30,13 +32,17 @@ fn sanitize_status_text(text: &str) -> String {
 
 /// `cwd` with the home directory shown as `~`.
 pub fn format_cwd_for_footer(cwd: &Path, home: Option<&Path>) -> String {
-    let Some(home) = home else { return cwd.display().to_string() };
+    let Some(home) = home else { return strip_windows_verbatim(&cwd.display().to_string()) };
     let resolved_cwd = resolve_lexically(cwd, Path::new("/"));
     let resolved_home = resolve_lexically(home, Path::new("/"));
     match resolved_cwd.strip_prefix(&resolved_home) {
         Ok(rest) if rest.as_os_str().is_empty() => "~".to_string(),
         Ok(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()),
-        Err(_) => cwd.display().to_string(),
+        Err(_) => format_display_path_with_home(
+            &resolved_cwd.display().to_string(),
+            &resolved_home.display().to_string(),
+            cfg!(windows),
+        ),
     }
 }
 
@@ -97,8 +103,7 @@ struct SessionStats {
 const CONTEXT_USAGE_INTERVAL: Duration = Duration::from_millis(500);
 
 pub(in crate::interactive) fn effort_text(theme: &Theme, text: &str) -> String {
-    let gray = pi_tui::colors::Color::Rgb { r: 168.0, g: 168.0, b: 168.0 };
-    theme.style(text, &ThemeStyle { fg: Some(StyleFg::Color(gray)), ..ThemeStyle::default() })
+    theme.fg(ThemeColor::Accent, text)
 }
 
 /// Whether the context use computed at `computed` is out of date for `key`.

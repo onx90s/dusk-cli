@@ -75,7 +75,6 @@ impl DefaultProjectTrust {
 pub struct SettingsConfig {
     pub auto_compact: bool,
     pub confirm_each_action: bool,
-    pub native_memory: bool,
     pub subagent_use_cheapest_model: bool,
     #[cfg(all(feature = "voice", any(target_os = "linux", windows)))]
     pub voice_enabled: Option<bool>,
@@ -140,7 +139,6 @@ impl Default for SettingsConfig {
         Self {
             auto_compact: true,
             confirm_each_action: false,
-            native_memory: true,
             subagent_use_cheapest_model: true,
             #[cfg(all(feature = "voice", any(target_os = "linux", windows)))]
             voice_enabled: None,
@@ -217,8 +215,6 @@ pub type OnModel = Box<dyn FnMut(&str, &str)>;
 pub struct SettingsCallbacks {
     pub on_auto_compact_change: OnChange<bool>,
     pub on_confirm_each_action_change: OnChange<bool>,
-    pub on_native_memory_change: OnChange<bool>,
-    pub on_native_memory_reset: Box<dyn FnMut()>,
     pub on_subagent_use_cheapest_model_change: OnChange<bool>,
     #[cfg(all(feature = "voice", any(target_os = "linux", windows)))]
     pub on_voice_change: OnChange<bool>,
@@ -287,8 +283,6 @@ impl Default for SettingsCallbacks {
         Self {
             on_auto_compact_change: ignore(),
             on_confirm_each_action_change: ignore(),
-            on_native_memory_change: ignore(),
-            on_native_memory_reset: Box::new(|| {}),
             on_subagent_use_cheapest_model_change: ignore(),
             #[cfg(all(feature = "voice", any(target_os = "linux", windows)))]
             on_voice_change: ignore(),

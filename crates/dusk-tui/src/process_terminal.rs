@@ -10,12 +10,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use input::{Core, OutputFn, TERMINAL_PROGRESS_ACTIVE_SEQUENCE, TERMINAL_PROGRESS_CLEAR_SEQUENCE};
 use reader::{ReaderThread, ResizeWatcher, spawn_reader};
-pub use reader::{Utf8Decoder, decode_utf16_units};
+pub use reader::{Utf8Decoder, decode_utf16_units, translate_windows_virtual_key};
 
 use crate::env::{EnvLookup, ProcessEnv};
 use crate::program_status::{ProgramState, ProgramStatus, format_program_status};
 use crate::terminal::{
     Terminal, is_apple_terminal_session_with, refresh_terminal_dimensions, resolve_escape_timeout_ms,
+    supports_osc_progress_with,
 };
 use crate::ui_loop::{self, TerminalSink, TimerId};
 
@@ -45,6 +46,8 @@ pub struct ProcessTerminal {
     real_io: bool,
     was_raw: bool,
     raw_enabled: bool,
+    #[cfg(windows)]
+    vt_input_enabled: bool,
     reader: Option<ReaderThread>,
     resize: Option<ResizeWatcher>,
     progress_timer: Option<TimerId>,
@@ -73,11 +76,17 @@ pub fn set_dead_terminal_handler(handler: Option<fn()>) {
 }
 
 /// Whether an I/O error means the terminal is gone: EIO from an orphaned process group, EPIPE,
-/// ENOTCONN, or ENOTTY from a revoked tty.
+/// ENOTCONN, or ENOTTY from a revoked tty (or Windows invalid handle / broken pipe codes).
 pub fn is_dead_terminal_error(error: &std::io::Error) -> bool {
     #[cfg(unix)]
     if let Some(code) = error.raw_os_error()
         && [rustix::io::Errno::IO, rustix::io::Errno::NOTTY].iter().any(|errno| errno.raw_os_error() == code)
+    {
+        return true;
+    }
+    #[cfg(windows)]
+    if let Some(code) = error.raw_os_error()
+        && matches!(code, 6 | 109 | 232 | 233)
     {
         return true;
     }
@@ -124,6 +133,8 @@ impl ProcessTerminal {
             real_io: backend.real_io,
             was_raw: false,
             raw_enabled: false,
+            #[cfg(windows)]
+            vt_input_enabled: true,
             reader: None,
             resize: None,
             progress_timer: None,
@@ -160,16 +171,22 @@ impl ProcessTerminal {
     }
 
     fn enable_raw_mode(&mut self) {
+        #[cfg(windows)]
+        windows_console::save_modes_if_unset();
         self.was_raw = crossterm::terminal::is_raw_mode_enabled().unwrap_or(false);
         self.raw_enabled = crossterm::terminal::enable_raw_mode().is_ok();
         #[cfg(windows)]
-        enable_windows_console_modes();
+        {
+            self.vt_input_enabled = windows_console::enable_tui_modes();
+        }
     }
 
     fn restore_raw_mode(&mut self) {
         if self.raw_enabled && !self.was_raw {
             let _ = crossterm::terminal::disable_raw_mode();
         }
+        #[cfg(windows)]
+        windows_console::restore_saved_modes();
         self.raw_enabled = false;
     }
 
@@ -184,22 +201,106 @@ impl ProcessTerminal {
     }
 }
 
-/// Adds VT input, window input, and VT output processing to the console modes.
+/// Enables ANSI/VT escape processing on Windows stdout early in process startup (for `--help`,
+/// print mode, and diagnostics before the interactive TUI starts). No-op on non-Windows.
+pub fn enable_windows_virtual_terminal_output() {
+    #[cfg(windows)]
+    windows_console::enable_basic_vt_output();
+}
+
 #[cfg(windows)]
-fn enable_windows_console_modes() {
+mod windows_console {
+    use std::sync::Mutex;
+
     use crossterm_winapi::{ConsoleMode, Handle};
-    const ENABLE_WINDOW_INPUT: u32 = 0x0008;
-    const ENABLE_VIRTUAL_TERMINAL_INPUT: u32 = 0x0200;
+
+    const ENABLE_PROCESSED_OUTPUT: u32 = 0x0001;
     const ENABLE_VIRTUAL_TERMINAL_PROCESSING: u32 = 0x0004;
-    if let Ok(mode) = Handle::current_in_handle().map(ConsoleMode::from)
-        && let Ok(current) = mode.mode()
-    {
-        let _ = mode.set_mode(current | ENABLE_VIRTUAL_TERMINAL_INPUT | ENABLE_WINDOW_INPUT);
+    const DISABLE_NEWLINE_AUTO_RETURN: u32 = 0x0008;
+
+    const ENABLE_WINDOW_INPUT: u32 = 0x0008;
+    const ENABLE_MOUSE_INPUT: u32 = 0x0010;
+    const ENABLE_QUICK_EDIT_MODE: u32 = 0x0040;
+    const ENABLE_EXTENDED_FLAGS: u32 = 0x0080;
+    const ENABLE_VIRTUAL_TERMINAL_INPUT: u32 = 0x0200;
+
+    #[derive(Clone, Copy, Default)]
+    struct SavedModes {
+        input: Option<u32>,
+        output: Option<u32>,
     }
-    if let Ok(mode) = Handle::current_out_handle().map(ConsoleMode::from)
-        && let Ok(current) = mode.mode()
-    {
-        let _ = mode.set_mode(current | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+
+    static SAVED: Mutex<Option<SavedModes>> = Mutex::new(None);
+
+    pub(super) fn save_modes_if_unset() {
+        let mut guard = SAVED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard.is_some() {
+            return;
+        }
+        let input = Handle::current_in_handle().ok().map(ConsoleMode::from).and_then(|mode| mode.mode().ok());
+        let output = Handle::current_out_handle().ok().map(ConsoleMode::from).and_then(|mode| mode.mode().ok());
+        if input.is_some() || output.is_some() {
+            *guard = Some(SavedModes { input, output });
+        }
+    }
+
+    pub(super) fn enable_basic_vt_output() {
+        if let Ok(mode) = Handle::current_out_handle().map(ConsoleMode::from)
+            && let Ok(current) = mode.mode()
+        {
+            let _ = mode.set_mode(current | ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+        }
+    }
+
+    pub(super) fn enable_tui_output() {
+        save_modes_if_unset();
+        if let Ok(mode) = Handle::current_out_handle().map(ConsoleMode::from)
+            && let Ok(current) = mode.mode()
+        {
+            // DISABLE_NEWLINE_AUTO_RETURN prevents ConPTY/conhost from auto-wrapping when full-width
+            // TUI lines (like the top editor border carrying the spinner) touch the rightmost column.
+            let full =
+                current | ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING | DISABLE_NEWLINE_AUTO_RETURN;
+            if mode.set_mode(full).is_err() {
+                let _ = mode.set_mode(current | ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+            }
+        }
+    }
+
+    /// Configures Windows console input and output modes for the interactive TUI.
+    /// Returns whether `ENABLE_VIRTUAL_TERMINAL_INPUT` is active.
+    pub(super) fn enable_tui_modes() -> bool {
+        enable_tui_output();
+        let Ok(mode) = Handle::current_in_handle().map(ConsoleMode::from) else {
+            return true;
+        };
+        let Ok(current) = mode.mode() else {
+            return true;
+        };
+        // Clearing ENABLE_QUICK_EDIT_MODE (with ENABLE_EXTENDED_FLAGS) stops mouse clicks from
+        // freezing stdout and pausing all loading animations in cmd.exe / PowerShell.
+        let base =
+            (current & !ENABLE_QUICK_EDIT_MODE) | ENABLE_EXTENDED_FLAGS | ENABLE_WINDOW_INPUT | ENABLE_MOUSE_INPUT;
+        if mode.set_mode(base | ENABLE_VIRTUAL_TERMINAL_INPUT).is_ok() {
+            return true;
+        }
+        let _ = mode.set_mode(base);
+        false
+    }
+
+    pub(super) fn restore_saved_modes() {
+        let saved = SAVED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take();
+        let Some(saved) = saved else { return };
+        if let Some(input) = saved.input
+            && let Ok(mode) = Handle::current_in_handle().map(ConsoleMode::from)
+        {
+            let _ = mode.set_mode(input);
+        }
+        if let Some(output) = saved.output
+            && let Ok(mode) = Handle::current_out_handle().map(ConsoleMode::from)
+        {
+            let _ = mode.set_mode(output);
+        }
     }
 }
 
@@ -231,6 +332,13 @@ fn format_timestamp(secs: u64) -> String {
 }
 
 impl Terminal for ProcessTerminal {
+    fn prepare_output(&mut self) {
+        #[cfg(windows)]
+        if self.real_io {
+            windows_console::enable_tui_output();
+        }
+    }
+
     fn start(&mut self, sink: TerminalSink) {
         if self.real_io {
             self.enable_raw_mode();
@@ -243,7 +351,11 @@ impl Terminal for ProcessTerminal {
         let input_sink = sink.clone();
         self.begin_input(move |data| input_sink.input(data));
         if self.real_io {
-            self.reader = Some(spawn_reader(self.core.clone(), sink));
+            #[cfg(windows)]
+            let vt_input = self.vt_input_enabled;
+            #[cfg(not(windows))]
+            let vt_input = true;
+            self.reader = Some(spawn_reader(self.core.clone(), sink, vt_input));
         }
     }
 
@@ -348,6 +460,10 @@ impl Terminal for ProcessTerminal {
     }
 
     fn set_progress(&mut self, active: bool) {
+        if self.real_io && !supports_osc_progress_with(self.env.as_ref(), cfg!(windows)) {
+            self.clear_progress_interval();
+            return;
+        }
         if active {
             self.core().write(TERMINAL_PROGRESS_ACTIVE_SEQUENCE);
             if self.progress_timer.is_none() {
@@ -382,6 +498,8 @@ pub fn restore_terminal_after_crash() {
     let _ = std::io::Write::write_all(&mut stdout, sequence.as_bytes());
     let _ = std::io::Write::flush(&mut stdout);
     let _ = crossterm::terminal::disable_raw_mode();
+    #[cfg(windows)]
+    windows_console::restore_saved_modes();
 }
 
 #[cfg(test)]

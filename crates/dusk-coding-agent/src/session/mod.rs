@@ -454,11 +454,6 @@ impl SessionManager {
         &self.session_id
     }
 
-    /// Whether this session may persist, even before its first JSONL write.
-    pub(crate) fn is_persistent(&self) -> bool {
-        self.persist
-    }
-
     pub fn file(&self) -> Option<&Path> {
         self.session_file.as_deref()
     }

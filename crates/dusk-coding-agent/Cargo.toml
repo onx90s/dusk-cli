@@ -51,15 +51,11 @@ required-features = ["experimental"]
 [[test]]
 name = "interactive_keybindings"
 
-[[test]]
-name = "native_memory"
-
 [dependencies]
 anyhow.workspace = true
 async-trait.workspace = true
 futures.workspace = true
 dusk-diff = { path = "../dusk-diff" }
-dusk-memory = { path = "../dusk-memory" }
 pi-agent.workspace = true
 pi-ai.workspace = true
 pi-chord = { path = "../dusk-chord", features = ["js"], optional = true }

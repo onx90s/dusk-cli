@@ -11,7 +11,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::bridge::{BRIDGE_NAME, Bridge, BridgeTool, ParkedCall};
 use super::ccpa_proxy::{self, ObservedCcpaModel};
-use super::process::{self, NOT_INSTALLED, Server};
+use super::cli::{self, CliLoginOutcome};
+use super::process::{self, BinaryKind, NOT_INSTALLED, Server};
 use super::prompt::PromptCapabilities;
 use crate::auth::oauth::interact;
 use crate::auth::{AuthEvent, AuthInteraction, AuthPrompt};
@@ -25,7 +26,7 @@ const SIGN_IN_INSTRUCTIONS: &str = "Open this link to sign in with Google.";
 const PASTE_MESSAGE: &str =
     "If the browser cannot open the 127.0.0.1 page after sign-in (a remote machine), paste that page's address here:";
 pub(super) const THOUGHT_LEVEL: [&str; 3] = ["thought_level", "thinking_level", "reasoning_effort"];
-const ROUTING: &str = "Use the pi_ tools from the pi-bridge MCP server for files, shell commands, and edits. They run in the user's Dusk session. When a user MCP server is attached directly in this session, prefer calling its MCP tools over invoking its CLI via pi_bash.";
+pub(super) const ROUTING: &str = "This session runs inside Dusk CLI (not the Antigravity IDE). Ignore Antigravity IDE-only artifact, carousel, and URL-artifact rules unless the user explicitly asks for them. Use the pi_* tools from the pi-bridge MCP server (such as pi_read, pi_edit, pi_write, pi_bash, pi_grep, pi_find, pi_ls) for files, edits, and shell commands. When a user MCP server is attached directly in this session, prefer calling its MCP tools over invoking its CLI via pi_bash.";
 
 /// A user MCP server that Antigravity connects to itself, with the prefix of pi's own copies of its
 /// tools (`mcp__<server>__`), which the bridge then leaves out.
@@ -52,10 +53,25 @@ pub(crate) fn passthrough() -> Vec<PassthroughMcpServer> {
 /// Starts the agent for tests in place of the installed server.
 pub(crate) type AgentFactory = Arc<dyn Fn() -> Arc<Connection> + Send + Sync>;
 static TEST_AGENT: LazyLock<RwLock<Option<AgentFactory>>> = LazyLock::new(RwLock::default);
+static OBSERVED_TIER: LazyLock<RwLock<Option<String>>> = LazyLock::new(RwLock::default);
 
 #[cfg(test)]
 pub(crate) fn set_test_agent(factory: Option<AgentFactory>) {
     *TEST_AGENT.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = factory;
+}
+
+pub(super) fn has_test_agent() -> bool {
+    TEST_AGENT.read().unwrap_or_else(|poisoned| poisoned.into_inner()).is_some()
+}
+
+pub(super) fn observed_tier() -> Option<String> {
+    OBSERVED_TIER.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+}
+
+fn record_observed_tier(name: Option<&str>) {
+    if let Some(name) = name.map(str::trim).filter(|name| !name.is_empty()) {
+        *OBSERVED_TIER.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(name.to_string());
+    }
 }
 
 pub(crate) fn rpc(error: RpcError) -> String {
@@ -71,14 +87,27 @@ pub(crate) async fn connect(
     let (connection, server) = match factory {
         Some(factory) => (factory(), None),
         None => {
-            let binary = process::locate(&|name| std::env::var(name).ok()).ok_or(NOT_INSTALLED)?;
-            let ccpa_proxy = if std::env::var_os("AGY_ACP_CCPA_BASE_URL").is_none() {
-                super::ccpa_proxy::CcpaProxy::start(None).await.ok()
-            } else {
+            let binary = process::locate_binary(&|name| std::env::var(name).ok()).ok_or(NOT_INSTALLED)?;
+            let ccpa_proxy = if std::env::var_os("AGY_ACP_CCPA_BASE_URL").is_some() {
                 None
+            } else {
+                match binary.kind {
+                    // Official `agy acp` exposes all models (Gemini 4 + Claude 5.5) and tier
+                    // natively over Google's unmodified Go HTTP/2 stack. Only attach the loopback
+                    // proxy when `GOOGLE_ONE_AI` credits are enabled, pre-seeded with
+                    // `DAILY_ENDPOINT` to skip redundant bootstrap roundtrips.
+                    BinaryKind::AgyCli => {
+                        if ccpa_proxy::ai_credits_enabled() {
+                            ccpa_proxy::CcpaProxy::start(Some(ccpa_proxy::DAILY_ENDPOINT.to_string())).await.ok()
+                        } else {
+                            None
+                        }
+                    }
+                    BinaryKind::LegacyAcpServer => ccpa_proxy::CcpaProxy::start(None).await.ok(),
+                }
             };
             let server = process::spawn(&binary, cwd, gemini_home, ccpa_proxy)
-                .map_err(|error| format!("Cannot start {}: {error}", binary.display()))?;
+                .map_err(|error| format!("Cannot start {}: {error}", binary.path.display()))?;
             (server.connection.clone(), Some(server))
         }
     };
@@ -212,6 +241,133 @@ pub(super) fn strip_passthrough_mcp_section(system: &str, passthrough: &[Passthr
     updated
 }
 
+/// Remove a single `<tag>...</tag>` block and collapse surrounding blank lines.
+fn strip_xml_section(text: &str, open: &str, close: &str) -> String {
+    let Some(start) = text.find(open) else {
+        return text.to_string();
+    };
+    let Some(rel_end) = text[start + open.len()..].find(close) else {
+        return text.to_string();
+    };
+    let before = text[..start].trim_end_matches('\n');
+    let after = text[start + open.len() + rel_end + close.len()..].trim_start_matches('\n');
+    match (before.is_empty(), after.is_empty()) {
+        (true, true) => String::new(),
+        (true, false) => after.to_string(),
+        (false, true) => before.to_string(),
+        (false, false) => format!("{before}\n\n{after}"),
+    }
+}
+
+/// Whether `location` is under a skill root that `agy_acp_server` already injects natively.
+fn is_antigravity_native_skill_path(location: &str) -> bool {
+    let normalized = location.replace('\\', "/");
+    normalized.contains("/.agents/skills/")
+        || normalized.contains("/.gemini/config/skills/")
+        || normalized.contains("/.gemini/skills/")
+}
+
+/// Remove skills from Dusk's `<skills>` section that Antigravity already injects natively, dropping
+/// the entire `<skills>` section when no Dusk-only skills remain.
+fn strip_duplicate_antigravity_skills(system: &str) -> String {
+    const OPEN: &str = "<skills>\n";
+    const CLOSE: &str = "\n</skills>";
+    const AVAIL_OPEN: &str = "<available_skills>\n";
+    const AVAIL_CLOSE: &str = "\n</available_skills>";
+    let Some(start) = system.find(OPEN) else {
+        return system.to_string();
+    };
+    let body_start = start + OPEN.len();
+    let Some(rel_end) = system[body_start..].find(CLOSE) else {
+        return system.to_string();
+    };
+    let body = &system[body_start..body_start + rel_end];
+    let Some(avail_start) = body.find(AVAIL_OPEN) else {
+        return system.to_string();
+    };
+    let list_start = avail_start + AVAIL_OPEN.len();
+    let Some(avail_rel_end) = body[list_start..].find(AVAIL_CLOSE) else {
+        return system.to_string();
+    };
+    let list_body = &body[list_start..list_start + avail_rel_end];
+    let mut kept_entries = Vec::new();
+    let mut cursor = list_body;
+    while let Some(skill_start) = cursor.find("<skill>") {
+        let Some(skill_rel_end) = cursor[skill_start..].find("</skill>") else {
+            break;
+        };
+        let skill_end = skill_start + skill_rel_end + "</skill>".len();
+        let entry = &cursor[skill_start..skill_end];
+        let native = entry
+            .find("<location>")
+            .and_then(|loc_start| {
+                let after = &entry[loc_start + "<location>".len()..];
+                after.find("</location>").map(|loc_end| &after[..loc_end])
+            })
+            .is_some_and(is_antigravity_native_skill_path);
+        if !native {
+            kept_entries.push(format!("  {entry}"));
+        }
+        cursor = &cursor[skill_end..];
+    }
+    if kept_entries.is_empty() {
+        return strip_xml_section(system, OPEN, CLOSE);
+    }
+    let mut updated = String::with_capacity(system.len());
+    updated.push_str(&system[..body_start + list_start]);
+    updated.push_str(&kept_entries.join("\n"));
+    updated.push_str(&body[list_start + avail_rel_end..]);
+    updated.push_str(CLOSE);
+    updated.push_str(&system[body_start + rel_end + CLOSE.len()..]);
+    updated
+}
+
+/// Trim Dusk sections that conflict with or duplicate Antigravity's native prompt: passthrough MCP
+/// servers, unprefixed `<tools>` listings (already declared as `pi_*` MCP schemas), and skills
+/// Antigravity already discovers from `~/.agents/skills` / `~/.gemini/`.
+pub(super) fn prepare_appended_system_prompt(system: &str, passthrough: &[PassthroughMcpServer]) -> String {
+    let without_mcp = strip_passthrough_mcp_section(system, passthrough);
+    let without_tools = strip_xml_section(&without_mcp, "<tools>\n", "\n</tools>");
+    strip_duplicate_antigravity_skills(&without_tools)
+}
+
+/// Like [`prepare_appended_system_prompt`], for isolated multi-account homes where `agy` runs with
+/// an overridden `HOME` and therefore does not discover the user's real `~/.agents/skills/`.
+pub(super) fn prepare_isolated_appended_system_prompt(system: &str, passthrough: &[PassthroughMcpServer]) -> String {
+    let without_mcp = strip_passthrough_mcp_section(system, passthrough);
+    strip_xml_section(&without_mcp, "<tools>\n", "\n</tools>")
+}
+
+/// Preserves the user's real `HOME`/XDG directories on stdio passthrough MCP servers when `agy`
+/// itself is running under an isolated account `HOME`.
+pub(super) fn passthrough_with_real_home(mut acp: Value) -> Value {
+    if !acp["command"].is_string() {
+        return acp;
+    }
+    let Some(obj) = acp.as_object_mut() else {
+        return acp;
+    };
+    let env_array = obj.entry("env").or_insert_with(|| Value::Array(Vec::new()));
+    let Some(entries) = env_array.as_array_mut() else {
+        return acp;
+    };
+    let has_var = |entries: &[Value], name: &str| {
+        entries.iter().any(|entry| entry["name"].as_str().is_some_and(|existing| existing == name))
+    };
+    for name in ["HOME", "USERPROFILE", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"] {
+        if !has_var(entries, name)
+            && let Ok(value) = std::env::var(name)
+            && !value.is_empty()
+        {
+            entries.push(json!({"name": name, "value": value}));
+        }
+    }
+    if !has_var(entries, "AGY_CLI_FORCE_FILE_TOKEN_STORAGE") {
+        entries.push(json!({"name": "AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "value": ""}));
+    }
+    acp
+}
+
 impl Runtime {
     pub async fn start(
         cwd: PathBuf,
@@ -229,7 +385,9 @@ impl Runtime {
         let passthrough_servers = passthrough();
         let mut servers = vec![json!({"type": "http", "name": BRIDGE_NAME, "url": bridge.url,
             "headers": [{"name": "Authorization", "value": format!("Bearer {}", bridge.token)}]})];
-        servers.extend(passthrough_servers.iter().map(|server| server.acp.clone()));
+        servers.extend(passthrough_servers.iter().map(|server| {
+            if gemini_home.is_some() { passthrough_with_real_home(server.acp.clone()) } else { server.acp.clone() }
+        }));
         let mut eager_servers = vec![BRIDGE_NAME.to_string()];
         for server in &passthrough_servers {
             if server.eager
@@ -241,7 +399,13 @@ impl Runtime {
         let mut params = json!({"cwd": cwd, "mcpServers": servers});
         let system_in_meta = capabilities.pointer("/_meta/antigravity/systemPrompt/append") == Some(&json!(true));
         if system_in_meta {
-            let cleaned = system.map(|text| strip_passthrough_mcp_section(text, &passthrough_servers));
+            let cleaned = system.map(|text| {
+                if gemini_home.is_some() {
+                    prepare_isolated_appended_system_prompt(text, &passthrough_servers)
+                } else {
+                    prepare_appended_system_prompt(text, &passthrough_servers)
+                }
+            });
             let append = match cleaned.as_deref().filter(|system| !system.trim().is_empty()) {
                 Some(system) => format!("{system}\n\n{ROUTING}"),
                 None => ROUTING.to_string(),
@@ -258,6 +422,7 @@ impl Runtime {
             .as_str()
             .filter(|id| !id.is_empty())
             .ok_or("Antigravity ACP returned no session id")?;
+        record_observed_tier(session.pointer("/_meta/antigravity/tier/name").and_then(Value::as_str));
         let legacy = session.pointer("/models/availableModels").and_then(Value::as_array).into_iter().flatten();
         Ok(Self {
             connection,
@@ -312,9 +477,9 @@ impl Runtime {
         if let Some(found) = list.into_iter().find(|entry| entry.id == model) {
             return Some(found);
         }
-        // Fallback when `agy_acp_server` reused cached metadata without hitting
+        // Fallback when legacy `agy_acp_server` reused cached metadata without hitting
         // `fetchAvailableModels` yet on this cold start.
-        if model.starts_with("claude-") {
+        if server.allows_legacy_claude_fallback() && model.starts_with("claude-") {
             let levels = vec!["low".to_string(), "medium".to_string(), "high".to_string()];
             let variants = levels.iter().map(|lvl| (Some(lvl.clone()), format!("{model}-{lvl}"))).collect();
             return Some(ObservedCcpaModel {
@@ -364,7 +529,19 @@ impl Runtime {
             }
             return Ok(());
         }
-        let routed = effort.map(|effort| format!("{model}-{effort}")).filter(|id| self.legacy_models.contains(id));
+        let routed = effort.and_then(|effort| {
+            let primary = format!("{model}-{effort}");
+            if self.legacy_models.contains(&primary) {
+                return Some(primary);
+            }
+            let alias = match effort {
+                "extra_high" | "extra-high" => Some("xhigh"),
+                "xhigh" => Some("extra_high"),
+                _ => None,
+            }?;
+            let alt = format!("{model}-{alias}");
+            self.legacy_models.contains(&alt).then_some(alt)
+        });
         let model_id = routed.unwrap_or_else(|| model.to_string());
         if !self.legacy_models.is_empty() && !self.legacy_models.contains(&model_id) {
             return Err(format!(
@@ -379,6 +556,12 @@ impl Runtime {
     /// Absorbs a `config_option_update`.
     pub fn update_config(&mut self, config: &[Value]) {
         self.config = config.to_vec();
+    }
+
+    /// True when `agy acp` was started direct (without `CcpaProxy`) and the user later enabled
+    /// `GOOGLE_ONE_AI` credits, so the session restarts once with the loopback proxy attached.
+    pub(super) fn needs_proxy_restart(&self) -> bool {
+        self.server.as_ref().is_some_and(|server| !server.has_ccpa_proxy()) && ccpa_proxy::ai_credits_enabled()
     }
 
     /// Stops the server and the tool bridge, and waits for the server to exit.
@@ -399,12 +582,25 @@ fn google_method(method: &Value) -> bool {
 }
 
 /// Runs the server's own Google login, which keeps the credential, then checks that a session
-/// starts. `GEMINI_API_KEY` in the environment replaces the login.
+/// starts. `GEMINI_API_KEY` in the environment replaces the login. Returns the signed-in email when
+/// reported by the CLI.
 pub(crate) async fn login(
     interaction: &dyn AuthInteraction,
     cancel: &CancellationToken,
     gemini_home: Option<&std::path::Path>,
-) -> Result<(), String> {
+    force_reauth: bool,
+) -> Result<Option<String>, String> {
+    if !has_test_agent()
+        && std::env::var("GEMINI_API_KEY").map_or(true, |key| key.is_empty())
+        && let Some(binary) = process::locate_binary(&|name| std::env::var(name).ok())
+        && binary.kind == BinaryKind::AgyCli
+    {
+        match cli::login(&binary.path, gemini_home, force_reauth, interaction, cancel).await {
+            CliLoginOutcome::Authenticated { email } => return Ok(email),
+            CliLoginOutcome::Failed(error) => return Err(error),
+            CliLoginOutcome::Unsupported => {}
+        }
+    }
     let cwd = std::env::current_dir().map_err(|error| format!("Cannot read the working directory: {error}"))?;
     let (connection, mut server, initialize) = connect(&cwd, gemini_home).await?;
     if std::env::var("GEMINI_API_KEY").map_or(true, |key| key.is_empty()) {
@@ -418,7 +614,7 @@ pub(crate) async fn login(
         authenticate(interaction, request, sign_in, cancel).await?;
     }
     let params = json!({"cwd": cwd, "mcpServers": []});
-    connection.request("session/new", params, SESSION_TIMEOUT).await.map(|_| ()).map_err(|error| match error.code {
+    connection.request("session/new", params, SESSION_TIMEOUT).await.map(|_| None).map_err(|error| match error.code {
         -32000 => "The Antigravity login did not complete".to_string(),
         _ => rpc(error),
     })
@@ -505,6 +701,23 @@ pub(crate) struct OfferedModel {
 /// `thought_level` values, merged with CCPA-advertised models (such as Claude Opus/Sonnet 5.5)
 /// observed through the loopback proxy. A server without config options gives `models.availableModels`.
 pub(crate) async fn offered_models(gemini_home: Option<&std::path::Path>) -> Result<Vec<OfferedModel>, String> {
+    if !has_test_agent()
+        && let Some(binary) = process::locate_binary(&|name| std::env::var(name).ok())
+        && binary.kind == BinaryKind::AgyCli
+    {
+        match cli::offered_models(&binary.path, gemini_home).await {
+            Ok(models) => return Ok(models),
+            Err(error) => {
+                let lower = error.to_ascii_lowercase();
+                if lower.contains("not signed in")
+                    || lower.contains("please sign in")
+                    || lower.contains("authentication required")
+                {
+                    return Err("Antigravity needs a login. Run /login google-antigravity.".to_string());
+                }
+            }
+        }
+    }
     let cwd = std::env::temp_dir();
     let (connection, server, _) = connect(&cwd, gemini_home).await?;
     let params = json!({"cwd": cwd, "mcpServers": []});

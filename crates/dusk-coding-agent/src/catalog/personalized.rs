@@ -188,7 +188,8 @@ impl DynamicCatalog for PersonalizedCatalog {
             return Ok(());
         }
         let mut remote = Vec::new();
-        if !matches!(self.provider_id.as_str(), OPENCODE_GO_PROVIDER | OPENCODE_ZEN_PROVIDER) {
+        // The Antigravity extension gets account availability from ACP, not the upstream catalog.
+        if !matches!(self.provider_id.as_str(), OPENCODE_GO_PROVIDER | OPENCODE_ZEN_PROVIDER | "google-antigravity") {
             let response =
                 request_catalog(&self.client, &self.catalog_base_url, &self.provider_id, None, context.cancel).await?;
             if context.cancel.is_cancelled() {

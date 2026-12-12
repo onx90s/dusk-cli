@@ -211,6 +211,30 @@ fn loader_renders_spinner_and_message_and_animates_on_the_ui_loop() {
 }
 
 #[test]
+fn loader_advances_cleanly_under_async_ui_loop() {
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().expect("runtime");
+    let local = tokio::task::LocalSet::new();
+    runtime.block_on(local.run_until(async {
+        let mut loader = Loader::new(None, tagged("s"), tagged("m"), "Working", None);
+        let initial = loader.render(40)[1].clone();
+        // Drive up to 3 async passes; the 80 ms spinner interval must fire and advance the frame.
+        let mut changed = false;
+        for _ in 0..3 {
+            tokio::time::timeout(Duration::from_millis(400), ui_loop::run_once_async())
+                .await
+                .expect("async loop woke on timer")
+                .expect("loop ok");
+            if loader.render(40)[1] != initial {
+                changed = true;
+                break;
+            }
+        }
+        assert!(changed, "spinner did not advance under run_once_async: {initial}");
+        loader.stop();
+    }));
+}
+
+#[test]
 fn loader_renders_custom_indicators_verbatim() {
     let static_frame = LoaderIndicatorOptions { frames: Some(vec!["*".into()]), interval_ms: None };
     let mut loader = Loader::new(None, tagged("s"), tagged("m"), "Busy", Some(static_frame));

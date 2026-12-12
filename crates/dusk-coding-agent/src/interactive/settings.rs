@@ -76,7 +76,6 @@ impl InteractiveMode {
         SettingsConfig {
             auto_compact: session.auto_compaction_enabled(),
             confirm_each_action: settings.confirm_each_action(),
-            native_memory: settings.native_memory(),
             subagent_use_cheapest_model: settings.subagent_use_cheapest_model(),
             #[cfg(all(feature = "voice", any(target_os = "linux", windows)))]
             voice_enabled: Some(self.voice_enabled()),
@@ -172,39 +171,6 @@ impl InteractiveMode {
                 mode.footer.borrow_mut().set_auto_compact_enabled(enabled);
             }),
             on_confirm_each_action_change: on!(weak, |mode, enabled| mode.settings().set_confirm_each_action(enabled)),
-            on_native_memory_change: on!(weak, |mode, enabled| mode.session().settings().set_native_memory(enabled)),
-            on_native_memory_reset: {
-                let weak = weak.clone();
-                Box::new(move || {
-                    with(&weak, |mode| {
-                        mode.show_status("Resetting all AI memory…");
-                        mode.spawn(move |mode| async move {
-                            match mode.session().reset_all_memory().await {
-                                Ok(summary) => {
-                                    let removed = summary.native.deleted_notes
-                                        + summary.native.deleted_markdown_files
-                                        + summary.native.deleted_sources
-                                        + summary.agent_memory_files;
-                                    if removed == 0 {
-                                        mode.show_status("All AI memory reset (already empty)");
-                                    } else {
-                                        mode.show_status(&format!(
-                                            "All AI memory reset ({} notes, {} sources, {} agent files removed)",
-                                            summary.native.deleted_notes,
-                                            summary.native.deleted_sources,
-                                            summary.agent_memory_files,
-                                        ));
-                                    }
-                                }
-                                Err(error) => {
-                                    mode.show_error(&format!("Failed to reset AI memory: {error}"));
-                                }
-                            }
-                            mode.request_render();
-                        });
-                    })
-                })
-            },
             on_subagent_use_cheapest_model_change: on!(weak, |mode, enabled| mode
                 .session()
                 .settings()

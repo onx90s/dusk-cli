@@ -1203,18 +1203,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "dusk-memory"
-version = "0.12.42"
-dependencies = [
- "ring",
- "rusqlite",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
-]
-
-[[package]]
 name = "dyn-clone"
 version = "1.0.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3664,7 +3652,6 @@ dependencies = [
  "base64 0.22.1",
  "cpal",
  "dusk-diff",
- "dusk-memory",
  "flate2",
  "futures",
  "globset",

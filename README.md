@@ -1,6 +1,6 @@
 # Dusk CLI
 
-Agente de código interativo em Rust para o terminal — com **Orquestrador Multi-Modelo**, **memória nativa híbrida**, **MCP**, **subagentes** e suporte a múltiplos provedores de LLM em um único binário nativo.
+Agente de código interativo em Rust para o terminal — com **Orquestrador Multi-Modelo**, **MCP**, **subagentes** e suporte a múltiplos provedores de LLM em um único binário nativo.
 
 ## Instalação (binário pré-compilado, sem Rust e sem compilar)
 
@@ -59,7 +59,6 @@ No modo interativo, digite `/` para ver os comandos disponíveis (como `/login`,
 ## Principais recursos
 
 - **Orquestrador Multi-Modelo (`/orchestrator`):** combina *Planejador / Revisor*, *Executor Principal* e *Executor Rápido* com streaming ao vivo no front-door, reuso de sessões quentes, execução paralela por ondas, checkpoint/retomada (`state.json`) e fallback automático de modelo em falhas transitórias.
-- **Memória nativa híbrida:** busca híbrida local (workspace + global) com registro automático de contexto entre sessões.
 - **MCP e ferramentas nativas:** integração completa com servidores MCP, ferramentas de arquivo/shell/web e subagentes isolados.
 - **Compatibilidade com o ecossistema [pi](https://github.com/earendil-works/pi):** lê configurações de `~/.dusk/agent` (perfil `onx-native`) e suporta skills, prompt templates, temas e extensões.
 
@@ -227,7 +226,6 @@ Dusk CLI ports the upstream `pi` CLI and its libraries. This section lists the d
 | The global `disabledProviders` setting hides providers from model selection and keeps their credentials. The TUI `/settings` menu has a **Disabled providers** list. | | [Disable providers](crates/dusk-coding-agent/docs/providers.md#disable-providers) |
 | The global `rememberLastModel` setting (on by default) saves each model you switch to as the default | Saves the default model only with the selector's set-as-default key | [Remember the last model](crates/dusk-coding-agent/docs/providers.md#remember-the-last-model-dusk-cli-extension) |
 | `/settings` items for the `retry.*` and `retry.provider.*` values | Sets these values only in `settings.json` | [Retry settings](crates/dusk-coding-agent/docs/providers.md#retry-settings) |
-| Local workspace research memory and symbol lookup, enabled by default and controlled by **Memory** in `/settings` | Has no built-in equivalent | [Memory](crates/dusk-coding-agent/docs/settings.md#memory) |
 | `listOverflow` and **List overflow** in `/settings`: truncate, wrap, or scroll long list rows; `PI_REDUCED_MOTION=1` disables scrolling | Truncates list rows | [List overflow](crates/dusk-coding-agent/docs/settings.md#list-overflow) |
 | A terminal notification when a run takes 10 seconds or more | Has this only as the example extension `notify.ts` | [Notifications](crates/dusk-coding-agent/docs/terminal.md#notifications) |
 | The status line and `/statusline`, as the `marketplace:statusline` extension | Changes the footer only through extensions | [Status line](crates/dusk-coding-agent/docs/status-line.md) |
@@ -247,7 +245,6 @@ Dusk CLI ports the upstream `pi` CLI and its libraries. This section lists the d
 | Extension widgets above and below the editor share a budget of a third of the terminal rows. Over the budget, each widget shows its first line. | Caps only text widgets, at 10 lines each | [/widgets](crates/dusk-coding-agent/docs/commands.md#widgets) |
 | MCP servers with `"lifecycle": "lazy"` in `mcp.json` connect on first use. A saved tool list makes their tools known before they connect. The first generic prompt waits up to 120 ms for direct tools, and a prompt naming a direct server gives that server more time. | Connects every enabled server when the session starts | [MCP server lifecycle](crates/dusk-coding-agent/docs/mcp.md) |
 | MCP elicitation: servers can ask the user for form data or to open a URL. The extension events `mcp_elicitation` and `mcp_elicitation_result` can answer a request or change the answer of the user. | Has no MCP elicitation | [MCP elicitation events](docs/extensions/native-protocol.md#mcp-elicitation-events) |
-| Native work memory recalls related activity from previous sessions and saves dated notes locally without an MCP server. | Has no native work memory | [Memory](crates/dusk-coding-agent/docs/settings.md#memory) |
 | The extension event `message_display` replaces the text of an assistant message on the screen in the TUI. The session and the model context keep the original text. | Has no display-only event. `registerMarkdownTransformer` changes the Markdown at each render. | [Events](docs/extensions/native-protocol.md#events) |
 | `@skill:name` mentions expand a skill anywhere in a prompt, and `@` completion offers skills next to file paths | Expands skills only from a leading `/skill:name` command | [Skill mentions](crates/dusk-coding-agent/docs/commands.md#skill-mentions) |
 | Deferred context: the `contextExposure` setting and the skill frontmatter `exposure: deferred` keep skills and extension context entries, such as agent configs, out of the system prompt. `tool_search` finds them. | Lists every skill in the system prompt. Only tools can be deferred. | [Deferred context](crates/dusk-coding-agent/docs/deferred-context.md) |

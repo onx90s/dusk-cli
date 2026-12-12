@@ -159,12 +159,114 @@ pub fn make_strict_json_schema(
     Ok(cloned)
 }
 
-/// Tool parameters as sent: the strict schema when `strict` is true, else the original.
-pub fn json_schema_tool_parameters(tool: &Tool, strict: bool) -> Value {
-    if strict && let Ok(schema) = make_strict_json_schema(&tool.parameters, None) {
-        return schema;
+/// Schema keywords whose values map names to subschemas, so their keys are not schema keywords.
+const JSON_SCHEMA_NAME_MAPS: [&str; 5] = ["properties", "$defs", "definitions", "dependentSchemas", "dependencies"];
+
+/// Keywords containing a subschema or an array of subschemas, not literal data.
+const JSON_SCHEMA_SUBSCHEMAS: [&str; 16] = [
+    "additionalProperties",
+    "unevaluatedProperties",
+    "propertyNames",
+    "items",
+    "prefixItems",
+    "additionalItems",
+    "unevaluatedItems",
+    "contains",
+    "allOf",
+    "anyOf",
+    "oneOf",
+    "not",
+    "if",
+    "then",
+    "else",
+    "contentSchema",
+];
+
+fn is_valid_schema_regex(pattern: &str) -> bool {
+    regex::Regex::new(pattern).is_ok()
+}
+
+fn sanitize_name_map(map: &mut Value) {
+    if let Some(entries) = map.as_object_mut() {
+        for child in entries.values_mut() {
+            sanitize_schema_node(child);
+        }
     }
-    tool.parameters.clone()
+}
+
+/// Drops `pattern` and `patternProperties` entries whose regex fails standard linear-time regex
+/// compilation (for example JS-only UTF-16 surrogate ranges like `^[^\uD800-\uDFFF]*$`, which
+/// OpenAI/Codex rejects with `is not a 'regex'`). Returns true if an invalid regex was stripped
+/// directly from `schema`.
+fn sanitize_schema_node(schema: &mut Value) -> bool {
+    match schema {
+        Value::Array(items) => {
+            for item in items {
+                sanitize_schema_node(item);
+            }
+            false
+        }
+        Value::Object(node) => {
+            let mut stripped_here = false;
+            if let Some(pattern) = node.get("pattern")
+                && !pattern.as_str().is_some_and(is_valid_schema_regex)
+            {
+                node.remove("pattern");
+                stripped_here = true;
+            }
+            if let Some(Value::Object(pattern_props)) = node.get_mut("patternProperties") {
+                let had_entries = !pattern_props.is_empty();
+                pattern_props.retain(|key, _| is_valid_schema_regex(key));
+                for child in pattern_props.values_mut() {
+                    sanitize_schema_node(child);
+                }
+                if had_entries && pattern_props.is_empty() {
+                    node.remove("patternProperties");
+                    stripped_here = true;
+                }
+            }
+            for key in JSON_SCHEMA_NAME_MAPS {
+                if let Some(child) = node.get_mut(key) {
+                    sanitize_name_map(child);
+                }
+            }
+            for key in JSON_SCHEMA_SUBSCHEMAS {
+                if key == "allOf" {
+                    if let Some(Value::Array(items)) = node.get_mut("allOf") {
+                        let had_items = !items.is_empty();
+                        items.retain_mut(|item| {
+                            !(sanitize_schema_node(item) && item.as_object().is_some_and(Map::is_empty))
+                        });
+                        if had_items && items.is_empty() {
+                            node.remove("allOf");
+                            stripped_here = true;
+                        }
+                    }
+                } else if let Some(child) = node.get_mut(key) {
+                    sanitize_schema_node(child);
+                }
+            }
+            stripped_here
+        }
+        _ => false,
+    }
+}
+
+/// Removes regex `pattern` / `patternProperties` entries that providers reject as invalid regexes.
+pub fn sanitize_schema_patterns(schema: &mut Value) {
+    sanitize_schema_node(schema);
+}
+
+/// Tool parameters as sent: the strict schema when `strict` is true, else the original, with
+/// provider-incompatible regex patterns stripped.
+pub fn json_schema_tool_parameters(tool: &Tool, strict: bool) -> Value {
+    let mut parameters = if strict && let Ok(schema) = make_strict_json_schema(&tool.parameters, None) {
+        schema
+    } else {
+        tool.parameters.clone()
+    };
+    sanitize_schema_patterns(&mut parameters);
+    parameters
 }
 
 fn config_type(tool: &Tool) -> Option<&str> {

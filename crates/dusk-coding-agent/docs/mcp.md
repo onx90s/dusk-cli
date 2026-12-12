@@ -2,8 +2,6 @@
 
 By default pi connects every enabled MCP server of `mcp.json` in the background when a session starts. A server with `"lifecycle": "lazy"` connects only when a session uses it. Upstream pi has no `lifecycle` field.
 
-Dusk's [native work memory](settings.md#memory) does not use MCP. Obsidian can still be configured and used like any other MCP server.
-
 ## Configuration
 
 ```json

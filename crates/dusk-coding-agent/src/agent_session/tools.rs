@@ -328,8 +328,8 @@ pub(crate) fn builtin_tools(
             }),
         ));
     }
-    let launcher = super::background_commands::launcher(session.clone());
-    let mut result: Vec<SharedTool> = ALL_TOOLS
+    let launcher = super::background_commands::launcher(session);
+    ALL_TOOLS
         .iter()
         .filter_map(|name| {
             let mut shell = match *name {
@@ -340,11 +340,7 @@ pub(crate) fn builtin_tools(
             shell.background_launcher = Some(launcher.clone());
             Some(Arc::new(shell) as SharedTool)
         })
-        .collect();
-    if dusk_memory::cli_enabled() {
-        result.push(Arc::new(super::memory::MemoryTool(session)));
-    }
-    result
+        .collect()
 }
 
 /// The `PI_*` variables of the session, read when each command starts (upstream reads them

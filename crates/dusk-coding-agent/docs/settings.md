@@ -14,12 +14,6 @@ Enable **Clarify project requests** in `/settings` to have the agent confirm its
 
 This conversation preference is independent of **Confirm each action**. It saves globally as `"clarifyProjectRequests": true` in `settings.json` and is off by default.
 
-## Memory
-
-**Memory** in `/settings` is on by default. Set `"nativeMemory": false` in global settings to disable automatic lookup and writes. The previous preference is honored when `nativeMemory` is absent. Existing files are retained.
-
-For persisted CLI sessions, Dusk recalls recent and related activity from other sessions in the same workspace and writes dated work notes below `<agent dir>/memory`. `--no-session` does not read or write persistent memory. Retrieved excerpts go into the active provider request, not directly into the session log. [How the memory works](../../../docs/MEMORIA-NATIVA.md).
-
 ## List overflow
 
 `listOverflow` is a Dusk CLI setting for selectable TUI lists. Set it in `settings.json`, or open `/settings` and change **List overflow**. Menu changes save globally and apply immediately; a trusted project's override takes precedence.

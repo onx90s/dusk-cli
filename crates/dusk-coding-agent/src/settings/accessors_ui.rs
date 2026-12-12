@@ -59,19 +59,6 @@ impl SettingsManager {
         self.set_global_value("confirmEachAction", Some(json!(enabled)));
     }
 
-    pub fn native_memory(&self) -> bool {
-        let state = self.state();
-        state
-            .global_typed
-            .native_memory
-            .or_else(|| state.global.get("codegraphMemory").and_then(serde_json::Value::as_bool))
-            .unwrap_or(true)
-    }
-
-    pub fn set_native_memory(&self, enabled: bool) {
-        self.set_global_value("nativeMemory", Some(json!(enabled)));
-    }
-
     /// Configured `codemodeMaxWorkers` limit clamped to `1..=16`, or `None` to use the default.
     pub fn codemode_max_workers(&self) -> Option<usize> {
         self.state().global_typed.codemode_max_workers.map(|limit| limit.clamp(1, 16))

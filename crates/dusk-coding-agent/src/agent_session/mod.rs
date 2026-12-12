@@ -26,7 +26,6 @@ mod llama_api;
 pub mod login;
 pub(crate) mod login_accounts;
 mod login_flows;
-pub(crate) mod memory;
 mod model;
 pub mod model_runtime;
 pub mod orchestrator;
@@ -147,8 +146,6 @@ pub(crate) struct RunState {
     pub next_bash: u64,
     /// Prompt options of the active run.
     pub run_prompt: Option<BuildSystemPromptOptions>,
-    /// Ephemeral memory lookup for the latest user message of this run.
-    recalled_memory: Option<(i64, String)>,
     /// The failed response the next request retries (upstream `_failedResponse`).
     pub failed_response: Option<AssistantMessage>,
     /// Why routing the current request failed; its stream ends with this error.

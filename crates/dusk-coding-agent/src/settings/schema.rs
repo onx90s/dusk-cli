@@ -441,9 +441,6 @@ pub struct Settings {
     /// Clarify unresolved project decisions that would materially affect the work. Global only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clarify_project_requests: Option<bool>,
-    /// Consult and update local workspace memory. Global only; on by default.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub native_memory: Option<bool>,
     /// Allow Google Antigravity to spend Google One AI credits (`GOOGLE_ONE_AI`). Global only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub antigravity_credits: Option<bool>,
@@ -608,7 +605,6 @@ pub const PI_SETTINGS_KEYS: &[&str] = &[
     "defaultThinkingLevel",
     "confirmEachAction",
     "clarifyProjectRequests",
-    "nativeMemory",
     "antigravityCredits",
     "subagentModel",
     "subagentUseCheapestModel",

@@ -4,8 +4,8 @@ use std::collections::BTreeSet;
 
 use super::debug::DebugDump;
 use super::support::{
-    BoundedWriter, collect_kitty_image_ids, delete_kitty_images, expand_changed_range_for_kitty_images,
-    extract_kitty_image_ids, kitty_image_reserved_rows,
+    BoundedWriter, collect_kitty_image_ids, delete_kitty_images, expand_changed_range_for_multi_row_blocks,
+    extract_kitty_image_ids, multi_row_reserved_rows,
 };
 use super::{MainScreenState, Overflow};
 use crate::terminal_image::is_image_line;
@@ -65,7 +65,7 @@ impl Renderer<'_> {
                     output.append("\r\n");
                 }
                 let line = &new_lines[i];
-                let reserved = if is_image_line(line) { kitty_image_reserved_rows(&new_lines, i, None) } else { 1 };
+                let reserved = multi_row_reserved_rows(&new_lines, i, None);
                 if reserved > 1 && reserved <= height {
                     for _ in 1..reserved {
                         output.append("\r\n");
@@ -156,8 +156,12 @@ impl Renderer<'_> {
             self.state.previous_height = height;
             return None;
         };
-        let (first_changed, last_changed) =
-            expand_changed_range_for_kitty_images(first_changed, last_changed, &self.state.previous_lines, &new_lines);
+        let (first_changed, last_changed) = expand_changed_range_for_multi_row_blocks(
+            first_changed,
+            last_changed,
+            &self.state.previous_lines,
+            &new_lines,
+        );
         let append_start = appended && first_changed == previous_len && first_changed > 0;
 
         if first_changed >= new_len {
@@ -255,12 +259,18 @@ impl Renderer<'_> {
                 }
                 let line = &new_lines[i];
                 let is_image = is_image_line(line);
-                let reserved = if is_image { kitty_image_reserved_rows(&new_lines, i, Some(render_end)) } else { 1 };
+                let reserved = multi_row_reserved_rows(&new_lines, i, Some(render_end));
                 if reserved > 1 {
+                    let line_width = visible_width(line);
+                    if !is_image && line_width > self.width {
+                        overflow = Some(Overflow { line: i, width: line_width });
+                        break;
+                    }
                     let start_row = i as i64 - viewport_top;
                     if start_row < 0 || start_row + reserved as i64 > height {
-                        needs_full_render =
-                            Some(format!("kitty image pre-clear would scroll ({start_row} + {reserved} > {height})"));
+                        needs_full_render = Some(format!(
+                            "multi-row block pre-clear would scroll ({start_row} + {reserved} > {height})"
+                        ));
                         break;
                     }
                     output.append("\x1b[2K");

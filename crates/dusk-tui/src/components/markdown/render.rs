@@ -11,6 +11,7 @@ use super::{DefaultTextStyle, Markdown, MarkdownTheme};
 use crate::components::scroll_view::StyleFn;
 use crate::latex::{RenderLatexOptions, render_latex, render_latex_with};
 use crate::terminal_image::{get_capabilities, hyperlink};
+use crate::text_sizing::{TextScale, encode_scaled_line, supports_text_sizing};
 use crate::utils::{js_trim, visible_width, wrap_text_with_ansi};
 
 const SENTINEL: &str = "\u{0}";
@@ -97,6 +98,21 @@ fn apply_default_style(theme: &MarkdownTheme, style: Option<&DefaultTextStyle>, 
     styled
 }
 
+/// Wraps a styled heading line and encodes every wrapped segment with Kitty OSC 66 text sizing,
+/// shrinking the wrap budget if inline style transitions round cell widths past `max_width`.
+fn encode_wrapped_scaled_heading(styled: &str, max_width: usize, scale: TextScale) -> Option<Vec<String>> {
+    let mut wrap_width = scale.ideal_unscaled_columns(max_width);
+    while wrap_width >= 4 {
+        let wrapped = wrap_text_with_ansi(styled, wrap_width);
+        let encoded: Vec<String> = wrapped.into_iter().map(|line| encode_scaled_line(&line, scale)).collect();
+        if !encoded.is_empty() && encoded.iter().all(|line| visible_width(line) <= max_width) {
+            return Some(encoded);
+        }
+        wrap_width = wrap_width.saturating_sub(2);
+    }
+    None
+}
+
 /// The codes a style function emits before its text.
 fn style_prefix(style: &dyn Fn(&str) -> String) -> String {
     let styled = style(SENTINEL);
@@ -168,7 +184,27 @@ impl Markdown {
                 let heading_context =
                     StyleContext { style_prefix: style_prefix(style.as_ref()), apply_text: style.clone() };
                 let text = self.render_inline_tokens(&tokens.borrow(), Some(&heading_context));
-                if depth >= 3 {
+                let allow_scaled = context.is_none()
+                    && self.default_text_style.as_ref().and_then(|s| s.bg_color.as_ref()).is_none()
+                    && supports_text_sizing()
+                    && width >= 12;
+                let scale = if allow_scaled { TextScale::for_heading(depth) } else { None };
+                if let Some(scale) = scale {
+                    // Clean typographic hierarchy: scaled H1/H2/H3 omit raw `#` markers.
+                    if let Some(encoded_lines) = encode_wrapped_scaled_heading(&text, width, scale) {
+                        let companion_rows = usize::from(scale.s).saturating_sub(1);
+                        for line in encoded_lines {
+                            lines.push(line);
+                            for _ in 0..companion_rows {
+                                lines.push(String::new());
+                            }
+                        }
+                    } else if depth >= 3 {
+                        lines.push(format!("{}{text}", style(&format!("{} ", "#".repeat(depth)))));
+                    } else {
+                        lines.push(text);
+                    }
+                } else if depth >= 3 {
                     lines.push(format!("{}{text}", style(&format!("{} ", "#".repeat(depth)))));
                 } else {
                     lines.push(text);

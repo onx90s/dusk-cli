@@ -188,10 +188,106 @@ fn renders_dash_items_with_bullet_and_code_box_with_bg_bold() {
     assert!(code_raw.len() == 3, "{code_raw:?}");
     let body = &code_raw[1];
     assert!(body.contains("\x1b[48;5;"), "code box must have ANSI background: {body:?}");
-    assert!(body.contains("\x1b[1m"), "code box text must be bold: {body:?}");
+    assert!(!body.contains("\x1b[1m"), "code box text should stay regular weight: {body:?}");
     assert_eq!(pi_tui::visible_width(body), 40, "code box line must fill width: {body:?}");
     let plain_body = strip_ansi(body);
     assert!(plain_body.starts_with("│ let x = 42;") && plain_body.ends_with(" │"), "{plain_body:?}");
+}
+
+#[test]
+fn scales_h1_h2_h3_headings_with_kitty_osc66_and_reserves_companion_rows() {
+    let _caps = Capabilities::kitty_text_sizing();
+    let doc = "# Main Title\n\n## Section Two\n\n### Subsection Three\n\n#### Deep Heading\n\nBody text.";
+    let lines = markdown(doc).render(60);
+
+    // Every emitted line must fit within the requested terminal width.
+    for (idx, line) in lines.iter().enumerate() {
+        let vw = pi_tui::visible_width(line);
+        assert!(vw <= 60, "line {idx} exceeded width 60 (got {vw}): {line:?}");
+    }
+
+    let h1_idx = lines.iter().position(|l| pi_tui::strip_terminal_sequences(l).contains("Main Title")).unwrap();
+    let h2_idx = lines.iter().position(|l| pi_tui::strip_terminal_sequences(l).contains("Section Two")).unwrap();
+    let h3_idx = lines.iter().position(|l| pi_tui::strip_terminal_sequences(l).contains("Subsection Three")).unwrap();
+    let h4_idx = lines.iter().position(|l| pi_tui::strip_terminal_sequences(l).contains("Deep Heading")).unwrap();
+
+    // H1 uses s=2 (2.0x), H2 uses s=2:n=3:d=4 (1.5x), H3 uses s=2:n=2:d=3 (1.33x), H4 stays normal.
+    assert!(lines[h1_idx].contains("\x1b]66;s=2;"), "H1 missing OSC 66 s=2: {:?}", lines[h1_idx]);
+    assert!(lines[h2_idx].contains("\x1b]66;s=2:n=3:d=4:"), "H2 missing OSC 66 1.5x: {:?}", lines[h2_idx]);
+    assert!(lines[h3_idx].contains("\x1b]66;s=2:n=2:d=3:"), "H3 missing OSC 66 1.33x: {:?}", lines[h3_idx]);
+    assert!(!lines[h4_idx].contains("\x1b]66;"), "H4 should stay normal size: {:?}", lines[h4_idx]);
+
+    // Scaled H3 omits raw `### ` marker clutter.
+    assert_eq!(pi_tui::strip_terminal_sequences(&lines[h3_idx]).trim(), "Subsection Three");
+
+    // Each 2-row scaled heading is followed immediately by a blank companion row.
+    assert_eq!(lines[h1_idx + 1], "", "H1 companion row must be empty");
+    assert_eq!(lines[h2_idx + 1], "", "H2 companion row must be empty");
+    assert_eq!(lines[h3_idx + 1], "", "H3 companion row must be empty");
+
+    // Wrapping long scaled headings never overflows narrow widths.
+    let long_h3 = "### Um título de seção bem longo com `codigo_inline` e **negrito** para testar quebra";
+    for width in [12, 20, 32, 48, 80] {
+        let rendered = markdown(long_h3).render(width);
+        for (idx, line) in rendered.iter().enumerate() {
+            let vw = pi_tui::visible_width(line);
+            assert!(vw <= width, "width={width} line {idx} exceeded width (got {vw}): {line:?}");
+        }
+    }
+}
+
+#[test]
+fn main_screen_and_alt_screen_never_erase_scaled_heading_companion_row() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use pi_tui::testing::VirtualTerminal;
+    use pi_tui::{Tui, TuiAltScreenOptions, TuiOptions, TuiStopOptions};
+
+    let _caps = Capabilities::kitty_text_sizing();
+
+    // Main-screen differential render: updating the heading must pre-clear both rows before
+    // emitting OSC 66 and never send `\x1b[2K` on row R+1 after the OSC 66 sequence.
+    let terminal = VirtualTerminal::shared(60, 12);
+    let tui = Tui::new_main_screen(terminal.clone(), TuiOptions::default());
+    let md = Rc::new(RefCell::new(markdown("### First\n\nBody")));
+    tui.add_child(md.clone());
+    tui.start();
+    tui.render_now(false).expect("initial render");
+
+    let initial_raw = terminal.borrow().writes();
+    assert!(initial_raw.contains("\x1b]66;s=2:n=2:d=3:"), "initial main-screen missing OSC 66: {initial_raw:?}");
+    let after_osc = initial_raw.rsplit("\x1b]66;").next().unwrap();
+    let after_bel = after_osc.split_once('\x07').unwrap().1;
+    // After the OSC 66 heading finishes, the next cursor step must move down (\x1b[1B) past the
+    // companion row rather than erasing it with \x1b[2K.
+    assert!(after_bel.contains("\x1b[1B"), "expected cursor advance past companion row: {after_bel:?}");
+
+    md.borrow_mut().set_text("### Updated Heading\n\nBody");
+    tui.render_now(false).expect("diff render");
+    let full_raw = terminal.borrow().writes();
+    let diff_raw = &full_raw[initial_raw.len()..];
+    assert!(diff_raw.contains("\x1b]66;s=2:n=2:d=3:"), "diff render missing OSC 66: {diff_raw:?}");
+    let after_diff_osc = diff_raw.rsplit("\x1b]66;").next().unwrap().split_once('\x07').unwrap().1;
+    let before_body = after_diff_osc.split("Body").next().unwrap_or(after_diff_osc);
+    assert!(before_body.contains("\x1b[1B"), "diff render must skip companion row after OSC 66: {before_body:?}");
+    tui.stop(TuiStopOptions::default());
+
+    // Alt-screen render: pre-clears row 1 and row 2 before writing OSC 66 on row 1.
+    let alt_terminal = VirtualTerminal::shared(60, 12);
+    let alt_tui = Tui::new_alt_screen(alt_terminal.clone(), TuiOptions::default(), TuiAltScreenOptions::default());
+    alt_tui.add_child(Rc::new(RefCell::new(markdown("### Alt Heading\n\nParagraph"))));
+    alt_tui.start();
+    alt_tui.render_now(false).expect("alt render");
+    let alt_raw = alt_terminal.borrow().writes();
+    let osc_pos = alt_raw.find("\x1b]66;s=2:n=2:d=3:").expect("alt render missing OSC 66");
+    let after_alt_osc = &alt_raw[osc_pos..];
+    // Row 2 (\x1b[2;1H\x1b[2K) must NOT be cleared after the OSC 66 heading on row 1!
+    assert!(
+        !after_alt_osc.contains("\x1b[2;1H\x1b[2K"),
+        "alt render erased companion row 2 after drawing OSC 66 on row 1: {after_alt_osc:?}"
+    );
+    alt_tui.stop(TuiStopOptions::default());
 }
 
 #[test]

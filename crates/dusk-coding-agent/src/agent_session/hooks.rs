@@ -140,21 +140,17 @@ fn callable_tools_hook(weak: Weak<AgentSession>) -> CallableToolsFn {
 /// Requests leave out the declarations `prepare_loadout` hooks hide (upstream
 /// `_installHiddenDeclarationsProjection`).
 fn transform_context_hook(weak: Weak<AgentSession>) -> TransformContextFn {
-    Arc::new(move |messages, cancel| {
+    Arc::new(move |messages, _cancel| {
         let weak = weak.clone();
         async move {
             let Some(session) = weak.upgrade() else { return messages };
             let messages = session.extension_context(messages).await;
             let messages = hide_tool_declarations(messages, &session.hidden_declarations());
             let forced = lock(&session.state).run_prompt.as_ref().and_then(|run| run.force_system_prompt.clone());
-            let mut messages = match forced {
+            match forced {
                 Some(forced) => force_system_prompt(messages, forced),
                 None => messages,
-            };
-            if !cancel.is_cancelled() {
-                session.add_work_memory(&mut messages).await;
             }
-            messages
         }
         .boxed()
     })
@@ -239,7 +235,7 @@ impl AgentSession {
         self.agent.set_hooks(AgentHooks {
             stream_fn: Some(AgentSession::loop_stream_fn(weak.clone())),
             loop_recovery_model: Some(crate::onx_defaults::loop_recovery_model(self.model_runtime())),
-            loop_advisor: cfg!(feature = "onx-native").then(|| loop_advisor_usage(weak.clone(), self.session_id())),
+            loop_advisor: Some(loop_advisor_usage(weak.clone(), self.session_id())),
             loop_recovery_limit: Some(loop_recovery_limit(weak.clone(), self.session_id())),
             convert_to_llm: Some(convert),
             prepare_request: Some(prepare_request_hook(weak.clone())),

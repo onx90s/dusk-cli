@@ -60,7 +60,6 @@ const BOOL: &[&str] = &["true", "false"];
 
 /// Submenu factories of the items that open one.
 pub(super) struct Submenus {
-    pub memory: SubmenuFactory,
     pub model_thinking: SubmenuFactory,
     pub model_thinking_summary: String,
     pub theme: SubmenuFactory,
@@ -90,13 +89,6 @@ pub(super) fn build_items(config: &SettingsConfig, supports_images: bool, submen
             "Ask before each tool call in the interactive chat",
             bool_str(config.confirm_each_action),
             BOOL,
-        ),
-        submenu_item(
-            "native-memory",
-            "Memory",
-            "Enable or reset local AI memory across all workspaces and agents",
-            super::memory::summary(config.native_memory),
-            submenus.memory,
         ),
         item(
             "clarify-project-requests",

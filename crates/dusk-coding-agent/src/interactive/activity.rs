@@ -19,6 +19,17 @@ pub(super) enum ActivityMotion {
 
 impl ActivityMotion {
     fn frames(self) -> (&'static [&'static str], u64) {
+        self.frames_for(pi_tui::terminal::supports_unicode_spinner())
+    }
+
+    fn frames_for(self, unicode: bool) -> (&'static [&'static str], u64) {
+        if !unicode {
+            return match self {
+                Self::Search => (&["= ", "==", " =", " -"], 135),
+                Self::Read => (&[". ", "o ", "O ", "o ", ". ", "  "], 150),
+                Self::Compact => (&["-", "+", "*", "+"], 170),
+            };
+        }
         match self {
             Self::Search => (&["▖▏", "▌▏", "▌▖", "▖▌", "▏▌", "▏▖"], 135),
             Self::Read => (&["▁▃", "▂▅", "▄▇", "▇▄", "▅▂", "▃▁"], 150),
@@ -139,5 +150,16 @@ mod tests {
         assert_eq!(RunActivity::for_assistant(&message).label(), "Thinking");
         message.content.push(ContentBlock::text("answer"));
         assert_eq!(RunActivity::for_assistant(&message).label(), "Responding");
+    }
+
+    #[test]
+    fn activity_motion_falls_back_to_ascii_frames_on_legacy_windows_consoles() {
+        for motion in [ActivityMotion::Search, ActivityMotion::Read, ActivityMotion::Compact] {
+            let (frames, interval) = motion.frames_for(false);
+            assert!(frames.len() >= 4 && interval > 0);
+            assert!(frames.iter().all(|frame| frame.is_ascii()), "{frames:?}");
+        }
+        let (unicode_frames, _) = ActivityMotion::Search.frames_for(true);
+        assert_eq!(unicode_frames[0], "▖▏");
     }
 }

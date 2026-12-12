@@ -5,8 +5,9 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::process::Server;
-use super::runtime::{connect, rpc};
+use super::cli;
+use super::process::{self, BinaryKind, Server};
+use super::runtime::{connect, has_test_agent, observed_tier, rpc};
 use crate::providers::acp::connection::Incoming;
 use crate::usage::{UsageCredits, UsageWindow, iso_from_unix, unix_from_iso};
 
@@ -20,8 +21,37 @@ pub(crate) struct AntigravityUsage {
     pub credits: Option<UsageCredits>,
 }
 
-/// Starts the server, opens a session, and sends `/usage`.
+/// True when a CLI or ACP error indicates the account profile has no valid Google sign-in.
+pub(crate) fn is_login_error(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    lower.contains("needs a login")
+        || lower.contains("not signed in")
+        || lower.contains("please sign in")
+        || lower.contains("not logged in")
+        || lower.contains("authentication required")
+}
+
+/// Reads quota directly via `agy usage --json` when the official `agy` CLI is installed,
+/// falling back to the ACP `/usage` command only for legacy servers or tests (`agy acp` does
+/// not implement a built-in `/usage` slash command).
 pub(crate) async fn usage(gemini_home: Option<&std::path::Path>) -> Result<AntigravityUsage, String> {
+    if !has_test_agent()
+        && let Some(binary) = process::locate_binary(&|name| std::env::var(name).ok())
+        && binary.kind == BinaryKind::AgyCli
+    {
+        return match cli::usage(&binary.path, gemini_home).await {
+            Ok(mut report) => {
+                if report.plan.is_none() {
+                    report.plan = observed_tier();
+                }
+                Ok(report)
+            }
+            Err(error) if is_login_error(&error) => {
+                Err("Antigravity needs a login. Run /login google-antigravity.".to_string())
+            }
+            Err(error) => Err(error),
+        };
+    }
     let cwd = std::env::current_dir().unwrap_or_else(|_| std::env::temp_dir());
     let (connection, server, _) = connect(&cwd, gemini_home).await?;
     let params = json!({"cwd": cwd, "mcpServers": []});

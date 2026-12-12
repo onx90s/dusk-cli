@@ -135,6 +135,11 @@ main() {
 	say "Installed dusk $tag to $dir/dusk"
 	say "Update later with: dusk update --self"
 
+	first=$(command -v dusk 2>/dev/null || true)
+	if [ -n "$first" ] && [ "$first" != "$dir/dusk" ]; then
+		warn "another dusk comes first on PATH: $first. Remove it, or put $dir before it on PATH."
+	fi
+
 	case ":${PATH:-}:" in
 	*":$dir:"* | *":$dir/:"*) ;;
 	*)
