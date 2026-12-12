@@ -1,6 +1,6 @@
 {
   "name": "duskcli",
-  "version": "0.12.42",
+  "version": "0.12.43",
   "description": "Dusk CLI — interactive multi-model Rust coding agent",
   "keywords": [
     "dusk",

@@ -2,6 +2,12 @@
 
 All notable changes to pi-rust are documented here. Versions follow [Semantic Versioning](https://semver.org/); before 1.0, breaking changes bump the minor version.
 
+## [0.12.43] - 2026-12-12
+
+### Added
+
+- **windows:** harden console VT/input modes, loading animations, self-update, and Windows installer ([1b3f8e1](https://github.com/yannelli/dusk-cli/commit/1b3f8e13944ad9f7c34e3a34651ade8d32a27d13))
+
 ## [0.12.42] - 2026-12-08
 
 ### Added
